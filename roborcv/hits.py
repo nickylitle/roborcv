@@ -22,7 +22,24 @@ from . import config
 from .camera import Calibration, backproject
 from .uncertainty import Quantity, fuse, mass_samples, sample
 
-V_PLAUSIBLE_MPS = 20.0   # no NHRL robot moves across the floor this fast; higher means airborne or a tracking error
+V_PLAUSIBLE_MPS = 20.0
+UNRESOLVED_NOTE = "unresolved: consistent with no change, read p95 as an upper limit"
+
+
+def is_resolved(dv: np.ndarray, level_chi2: float | None = None) -> bool:
+    """Is a velocity change (Monte Carlo samples, (D, k)) distinguishable from zero?
+
+    The size of a noisy vector is biased upward (pure noise still gives |dv| of about 1.2 sigma), so a
+    magnitude is only reported as a value when the 90% region of the vector itself excludes zero."""
+    d = np.asarray(dv, float)
+    d = d[np.isfinite(d).all(1)]
+    if len(d) < 20:
+        return False
+    k = d.shape[1]
+    thr = level_chi2 if level_chi2 is not None else {1: 2.706, 2: 4.605, 3: 6.251}[k]
+    mu = d.mean(0)
+    S = np.atleast_2d(np.cov(d.T)) + np.eye(k) * 1e-12
+    return float(mu @ np.linalg.solve(S, mu)) >= thr   # no NHRL robot moves across the floor this fast; higher means airborne or a tracking error
 
 
 @dataclass
@@ -269,8 +286,12 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         q[f"{tag}.speed_post"] = Quantity(f"{tag}.speed_post", "m/s", np.linalg.norm(v["vpost"], axis=1))
         q[f"{tag}.dv"] = Quantity(f"{tag}.dv", "m/s", np.linalg.norm(dv, axis=1))
         q[f"{tag}.impulse"] = Quantity(f"{tag}.impulse", "N s", m * np.linalg.norm(dv, axis=1))
-        ke_t = 0.5 * m * ((v["vpost"] ** 2).sum(1) - (v["vpre"] ** 2).sum(1))
-        q[f"{tag}.ke_trans_delivered"] = Quantity(f"{tag}.ke_trans_delivered", "J", ke_t)
+        # energy the hit gave this robot's motion, measured in the robot's own frame just before the hit:
+        # 1/2 m |dv|^2 = J^2 / 2m. Unlike the change in ground-frame KE it does not depend on how fast the
+        # robot happened to be driving, and it is never negative.
+        ke_t = 0.5 * m * (dv ** 2).sum(1)
+        q[f"{tag}.ke_trans_delivered"] = Quantity(f"{tag}.ke_trans_delivered", "J", ke_t,
+                                                  notes="1/2 m |dv|^2, robot's pre-hit frame")
         q[f"{tag}.dv_x"] = Quantity(f"{tag}.dv_x", "m/s", dv[:, 0])
         q[f"{tag}.dv_y"] = Quantity(f"{tag}.dv_y", "m/s", dv[:, 1])
         if np.isfinite(v["wpre"]).any():
@@ -280,7 +301,7 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             q[f"{tag}.d_yaw_rate"] = Quantity(f"{tag}.d_yaw_rate", "rad/s", v["wpost"] - v["wpre"])
             if np.isfinite(L) and np.isfinite(W):
                 I = r["k"] * m * (L ** 2 + W ** 2) / 12.0
-                ke_r = 0.5 * I * (v["wpost"] ** 2 - v["wpre"] ** 2)
+                ke_r = 0.5 * I * (v["wpost"] - v["wpre"]) ** 2
                 q[f"{tag}.ke_rot_delivered"] = Quantity(f"{tag}.ke_rot_delivered", "J", ke_r,
                                                         notes="yaw inertia from a wide prior")
         if f"{tag}.ke_rot_delivered" in q:
@@ -291,6 +312,20 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
                                                   notes="horizontal translation + yaw; launch energy not included")
     # physical plausibility: floor-plane speeds far above anything a robot of this class reaches mean
     # the robot was airborne (its projection onto the floor is meaningless) or tracking failed
+    unresolved = []
+    for slot, v in vel.items():
+        if not is_resolved(v["vpost"] - v["vpre"]):
+            unresolved.append(slot)
+            for k in ("dv", "impulse", "ke_trans_delivered", "ke_total_delivered", "dv_x", "dv_y"):
+                key = f"slot{slot}.{k}"
+                if key in q:
+                    q[key].notes = (UNRESOLVED_NOTE + "; " + q[key].notes).strip("; ")
+        if np.isfinite(v["wpre"]).any() and not is_resolved((v["wpost"] - v["wpre"])[:, None]):
+            for k in ("d_yaw_rate", "ke_rot_delivered"):
+                key = f"slot{slot}.{k}"
+                if key in q:
+                    q[key].notes = (UNRESOLVED_NOTE + "; " + q[key].notes).strip("; ")
+    res.diagnostics["unresolved_slots"] = unresolved
     flags = []
     for slot in range(2):
         for k in (f"slot{slot}.speed_pre", f"slot{slot}.speed_post"):
@@ -302,11 +337,12 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         j0 = robot[0]["m"][:, None] * (vel[0]["vpost"] - vel[0]["vpre"])
         j1 = robot[1]["m"][:, None] * (vel[1]["vpost"] - vel[1]["vpre"])
         n0, n1 = np.linalg.norm(j0, axis=1), np.linalg.norm(j1, axis=1)
+        pre = UNRESOLVED_NOTE + "; " if unresolved else ""
         q["momentum_ratio"] = Quantity("momentum_ratio", "-", n0 / n1,
-                                       notes="|J slot0| / |J slot1|, expect about 1 if only robot-robot impulse acted")
+                                       notes=pre + "|J slot0| / |J slot1|, expect about 1 if only robot-robot impulse acted")
         cosang = np.einsum("ij,ij->i", j0, j1) / (n0 * n1)
         q["impulse_opposition"] = Quantity("impulse_opposition", "-", -cosang,
-                                           notes="1 = exactly opposite impulses")
+                                           notes=pre + "1 = exactly opposite impulses")
     res.diagnostics.update(cameras=cams, n_draws=D)
     return res
 

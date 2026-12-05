@@ -136,3 +136,25 @@ def test_identity_survives_shoving_match():
         est = backproject(cal.theta, res.uv[j], 0.05, cal.cx, cal.cy)[:, :2]
         tru = np.array([rb.state(res.t[j])[0][0] for rb in robots])
         assert np.linalg.norm(est - tru, axis=1).sum() < np.linalg.norm(est - tru[::-1], axis=1).sum(), colors
+
+
+def test_unresolved_velocity_change_is_an_upper_limit():
+    from roborcv.hits import is_resolved
+    rng = np.random.default_rng(3)
+    noise = rng.normal(0.0, 2.2, (2000, 2))
+    assert not is_resolved(noise)                 # |dv| of pure noise still has a median near 2.6 m/s
+    assert is_resolved(noise / 2.2 * 1.0 + [4.0, 0.0])
+
+
+def test_launch_near_hit_marks_it_invalid():
+    from types import SimpleNamespace
+    from roborcv.events import Event
+    from roborcv.pipeline import flag_launches
+    rec = SimpleNamespace(names=("A", "B"))
+    hit = dict(t=52.7, result=SimpleNamespace(diagnostics={"flags": [], "valid": True}))
+    far = dict(t=20.0, result=SimpleNamespace(diagnostics={"flags": [], "valid": True}))
+    out = SimpleNamespace(record=rec, hits=[hit, far],
+                          events=[Event("launch", 0, 52.4, 57.8, 0.6, [])])
+    flag_launches(out)
+    assert hit["result"].diagnostics["valid"] is False and "launch of A" in hit["result"].diagnostics["flags"][0]
+    assert far["result"].diagnostics["valid"] is True

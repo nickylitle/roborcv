@@ -39,8 +39,15 @@ def fight_text(res) -> str:
                 key = f"slot{s}.{k}"
                 if key in q:
                     sm = q[key].summary()
-                    parts.append(f"{label} {sm['p50']:.3g} [{sm['p5']:.3g}, {sm['p95']:.3g}] {q[key].unit}")
-            lines.append(f"   {rec.names[s]:>16s}: " + " | ".join(parts))
+                    if not np.isfinite(sm["p50"]):
+                        continue
+                    if "unresolved" in q[key].notes:
+                        parts.append(f"{label} < {sm['p95']:.3g} {q[key].unit}")
+                    else:
+                        parts.append(f"{label} {sm['p50']:.3g} [{sm['p5']:.3g}, {sm['p95']:.3g}] {q[key].unit}")
+            why = "; ".join(hr.diagnostics.get("flags", [])) or "robot not tracked cleanly before and after"
+            tag = "  (unresolved: upper limits)" if s in hr.diagnostics.get("unresolved_slots", []) and parts else ""
+            lines.append(f"   {rec.names[s]:>16s}: " + (" | ".join(parts) + tag if parts else f"not measured ({why})"))
     for e in res.events:
         who = rec.names[e.slot] if e.slot is not None else "?"
         src = ", ".join(sorted({x.source for x in e.evidence}))

@@ -109,8 +109,8 @@ Parameters are split into two groups, because only one group averages down acros
 | `t_hit` | s | fight clock; frame-interval resolution |
 | `dv_victim`, `dv_attacker` | m/s | horizontal vector and magnitude |
 | `impulse` | N s | `m dv`, both robots |
-| `ke_trans_delivered` | J | victim, `0.5 m (v_post^2 - v_pre^2)` |
-| `ke_rot_delivered` | J | victim yaw spin, inertia from a prior (wide) |
+| `ke_trans_delivered` | J | `0.5 m |dv|^2`: energy the hit gave the robot's motion in its own pre-hit frame (frame-independent, never negative; the ground-frame KE change is neither) |
+| `ke_rot_delivered` | J | `0.5 I (d_yaw_rate)^2`, yaw inertia from a wide prior |
 | `ke_launch` | J | vertical, from airtime `T`: `m g^2 T^2 / 8` (when the robot leaves the floor) |
 | `ke_total_delivered` | J | sum of the above |
 | `momentum_ratio` | - | `m_A dv_A / m_B dv_B`, expected near 1 |

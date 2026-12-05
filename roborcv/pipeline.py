@@ -28,6 +28,9 @@ log = logging.getLogger("roborcv")
 
 ROBOT_AREA_M2 = {3: 0.04, 12: 0.10, 30: 0.22}
 ROBOT_RADIUS_M = {3: 0.13, 12: 0.21, 30: 0.30}
+# blobs bigger than this are the house bot (Fluffy / Flo footprint ~0.32 m2); the 3 lb bricks are not
+# much bigger than a beetle, so no size split is attempted there
+HOUSE_AREA_M2 = {12: 0.24, 30: 0.40}
 
 
 @dataclass
@@ -101,7 +104,7 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
     zp = config.league()["priors"]["centroid_height_m"][weight_class]
     z = 0.5 * (zp["low"] + zp["high"])
     tr = _SwitchingBackgroundTracker(bgs, cal_s, start_xy=start_xy, robot_area_m2=ROBOT_AREA_M2[weight_class],
-                                     centroid_z=z)
+                                     centroid_z=z, house_area_m2=HOUSE_AREA_M2.get(weight_class))
 
     def frames():
         for t, fr in iter_frames(src.path, max(0.0, f0), f1, scale=scale):
@@ -130,7 +133,7 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
                       elong=col("elong", (2,)), footprint=col("footprint", (2, 2)), activity=col("activity", (2,)),
                       fire_px=col("fire_px", (), float, 0.0), smoke_px=col("smoke_px", (), float, 0.0),
                       fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=w, height=h,
-                      app=col("app", (2, SIG_BINS), np.float32, 0.0))
+                      app=col("app", (2, SIG_BINS), np.float32, 0.0), house_uv=col("house_uv", (2,)))
     res.meta = dict(scale=scale, calib=cal_s, bgs=bgs)
     return res
 
@@ -190,6 +193,19 @@ def start_positions(floor_m: tuple[float, float], weight_class: int) -> np.ndarr
 
 # ---------------------------------------------------------------- multi-camera consistency gate
 
+ANCHOR_PREFERENCE = ("Ceiling-High", "Overhead-High", "Overhead")
+
+
+def pick_anchor(cams: list[str], calibs: dict) -> str:
+    """The reference camera for the multi-camera checks: a known high view by name first (auto-calibrated
+    low cameras can report a wrong height), otherwise the highest calibrated camera."""
+    for pref in ANCHOR_PREFERENCE:
+        for c in cams:
+            if config.short_camera_name(c) == pref:
+                return c
+    return max(cams, key=lambda c: calibs[c].center[2])
+
+
 def gate_cameras(out: "FightResult", z: float, max_median_m: float = 0.10, max_p90_m: float = 0.50) -> None:
     """Keep only cameras whose robot positions agree with the anchor (the highest camera). Each other
     camera is first refined against the anchor's robot tracks; cameras that still disagree are dropped
@@ -197,7 +213,7 @@ def gate_cameras(out: "FightResult", z: float, max_median_m: float = 0.10, max_p
     inconsistent ones."""
     from .crosscal import agreement, refine_against_anchor
     cams = list(out.tracks)
-    anchor = max(cams, key=lambda c: out.tracks[c].meta["calib"].center[2])
+    anchor = pick_anchor(cams, {c: out.tracks[c].meta["calib"] for c in cams})
     A = out.tracks[anchor]
     cal_a = A.meta["calib"]
     for c in cams:
@@ -316,8 +332,35 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             d0 = np.linalg.norm(fxy - np.nan_to_num(xy[okf, 0]), axis=1)
             d1 = np.linalg.norm(fxy - np.nan_to_num(xy[okf, 1]), axis=1)
             fire_slot[okf] = np.where(d0 < d1, 0, 1)
+        hxy = np.full((len(ref.t), 2), np.nan)
+        if ref.house_uv is not None:
+            okh = np.isfinite(ref.house_uv).all(1)
+            if okh.any():
+                hxy[okh] = backproject(cal.theta, ref.house_uv[okh], 0.15, cal.cx, cal.cy)[:, :2]
         inside = (ref.t >= 0) & (ref.t <= dur)
+        hev, house_active = events.house_bot_evidence(ref.t[inside], hxy[inside])
+        contact = contact.copy()
+        contact[inside] |= house_active                # while the house bot moves, robot motion may be pushed
         ev += events.vision_evidence(ref.t[inside], xy[inside], good[inside], ref.fire_px[inside],
                                      fire_slot[inside], contact[inside])
+        ev += hev
     out.events = events.combine(ev)
+    flag_launches(out)
     return out
+
+
+def flag_launches(out: "FightResult", min_p: float = 0.5, pad_s: float = 1.0) -> None:
+    """A robot thrown into the air moves out of the floor plane, so a floor-plane fit of that hit is
+    wrong in an unknown direction. Hits near a launch that the evidence supports are marked invalid
+    (kept and shown, never pooled)."""
+    rec = out.record
+    launches = [e for e in out.events if e.kind == "launch" and e.probability >= min_p]
+    for h in out.hits:
+        for e in launches:
+            if e.t_start - pad_s <= h["t"] <= e.t_end + pad_s:
+                who = rec.names[e.slot] if e.slot is not None else "a robot"
+                d = h["result"].diagnostics
+                d.setdefault("flags", []).append(
+                    f"launch of {who} at {e.t_start:.1f} s (p {e.probability:.2f}): airborne, floor-plane fit not valid")
+                d["valid"] = False
+                break

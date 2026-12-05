@@ -167,6 +167,7 @@ class TrackResult:
     width: int = 0
     height: int = 0
     app: np.ndarray | None = None  # (F, 2, 108) colour signature per robot (color_signature), 0 when merged
+    house_uv: np.ndarray | None = None  # (F, 2) house-bot blob centroid when it is moving, nan otherwise
     meta: dict = field(default_factory=dict)
 
     def save(self, path) -> None:
@@ -174,14 +175,16 @@ class TrackResult:
                             missing=self.missing, theta=self.theta, elong=self.elong, footprint=self.footprint,
                             activity=self.activity, fire_px=self.fire_px, smoke_px=self.smoke_px,
                             fire_xy=self.fire_xy, n_other=self.n_other, width=self.width, height=self.height,
-                            app=(self.app if self.app is not None else np.zeros((len(self.t), 2, SIG_BINS))).astype(np.float16))
+                            app=(self.app if self.app is not None else np.zeros((len(self.t), 2, SIG_BINS))).astype(np.float16),
+                            house_uv=(self.house_uv if self.house_uv is not None else np.full((len(self.t), 2), np.nan)))
 
     @classmethod
     def load(cls, path) -> "TrackResult":
         z = np.load(path, allow_pickle=False)
         return cls(str(z["camera"]), z["t"], z["uv"], z["area"], z["merged"], z["missing"], z["theta"], z["elong"],
                    z["footprint"], z["activity"], z["fire_px"], z["smoke_px"], z["fire_xy"], z["n_other"],
-                   int(z["width"]), int(z["height"]), z["app"].astype(np.float32) if "app" in z else None)
+                   int(z["width"]), int(z["height"]), z["app"].astype(np.float32) if "app" in z else None,
+                   z["house_uv"] if "house_uv" in z else None)
 
     def swap_slots(self, mask: np.ndarray) -> None:
         """Exchange slot 0 and slot 1 data on the frames in mask (identity correction)."""
@@ -261,8 +264,11 @@ class RobotTracker:
 
     def __init__(self, calib: Calibration, bg: np.ndarray, start_xy: np.ndarray,
                  robot_area_m2: float, centroid_z: float = 0.03, q_px: float = 4000.0,
-                 meas_px: float = 1.0, gate: float = 25.0, blur_sigma: float = 0.0, v_max_mps: float = 20.0):
+                 meas_px: float = 1.0, gate: float = 25.0, blur_sigma: float = 0.0, v_max_mps: float = 20.0,
+                 house_area_m2: float | None = None):
         self.v_max = v_max_mps
+        self.house_area_m2 = house_area_m2
+        self.robot_area_m2 = robot_area_m2
         self.last_xy = np.asarray(start_xy, float).copy()     # last confirmed floor position per slot
         self.t_since = np.zeros(2)
         self.cal = calib
@@ -307,8 +313,29 @@ class RobotTracker:
             k.predict(dt, self.q)
         fg, _ = foreground(frame, self.bg, self.mask, blur_sigma=self.blur)
         bl = blobs(fg, self.min_area)
-        lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB) if frame.ndim == 3 else np.dstack([frame] * 3)
+        # the house bot (Fluffy / Flo, about 0.32 m2) is far larger than any robot of the class: it is
+        # recorded separately and never assigned to a robot track
         pred = np.array([k.x[:2] for k in self.kf])
+        house = None
+        if bl and self.house_area_m2:
+            areas = np.array([b.area for b in bl]) * self._m2_per_px2(np.array([[b.cx, b.cy] for b in bl]))
+            r_px = np.sqrt(self.robot_area_m2 / np.pi / self._m2_per_px2(pred))
+            keep = np.ones(len(bl), bool)
+            for i in np.argsort(-areas):
+                if areas[i] <= self.house_area_m2:
+                    break
+                b = bl[i]
+                d = np.sqrt(((b.pixels[:, None, :] - pred[None]) ** 2).sum(-1)).min(0)
+                if (d < r_px).any():
+                    continue        # holds a robot: two robots in contact, or a robot against the house bot
+                x, y, w, h = b.bbox
+                if b.area / max(w * h, 1) < 0.4:
+                    continue        # diffuse (smoke, a lighting change), not a solid machine
+                if house is None:
+                    house = np.array([b.cx, b.cy])
+                keep[i] = False
+            bl = [b for i, b in enumerate(bl) if keep[i]]
+        lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB) if frame.ndim == 3 else np.dstack([frame] * 3)
         meas: list[np.ndarray | None] = [None, None]
         pixsets: list[np.ndarray | None] = [None, None]
         merged = [False, False]
@@ -424,8 +451,16 @@ class RobotTracker:
         else:
             out["fire_px"], out["fire_xy"], out["smoke_px"] = 0, np.full(2, np.nan), 0
         out["n_other"] = int(len(bl) - len(used))
+        out["house_uv"] = house if house is not None else np.full(2, np.nan)
         out["fg"] = fg
         return out
+
+    def _m2_per_px2(self, uv: np.ndarray) -> np.ndarray:
+        P0 = backproject(self.cal.theta, uv, 0.0, self.cal.cx, self.cal.cy)
+        P1 = backproject(self.cal.theta, uv + [1.0, 0.0], 0.0, self.cal.cx, self.cal.cy)
+        P2 = backproject(self.cal.theta, uv + [0.0, 1.0], 0.0, self.cal.cx, self.cal.cy)
+        a, b = (P1 - P0)[:, :2], (P2 - P0)[:, :2]
+        return np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0])
 
 
 def _activity(g1: np.ndarray, g0: np.ndarray, c1: np.ndarray, c0: np.ndarray, half: int) -> float:
@@ -468,7 +503,7 @@ def run_tracker(frames: Iterable[tuple[float, np.ndarray]], tracker: RobotTracke
         elong=col("elong", (2,)), footprint=col("footprint", (2, 2)), activity=col("activity", (2,)),
         fire_px=col("fire_px", (), float, 0.0), smoke_px=col("smoke_px", (), float, 0.0),
         fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=W, height=H,
-        app=col("app", (2, SIG_BINS), np.float32, 0.0))
+        app=col("app", (2, SIG_BINS), np.float32, 0.0), house_uv=col("house_uv", (2,)))
 
 
 def _unwrap_axis(theta: np.ndarray) -> np.ndarray:

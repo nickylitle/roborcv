@@ -93,10 +93,16 @@ def save_fight(con: sqlite3.Connection, result) -> None:
 
 
 def pooled_samples(con: sqlite3.Connection, name: str, robot: str | None = None,
-                   weight_class: int | None = None) -> list[np.ndarray]:
-    """Monte Carlo samples of one quantity across hits (for aggregate distributions)."""
+                   weight_class: int | None = None, include_unresolved: bool = False) -> list[np.ndarray]:
+    """Monte Carlo samples of one quantity across valid hits (for aggregate distributions).
+
+    By default only resolved measurements are pooled: an unresolved one is an upper limit whose samples
+    are biased high. That makes pooled distributions describe hits big enough to measure, a selection
+    that should be stated wherever they are shown."""
     sql = ("SELECT q.samples FROM quantities q JOIN fights f ON f.fight_id = q.fight_id "
            "JOIN hits h ON h.hit_id = q.hit_id WHERE q.name = ? AND h.valid = 1")
+    if not include_unresolved:
+        sql += " AND (q.notes IS NULL OR q.notes NOT LIKE '%unresolved%')"
     args: list = [name]
     if robot:
         sql += " AND q.robot = ?"

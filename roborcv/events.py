@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
 import numpy as np
+from scipy.ndimage import median_filter
 
 KINDS = ("weapon_down", "drive_down", "immobile", "fire", "smoke", "battery", "knockout", "tap_out",
          "unstick", "launch", "flip", "pin", "stuck")
@@ -289,6 +290,34 @@ def vision_evidence(t: np.ndarray, xy: np.ndarray, good: np.ndarray, fire_px: np
             else:
                 i += 1
     return out
+
+
+def house_bot_evidence(t: np.ndarray, xy: np.ndarray, min_move_m: float = 0.3, max_gap_s: float = 0.5,
+                       min_s: float = 1.0) -> tuple[list[Evidence], np.ndarray]:
+    """House bot floor positions (nan when not seen as foreground) -> unstick evidence and a mask of
+    frames when it is moving. A run counts only if the house bot travels at least min_move_m: a parked
+    house bot that differs from the background model is a ghost, not an unstick."""
+    seen = np.isfinite(xy).all(1)
+    active = np.zeros(len(t), bool)
+    out = []
+    idx = np.flatnonzero(seen)
+    if not len(idx):
+        return out, active
+    runs = np.split(idx, np.flatnonzero(np.diff(t[idx]) > max_gap_s) + 1)
+    for r in runs:
+        if t[r[-1]] - t[r[0]] < min_s:
+            continue
+        p = xy[r]
+        k = min(31, len(p) // 2 * 2 + 1)
+        ps = np.c_[median_filter(p[:, 0], size=k, mode="nearest"), median_filter(p[:, 1], size=k, mode="nearest")]
+        span = float(np.linalg.norm(ps - ps[0], axis=1).max())
+        if span < min_move_m:
+            continue
+        active[r[0]:r[-1] + 1] = True
+        dur = float(t[r[-1]] - t[r[0]])
+        out.append(Evidence("vision", "unstick", float(t[r[0]]), None, min(1.0, dur / 5.0),
+                            f"house bot moved {span:.1f} m over {dur:.1f} s"))
+    return out, active
 
 
 def combine(evidence: Iterable[Evidence], weights: dict[str, float] | None = None,
