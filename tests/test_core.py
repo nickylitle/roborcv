@@ -175,3 +175,7 @@ def test_rpm_attribution_follows_the_recurring_tone():
     ans = rpm_answer("X", fights)
     assert ans["weapon"]["fights"] == 3
     assert abs(ans["weapon"]["rpm"] - 405 * 60) < 0.03 * 405 * 60
+    # one tooth: a tone an octave below in most fights is the rotation, the loud one its 2nd harmonic
+    low = [FightTones(f"t{i}", f"g{i}", "O", [fam(400.0 + i, 60), fam(200.0 + i, 20)]) for i in range(3)]
+    assert abs(rpm_answer("X", low)["weapon"]["rpm"] - 401 * 60) < 0.03 * 401 * 60
+    assert abs(rpm_answer("X", low, teeth=1)["weapon"]["rpm"] - 200.5 * 60) < 0.03 * 200 * 60

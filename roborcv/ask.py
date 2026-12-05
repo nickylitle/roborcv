@@ -130,13 +130,15 @@ def attribute(per_fight: list[FightTones], rel_tol: float = 0.12) -> list[dict]:
             for k in (1.0, 2.0, 0.5):
                 if abs(f * k / ref - 1.0) < rel_tol:
                     if i not in g["fights"]:
-                        g["fights"][i] = dict(fam, full_hz=f * k, folded=k)
+                        g["fights"][i] = dict(fam, full_hz=f * k, full_lo_hz=fam["full_lo_hz"] * k,
+                                              full_hi_hz=fam["full_hi_hz"] * k, folded=k)
+                    g["raw"].setdefault(i, []).append(f)
                     placed = True
                     break
             if placed:
                 break
         if not placed:
-            groups.append(dict(ref_hz=f, fights={i: dict(fam, folded=1.0)}))
+            groups.append(dict(ref_hz=f, fights={i: dict(fam, folded=1.0)}, raw={i: [f]}))
     groups.sort(key=lambda g: (-len(g["fights"]), -sum(x["seconds_on"] for x in g["fights"].values())))
     return groups
 
@@ -146,9 +148,12 @@ def _in_fight(ft: FightTones, hz: float, rel_tol: float = 0.03) -> bool:
 
 
 def rpm_answer(robot: str, per_fight: list[FightTones], controls: list[FightTones] | None = None,
-               n_boot: int = 2000, seed: int = 1, max_control_rate: float = 0.3) -> dict:
+               n_boot: int = 2000, seed: int = 1, max_control_rate: float = 0.3,
+               teeth: int | None = None) -> dict:
     """controls: fights at the same events without this robot. A tone that also shows up there is the
-    arena (fans, lights, other machines) or a common weapon speed, not this robot's weapon."""
+    arena (fans, lights, other machines) or a common weapon speed, not this robot's weapon.
+    teeth: weapon tooth count if known. One tooth sounds once per revolution (tooth and imbalance
+    together), so the lowest of its tones is the rotation."""
     groups = attribute(per_fight)
     n_f = len(per_fight)
     res = dict(robot=robot, fights_analysed=n_f, fights_with_tones=sum(bool(f.families) for f in per_fight))
@@ -183,7 +188,20 @@ def rpm_answer(robot: str, per_fight: list[FightTones], controls: list[FightTone
                     per_fight={f"{per_fight[i].tournament}/{per_fight[i].game} v {per_fight[i].opponent}":
                                round(x["full_hz"] * 60) for i, x in g["fights"].items()})
 
-    best = summarise(groups[0])
+    g0 = groups[0]
+    low = [i for i, fs in g0["raw"].items() if any(abs(2 * f / g0["ref_hz"] - 1.0) < 0.12 for f in fs)]
+    if low and len(low) >= max(2, len(g0["fights"]) / 2):
+        if teeth:   # any weapon repeats once per revolution (imbalance): the lowest octave is the rotation
+            g0["ref_hz"] /= 2
+            for x in g0["fights"].values():
+                for k in ("full_hz", "full_lo_hz", "full_hi_hz"):
+                    x[k] /= 2
+            res["octave_note"] = (f"a tone one octave lower is in {len(low)} of {len(g0['fights'])} fights: "
+                                  "it is the rotation and the louder one its second harmonic")
+        else:
+            res["octave_note"] = (f"a tone one octave lower is in {len(low)} of {len(g0['fights'])} fights: "
+                                  "if it is the rotation, the RPM is half")
+    best = summarise(g0)
     res["weapon"] = best
     res["other_tones"] = [summarise(g) for g in groups[1:3]]
     if n_f > 1 and best["fights"] >= max(2, int(0.6 * n_f)):
@@ -193,13 +211,15 @@ def rpm_answer(robot: str, per_fight: list[FightTones], controls: list[FightTone
                               "attribution uncertain")
     else:
         res["attribution"] = "one fight only: the tone could belong to either robot"
-    res["assumption"] = ("RPM taken as tone fundamental x 60 (one revolution per cycle). If the dominant tone "
-                         "is the blade pass of an N-tooth weapon, divide by N.")
-    if res["other_tones"]:
-        r = best["hz"] / res["other_tones"][0]["hz"]
-        if min(abs(r - 2.0), abs(r - 0.5)) < 0.05 * max(r, 1 / r):
-            res["octave_note"] = ("the two strongest tones are an octave apart: they may be one weapon's "
-                                  "fundamental and second harmonic, in which case the lower one is the RPM")
+    if teeth == 1:
+        res["assumption"] = "one tooth: one pulse per revolution, so RPM = 60 x tone frequency"
+    elif teeth:
+        res["assumption"] = (f"{teeth} teeth: if the tone is the imbalance (once per revolution) RPM = 60 x f; "
+                             f"if it is the blade pass ({teeth} per revolution) RPM = 60 x f / {teeth}")
+        res["rpm_if_blade_pass"] = round(best["rpm"] / teeth)
+    else:
+        res["assumption"] = ("tooth count unknown: RPM taken as 60 x tone frequency (one revolution per cycle); "
+                             "if the tone is the blade pass of an N-tooth weapon, divide by N")
     if controls:
         res["attribution"] += (f"; seen in {groups[0]['control_rate']:.0%} of {len(controls)} fights without it")
     res["answer"] = (f"{robot}: weapon about {best['rpm']:.0f} RPM "

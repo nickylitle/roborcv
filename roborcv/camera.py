@@ -671,9 +671,7 @@ def auto_calibrate(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float
         info["reason"] = "too few snapped points on an edge"
         return None, info
     if height_prior_m is None:
-        from .config import short_camera_name
-        high = short_camera_name(camera) in ("Ceiling-High", "Overhead-High", "Overhead")
-        height_prior_m = (2.5, 1.0) if high else (0.8, 0.6)
+        height_prior_m = height_prior(camera, floor_m)
     # initial corner guesses in world order c0..c3
     inits = []
     named = [K[(a - i) % 4] for i in range(4)]
@@ -736,7 +734,7 @@ def auto_calibrate(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float
 
 def calibrate_from_marks(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float, float],
                          marks: dict, height_prior_m: tuple[float, float] | None = None,
-                         focal_sd: float = 0.25) -> tuple["Calibration | None", dict]:
+                         focal_sd: float = 0.25, refine: bool = True) -> tuple["Calibration | None", dict]:
     """Calibrate from rough marks made by looking at the image (by an AI or a person).
 
     marks = {"edges": [[p0, p1] or None, x4], "corners": [p or None, x4]}: edge i runs from corner c_i
@@ -745,6 +743,8 @@ def calibrate_from_marks(img: np.ndarray, camera: str, cage: str, floor_m: tuple
     about 10 px: edge points are snapped to the real intensity edge, corners are used only where an
     adjacent edge is out of view, and to start the fit."""
     H, W = img.shape[:2]
+    if marks.get("edges") in (None, "auto"):
+        marks = marks_from_corners(marks["corners"], W, H, marks.get("visible"))
     edge_pts, n_vis = [], 0
     for i in range(4):
         e = marks["edges"][i] if i < len(marks.get("edges", [])) else None
@@ -771,9 +771,7 @@ def calibrate_from_marks(img: np.ndarray, camera: str, cage: str, floor_m: tuple
     if all(r is not None for r in rough):
         init = np.array(rough)
     if height_prior_m is None:
-        from .config import short_camera_name
-        high = short_camera_name(camera) in ("Ceiling-High", "Overhead-High", "Overhead")
-        height_prior_m = (2.5, 1.0) if high else (0.8, 0.6)
+        height_prior_m = height_prior(camera, floor_m)
     try:
         cal = calibrate(camera, cage, W, H, floor_m, corners, edge_pts, height_prior_m=height_prior_m,
                         click_sd_px=1.0, init_corners=init,
@@ -781,12 +779,106 @@ def calibrate_from_marks(img: np.ndarray, camera: str, cage: str, floor_m: tuple
     except Exception as e:  # noqa: BLE001
         info["reason"] = f"fit failed: {e}"
         return None, info
+    if refine:
+        loose = sum(len(e) >= 6 for e in edge_pts) < n_vis or n_vis < 4
+        new, rinfo = resnap_fit(img, cal, height_prior_m=height_prior_m)
+        info["resnap"] = rinfo["iterations"]
+        if new is not cal and (loose or new.rms_px <= 1.5 * cal.rms_px):
+            cal = new
     cal.notes = (cal.notes + " | from marked edges, snapped").strip(" |")
     info.update(rms_px=cal.rms_px, center=cal.center.round(3).tolist(), f=float(cal.theta[0]))
     if not plausible_camera(cal, floor_m):
         info["reason"] = f"implausible camera position {cal.center.round(2).tolist()}"
         return None, info
     return cal, info
+
+
+def _clip_segment(p0: np.ndarray, p1: np.ndarray, W: int, H: int, margin: float = 6.0):
+    """The part of segment p0-p1 inside the image (shrunk by margin), or None."""
+    t = np.linspace(0.0, 1.0, 400)
+    P = p0[None] + t[:, None] * (p1 - p0)[None]
+    inside = (P[:, 0] > margin) & (P[:, 0] < W - margin) & (P[:, 1] > margin) & (P[:, 1] < H - margin)
+    if inside.sum() < 20:
+        return None
+    i = np.flatnonzero(inside)
+    return P[i[0]], P[i[-1]]
+
+
+def marks_from_corners(corners: list, W: int, H: int, visible: list | None = None, inset: float = 0.06) -> dict:
+    """Rough edges from rough corners: each edge runs between its two corners (corners may lie
+    off-screen), clipped to the image and pulled in a little from the corners."""
+    edges = []
+    for i in range(4):
+        a, b = corners[i], corners[(i + 1) % 4]
+        if a is None or b is None or (visible is not None and not visible[i]):
+            edges.append(None)
+            continue
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        a2, b2 = a + inset * (b - a), b - inset * (b - a)
+        seg = _clip_segment(a2, b2, W, H)
+        edges.append(None if seg is None else [seg[0].tolist(), seg[1].tolist()])
+    return dict(edges=edges, corners=corners)
+
+
+def height_prior(camera: str, floor_m: tuple[float, float]) -> tuple[float, float]:
+    """(mean, sd) camera height by role, scaled with the cage: large-cage overheads sit near 2.5 m,
+    small-cage (8 ft) overheads near 1.1 m."""
+    from .config import short_camera_name
+    k = float(floor_m[0]) / 4.8768
+    high = short_camera_name(camera) in ("Ceiling-High", "Overhead-High", "Overhead")
+    return (2.5 * k, 1.0 * k) if high else (0.8 * k, 0.6 * k)
+
+
+def resnap_fit(img: np.ndarray, cal: "Calibration", search_px: int = 10, n_per_edge: int = 28,
+               focal_sd: float = 0.25, iters: int = 3,
+               height_prior_m: tuple[float, float] | None = None) -> tuple["Calibration", dict]:
+    """Refine a calibration against the image: project each floor edge (with lens distortion), snap
+    points along it to the real edge, and re-fit everything (focal length, distortion, pose). Makes
+    rough marks good enough: the curve of each edge comes from the model, not from the marks."""
+    H, W = img.shape[:2]
+    best, info = cal, dict(iterations=[])
+    keep = cal
+    L, Wf = cal.floor_m
+    for _ in range(iters):
+        edge_pts = []
+        for a, b in floor_edges(L, Wf):
+            s_ = np.linspace(0.04, 0.96, n_per_edge)
+            X = a + s_[:, None] * (b - a)
+            uv = best.to_image(X)
+            d_uv = best.to_image(X + (b - a) / np.linalg.norm(b - a) * 0.01) - uv
+            pts = []
+            for k in range(len(s_)):
+                q, d = uv[k], d_uv[k]
+                if not (np.isfinite(q).all() and np.isfinite(d).all()) or np.linalg.norm(d) < 1e-9:
+                    continue
+                if not (search_px < q[0] < W - search_px and search_px < q[1] < H - search_px):
+                    continue
+                dn = d / np.linalg.norm(d)
+                sp = snap_edge_points(img, q - dn * 3, q + dn * 3, n=1, search_px=search_px, margin=0.5)
+                if len(sp):
+                    pts.append(sp[0])
+            edge_pts.append(np.array(pts).reshape(-1, 2))
+        n_vis = sum(len(e) >= 4 for e in edge_pts)
+        if n_vis < 2:
+            break
+        init = best.to_image(floor_corners(L, Wf))
+        try:
+            new = calibrate(best.camera, best.cage, W, H, (L, Wf), np.full((4, 2), np.nan), edge_pts,
+                            height_prior_m=None if n_vis >= 3 else height_prior_m, click_sd_px=1.0, init_corners=init,
+                            focal_prior=None if n_vis == 4 else (FOCAL_FAMILY * W, focal_sd))
+        except Exception as e:  # noqa: BLE001
+            info["error"] = str(e)
+            break
+        info["iterations"].append(dict(points=[len(e) for e in edge_pts], rms=new.rms_px))
+        if not plausible_camera(new, (L, Wf)):
+            break
+        moved = float(np.nanmax(np.abs(new.to_image(floor_corners(L, Wf)) - init)))
+        best = new
+        if keep is cal or new.rms_px < keep.rms_px:
+            keep = new
+        if moved < 0.5:
+            break
+    return keep, info
 
 
 def refine_from_edges(calib: Calibration, img: np.ndarray, n_per_edge: int = 14, search_px: int = 12,

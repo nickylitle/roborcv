@@ -374,20 +374,17 @@ def cmd_rpm(a, s):
     per = []
     for f in fights:
         try:
-            rec = _record(bz, f["tournament"], f["game"])
-            dur = (rec.stop_unix - rec.start_unix) if (rec.stop_unix and rec.start_unix) else (rec.timer_s or 180)
-            path = pick_audio_source(rec, a.local_dir, f["tournament"], f["game"], small=True)
-            if path is None:
-                print(f"  {f['tournament']}/{f['game']}: no usable audio")
-                continue
-            fams = fight_weapon_tones(rec, path, float(rec.fight_start_offset or 0), float(dur))
+            fams = tones_of(f)
         except Exception as e:  # noqa: BLE001
             print(f"  {f['tournament']}/{f['game']}: failed ({e})")
+            continue
+        if fams is None:
+            print(f"  {f['tournament']}/{f['game']}: no usable audio")
             continue
         per.append(FightTones(f["tournament"], f["game"], f["opponent"], fams))
         print(f"  {f['tournament']}/{f['game']} v {f['opponent']}: "
               + (", ".join(f"{x['full_hz'] * 60:.0f} rpm-equivalent ({x['seconds_on']:.0f} s)" for x in fams) or "no tone"))
-    ans = rpm_answer(robot, per, controls=controls)
+    ans = rpm_answer(robot, per, controls=controls, teeth=a.teeth)
     for b in ans.get("background_tones", []):
         print(f"  not the robot: {b['rpm_equiv']} rpm-equivalent tone is also in {b['in_control_fights']} of fights without it")
     print(ans["answer"])
@@ -450,6 +447,7 @@ def main(argv=None):
     q = sub.add_parser("rpm"); q.add_argument("robot", help="robot name (underscores for spaces)")
     q.add_argument("--weight-class", type=int); q.add_argument("--max-fights", type=int, default=12)
     q.add_argument("--controls", type=int, default=8, help="fights without the robot, to spot arena tones")
+    q.add_argument("--teeth", type=int, help="weapon tooth count, if known")
     q.add_argument("--local-dir"); q.add_argument("--out"); q.set_defaults(fn=cmd_rpm)
     q = sub.add_parser("frames"); q.add_argument("tournament"); q.add_argument("game")
     q.add_argument("--local-dir"); q.add_argument("--out"); q.set_defaults(fn=cmd_frames)
