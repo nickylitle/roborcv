@@ -61,17 +61,20 @@ def video_info(src: str | os.PathLike) -> VideoInfo:
 
 
 def iter_frames(src: str | os.PathLike, t_start: float | None = None, t_end: float | None = None,
-                scale: float = 1.0, step: int = 1, roi: tuple[int, int, int, int] | None = None
-                ) -> Iterator[tuple[float, np.ndarray]]:
+                scale: float = 1.0, step: int = 1, roi: tuple[int, int, int, int] | None = None,
+                keyframes_only: bool = False) -> Iterator[tuple[float, np.ndarray]]:
     """Yield (timestamp_s, BGR frame) with the container's own timestamps (not frame index / fps).
 
-    roi = (x, y, w, h) in full-resolution pixels, applied before scaling.
+    roi = (x, y, w, h) in full-resolution pixels, applied before scaling. keyframes_only decodes just
+    the keyframes (every 0.5 s in BrettZone proxies): enough for background models, ~30x faster.
     """
     import cv2
     c = _open(src)
     try:
         v = c.streams.video[0]
         v.thread_type = "AUTO"
+        if keyframes_only:
+            v.codec_context.skip_frame = "NONKEY"
         if t_start is not None and t_start > 0:
             c.seek(int(t_start / v.time_base), stream=v, backward=True, any_frame=False)
         k = 0

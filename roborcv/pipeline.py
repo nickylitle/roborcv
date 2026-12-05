@@ -53,12 +53,12 @@ class FightResult:
 # ---------------------------------------------------------------- backgrounds
 
 def block_backgrounds(path: str, t0: float, t1: float, scale: float, block_s: float = 10.0,
-                      half_window_s: float = 25.0, sample_dt: float = 0.5) -> list[tuple[float, np.ndarray]]:
+                      half_window_s: float = 25.0, sample_dt: float = 1.0) -> list[tuple[float, np.ndarray]]:
     """Rolling median backgrounds: debris piles up and floors get cut during a fight, so a single
     background for the whole fight drifts. One background per block, from samples within +-half_window_s."""
     samples = []
     next_t = -np.inf
-    for t, f in iter_frames(path, t0, t1, scale=scale):
+    for t, f in iter_frames(path, t0, t1, scale=scale, keyframes_only=True):
         if t >= next_t:
             samples.append((t, f))
             next_t = t + sample_dt

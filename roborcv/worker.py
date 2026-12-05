@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -30,6 +31,18 @@ MAX_ARGS = 40
 
 def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _hash(p: Path) -> str:
+    import hashlib
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def _changed(p: Path, h: str) -> bool:
+    try:
+        return _hash(p) != h
+    except OSError:
+        return False
 
 
 def check_job(job: dict) -> str | None:
@@ -65,15 +78,18 @@ def run_job(job: dict, root: Path, repo: Path, pull: bool, timeout_s: int) -> di
     extra = {"process": ["--export", str(out)], "calibrate-auto": ["--export", str(out)],
              "clip": ["--out", str(out / "clips")], "export": ["--out", str(out)]}
     cmd += extra.get(job["cmd"], [])
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, cwd=str(repo))
-        log.append("$ " + " ".join(cmd) + "\n" + r.stdout + r.stderr)
-        status["exit_code"] = r.returncode
-    except subprocess.TimeoutExpired:
-        status["exit_code"] = None
-        status["error"] = f"timed out after {timeout_s} s"
+    logf = out / "log.txt"
+    with open(logf, "w", encoding="utf-8") as fh:            # written live, so progress is visible
+        fh.write("\n".join(log) + "\n$ " + " ".join(cmd) + "\n")
+        fh.flush()
+        try:
+            r = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, text=True,
+                               timeout=timeout_s, cwd=str(repo))
+            status["exit_code"] = r.returncode
+        except subprocess.TimeoutExpired:
+            status["exit_code"] = None
+            status["error"] = f"timed out after {timeout_s} s"
     status["finished"] = _now()
-    (out / "log.txt").write_text("\n".join(log), encoding="utf-8")
     (out / "status.json").write_text(json.dumps(status, indent=2), encoding="utf-8")
     return status
 
@@ -84,6 +100,8 @@ def main(root: str, pull: bool = False, poll_s: float = 5.0, timeout_s: int = 3 
     for d in (inbox, outbox, done, rootp / "data"):
         d.mkdir(parents=True, exist_ok=True)
     repo = Path(__file__).resolve().parents[1]
+    me = Path(__file__).resolve()
+    my_hash = _hash(me)
     print(f"roborcv worker watching {inbox} (repo {repo}, pull={pull})", flush=True)
     while True:
         for jf in sorted(inbox.glob("*.json")):
@@ -102,6 +120,10 @@ def main(root: str, pull: bool = False, poll_s: float = 5.0, timeout_s: int = 3 
                 st = run_job(job, rootp, repo, pull, timeout_s)
                 print(f"finished {job['id']} exit={st.get('exit_code')}", flush=True)
             shutil.move(str(jf), str(done / jf.name))
+            if _changed(me, my_hash):
+                print("worker code updated by git pull: restarting", flush=True)
+                os.execv(sys.executable, [sys.executable, "-m", "roborcv.cli", "worker", "--root", str(rootp)]
+                         + (["--pull"] if pull else []))
         if once:
             return
         time.sleep(poll_s)
