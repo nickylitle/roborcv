@@ -47,12 +47,7 @@ def median_background(frames: list[np.ndarray], exclude: list[np.ndarray] | None
 
 def floor_mask(calib: Calibration, shape: tuple[int, int], inset_m: float = 0.02) -> np.ndarray:
     """Boolean mask of the floor polygon at the image size `shape` (H, W)."""
-    H, W = shape
-    cal = calib if (calib.width, calib.height) == (W, H) else calib.scaled(W, H)
-    poly = cal.floor_polygon_px(inset_m=inset_m).astype(np.int32)
-    m = np.zeros((H, W), np.uint8)
-    cv2.fillPoly(m, [poly], 1)
-    return m.astype(bool)
+    return calib.floor_mask(shape[0], shape[1], inset_m)
 
 
 # ---------------------------------------------------------------- detection

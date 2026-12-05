@@ -182,6 +182,38 @@ class Calibration:
                 pts.append(a + s * (b - a))
         return self.to_image(np.array(pts))
 
+    def floor_outline_px(self, inset_m: float = 0.0, n_per_edge: int = 80) -> list[np.ndarray]:
+        """The floor's outline as the runs of it that are in front of the camera and near the image (a low
+        corner camera has its own corner behind or below it), for drawing."""
+        L, W = self.floor_m
+        X = np.concatenate([a + np.linspace(0, 1, n_per_edge, endpoint=False)[:, None] * (b - a)
+                            for a, b in floor_edges(L - 2 * inset_m, W - 2 * inset_m)])
+        X = np.vstack([X, X[:1]])
+        zc = X @ rodrigues(self.theta[3:6])[2] + self.theta[8]
+        uv = self.to_image(X)
+        ok = (zc > 0.05) & (np.abs(uv[:, 0] - self.width / 2) < self.width) & (np.abs(uv[:, 1] - self.height / 2) < self.height)
+        runs, cur = [], []
+        for k in range(len(X)):
+            if ok[k]:
+                cur.append(uv[k])
+            elif cur:
+                runs.append(np.array(cur)); cur = []
+        if cur:
+            runs.append(np.array(cur))
+        return [r for r in runs if len(r) > 1]
+
+    def floor_mask(self, H: int, W: int, inset_m: float = 0.0) -> np.ndarray:
+        """Pixels whose ray meets the floor in front of the camera, inside the floor (shrunk by inset_m;
+        negative grows it). Built by back-projecting every pixel, so it stays right for low corner cameras
+        whose view of the floor runs behind them."""
+        cal = self if (self.width, self.height) == (W, H) else self.scaled(W, H)
+        ys, xs = np.mgrid[0:H, 0:W]
+        P = backproject(cal.theta, np.stack([xs.ravel() + 0.5, ys.ravel() + 0.5], 1), 0.0, cal.cx, cal.cy)
+        zc = P @ rodrigues(cal.theta[3:6])[2] + cal.theta[8]
+        L, Wf = cal.floor_m
+        ok = (zc > 0) & (np.abs(P[:, 0]) <= L / 2 - inset_m) & (np.abs(P[:, 1]) <= Wf / 2 - inset_m)
+        return ok.reshape(H, W)
+
     # -- persistence
     def save(self, path: str | Path) -> None:
         d = dict(camera=self.camera, cage=self.cage, width=self.width, height=self.height,
@@ -719,12 +751,9 @@ def auto_calibrate(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float
         info["reason"] = f"fit failed ({last_err})" if last_err else "no plausible fit"
         return None, info
     info.update(rms_px=best.rms_px, center=best.center.tolist(), corner_named_from=sorted(zones))
-    poly = np.zeros((H, W), np.uint8)
-    pp = best.floor_polygon_px(0.0, 60)
-    if np.isfinite(pp).all():
-        cv2.fillPoly(poly, [pp.astype(np.int32)], 1)
+    poly = best.floor_mask(H, W)
     fl = det["floor"].astype(bool)
-    iou = float((fl & poly.astype(bool)).sum() / max((fl | poly.astype(bool)).sum(), 1))
+    iou = float((fl & poly).sum() / max((fl | poly).sum(), 1))
     info["floor_iou"] = iou
     if best.rms_px > max_rms_px or iou < min_iou:
         info["reason"] = f"fit rejected (rms {best.rms_px:.2f} px, floor overlap {iou:.2f})"
@@ -894,12 +923,16 @@ def refine_from_edges(calib: Calibration, img: np.ndarray, n_per_edge: int = 14,
         raise ValueError("image size must match the calibration")
     L, W = calib.floor_m
     pts_img, pts_world_a, pts_world_b = [], [], []
+    rz = rodrigues(calib.theta[3:6])[2]
     for a, b in floor_edges(L - 2 * inset_m, W - 2 * inset_m):
         s = np.linspace(0.06, 0.94, n_per_edge)
         X = a + s[:, None] * (b - a)
         uv = calib.to_image(X)
-        uv_n = calib.to_image(X + np.array([1e-3, 0, 0]) * 0 + (b - a) / np.linalg.norm(b - a) * 1e-3)
+        uv_n = calib.to_image(X + (b - a) / np.linalg.norm(b - a) * 1e-3)
+        in_front = X @ rz + calib.theta[8] > 0.05         # a low corner camera has floor behind it
         for k in range(len(s)):
+            if not in_front[k]:
+                continue
             p = uv[k]
             if not (search_px < p[0] < calib.width - search_px and search_px < p[1] < calib.height - search_px):
                 continue
@@ -937,11 +970,17 @@ def refine_from_edges(calib: Calibration, img: np.ndarray, n_per_edge: int = 14,
             out.append((P[i] - seg[0]) @ n)
         return np.array(out)
 
+    def trimmed_rms(r):
+        # the best-fitting 80% of points: a robot, debris or the house bot against the skirt snaps a few
+        # points to the wrong edge, which says nothing about where the camera points
+        r2 = np.sort(np.asarray(r) ** 2)
+        return float(np.sqrt(np.mean(r2[: max(int(0.8 * len(r2)), 1)])))
+
     r0 = resid(np.zeros(3))
     sol = least_squares(resid, np.zeros(3), loss="soft_l1", f_scale=1.5)
     rot = float(np.degrees(np.linalg.norm(sol.x)))
-    rms0 = float(np.sqrt(np.mean(r0 ** 2)))
-    rms = float(np.sqrt(np.mean(sol.fun ** 2)))
+    rms0 = trimmed_rms(r0)
+    rms = trimmed_rms(sol.fun)
     info.update(rotation_deg=rot, rms_before_px=rms0, rms_after_px=rms)
     if rot > max_rot_deg or rms > 3.0:
         info["reason"] = "shift too large or boundary does not fit: recalibrate this camera"

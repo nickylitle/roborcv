@@ -283,7 +283,7 @@ def cmd_calibrate_auto(a, s):
         vis = img.copy()
         if cal is not None:
             cal.save(s.calib_dir / key / f"{r.camera}.yaml")
-            cv2.polylines(vis, [cal.floor_polygon_px(0.0, 60).astype(np.int32)], True, (0, 255, 255), 2)
+            cv2.polylines(vis, [r.astype(np.int32) for r in cal.floor_outline_px()], False, (0, 255, 255), 2)
             for k, c in enumerate(floor_corners(*floor_m)):
                 uv = cal.to_image(c[None])[0]
                 if np.isfinite(uv).all() and 0 < uv[0] < img.shape[1] and 0 < uv[1] < img.shape[0]:
@@ -363,7 +363,7 @@ def cmd_calibrate_marks(a, s):
     dest = Path(a.save) if a.save else s.calib_dir / key / f"{a.camera}.yaml"
     cal.save(dest)
     vis = img.copy()
-    cv2.polylines(vis, [cal.floor_polygon_px(0.0, 80).astype(np.int32)], False, (0, 255, 255), 2)
+    cv2.polylines(vis, [r.astype(np.int32) for r in cal.floor_outline_px()], False, (0, 255, 255), 2)
     for k, c in enumerate(floor_corners(*floor_m)):
         uv = cal.to_image(c[None])[0]
         if np.isfinite(uv).all() and 0 < uv[0] < img.shape[1] and 0 < uv[1] < img.shape[0]:
