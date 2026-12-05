@@ -57,7 +57,7 @@ def _frame_d(app: np.ndarray, refs: list[list[np.ndarray]]) -> np.ndarray:
 
 def reidentify(tr: TrackResult, ref_window: tuple[float, float] = (0.3, 3.0), p_switch_short: float = 0.02,
                p_switch_long: float = 0.25, long_contact_s: float = 0.4, max_refs: int = 6,
-               apply: bool = True) -> dict:
+               apply: bool = True, min_separation: float = 0.15) -> dict:
     """Relabel one camera's track for the whole fight.
 
     Hidden state per clean segment: 0 = online labels right, 1 = swapped. Emission: colour-signature
@@ -119,6 +119,12 @@ def reidentify(tr: TrackResult, ref_window: tuple[float, float] = (0.3, 3.0), p_
             states[k - 1] = back[k, states[k]]
         return states, conf, sig_frame
 
+    if separation < min_separation:
+        # the robots look alike: colour cannot tell them apart, so keep the online tracker's labels
+        # (motion continuity); the synthetic stress test shows re-labelling would only add errors here
+        return dict(ok=True, appearance_separation=separation, segments=len(segs), swapped_segments=0,
+                    label_changes=0, frame_noise=float("nan"), decisions=[], weak=True,
+                    note="colour separation too low; kept online labels")
     states, conf, sig = run(refs)
     for k, (i0, i1) in enumerate(segs):                # second pass: learn how the robots look later on
         if conf[k] > 4:

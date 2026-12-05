@@ -112,3 +112,27 @@ def test_synthetic_hit_interval_contains_truth():
     r = validate.run_trial(1, n_draws=400)
     for k in ("slot0.dv", "slot1.dv", "slot1.impulse"):
         assert r[k]["p5"] <= r[k]["truth"] <= r[k]["p95"], k
+
+
+@pytest.mark.slow
+def test_identity_survives_shoving_match():
+    """Two robots shove together while turning, then break apart: labels must come out right."""
+    from roborcv.camera import backproject
+    from roborcv.identity import reidentify
+    from roborcv.track import RobotTracker, run_tracker
+    for colors in ("distinct", "identical"):
+        rng = np.random.default_rng(201)
+        robots, (t0, t1), T = synth.random_shove_scenario(rng, colors, contact_s=0.8)
+        cam = synth.standard_cameras(FLOOR, 960, 540, rng)[0]
+        corners, edges = synth.simulated_clicks(cam, FLOOR, rng)
+        cal = calibrate(cam.name, "sim", cam.width, cam.height, FLOOR, corners, edges, height_prior_m=(1.3, 0.15))
+        bg = synth.render_background(cam, FLOOR)
+        start = np.array([r.state(t0)[0][0] for r in robots])
+        tr = RobotTracker(cal, bg, start, 0.04, centroid_z=0.05)
+        res = run_tracker(synth.render_frames(cam, bg, robots, 0.0, t0, t1, rng), tr, cam.name)
+        res.t = res.t - cam.clock_offset
+        reidentify(res, ref_window=(t0 + 0.02, t0 + 0.3))
+        j = np.nonzero((res.t > T + 0.3) & np.isfinite(res.uv).all((1, 2)))[0][-1]
+        est = backproject(cal.theta, res.uv[j], 0.05, cal.cx, cal.cy)[:, :2]
+        tru = np.array([rb.state(res.t[j])[0][0] for rb in robots])
+        assert np.linalg.norm(est - tru, axis=1).sum() < np.linalg.norm(est - tru[::-1], axis=1).sum(), colors

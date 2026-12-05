@@ -256,3 +256,60 @@ def standard_cameras(floor_m=(2.4384, 2.4384), width=1920, height=1080, rng=None
         c.clock_offset = rng.uniform(-0.5, 0.5)
         c.readout = rng.uniform(-0.015, 0.015)
     return cams
+
+
+@dataclass
+class SynthPathRobot:
+    """Robot following keyframes (t, x, y, yaw), linear in between: for shoving matches and swaps."""
+    L: float
+    W: float
+    H: float
+    mass: float
+    top_bgr: tuple[int, int, int]
+    side_bgr: tuple[int, int, int]
+    keys: np.ndarray            # (K, 4)
+
+    def state(self, t, t_hit=0.0):
+        t = np.atleast_1d(np.asarray(t, float))
+        k = self.keys
+        p = np.stack([np.interp(t, k[:, 0], k[:, 1]), np.interp(t, k[:, 0], k[:, 2])], 1)
+        return p, np.interp(t, k[:, 0], k[:, 3])
+
+
+def random_shove_scenario(rng: np.random.Generator, colors: str = "similar", contact_s: float | None = None):
+    """Two robots meet, shove together while turning (blobs merged), then break apart in random
+    directions: the hardest case for keeping identities. Returns robots, (t_start, t_end), t_split."""
+    size = (0.22, 0.18, 0.06)
+    T = contact_s if contact_s is not None else rng.uniform(0.4, 1.2)
+    c = rng.uniform(-0.3, 0.3, 2)
+    d = rng.uniform(0, 2 * np.pi)
+    u = np.array([np.cos(d), np.sin(d)])
+    gap = 0.20
+    if colors == "identical":
+        tops = [(55, 55, 55), (55, 55, 55)]
+        sides = [(32, 32, 32), (32, 32, 32)]
+    elif colors == "similar":
+        tops = [(52, 52, 58), (60, 58, 52)]          # two dark grey robots, slightly different tint
+        sides = [(30, 30, 34), (34, 33, 30)]
+    else:
+        tops = [(40, 40, 210), (210, 160, 40)]
+        sides = [(30, 30, 120), (120, 90, 30)]
+    robots = []
+    spin = rng.uniform(-2.5, 2.5)                    # the pair rotates while shoving
+    for k, sgn in enumerate((-1, 1)):
+        p_meet = c + sgn * u * gap / 2
+        p_start = p_meet + sgn * u * rng.uniform(0.4, 0.7)
+        keys = [[-0.45, *p_start, rng.uniform(0, np.pi)], [0.0, *p_meet, 0.3]]
+        n_sub = 6
+        for j in range(1, n_sub + 1):
+            tt = T * j / n_sub
+            ang = d + spin * tt
+            uu = np.array([np.cos(ang), np.sin(ang)])
+            drift = u * 0.25 * tt
+            keys.append([tt, *(c + drift + sgn * uu * gap / 2), 0.3 + spin * tt])
+        out = rng.uniform(0, 2 * np.pi)
+        last = np.array(keys[-1][1:3])
+        keys.append([T + 0.5, *(last + rng.uniform(0.4, 0.9) * np.array([np.cos(out), np.sin(out)])), keys[-1][3] + 0.5])
+        L_, W_, H_ = np.array(size) * rng.uniform(0.9, 1.1, 3)
+        robots.append(SynthPathRobot(L_, W_, H_, 1.33, tops[k], sides[k], np.array(keys)))
+    return robots, (-0.45, T + 0.5), T
