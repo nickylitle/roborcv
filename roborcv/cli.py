@@ -344,11 +344,33 @@ def cmd_calibrate_marks(a, s):
 def cmd_rpm(a, s):
     """Weapon speed of one robot across its BrettZone fights, from the audio only."""
     from .api import BrettZone
-    from .ask import FightTones, find_robot_fights, fight_weapon_tones, rpm_answer
+    from .ask import FightTones, control_fights, find_robot_fights, fight_weapon_tones, rpm_answer
     bz = BrettZone(s)
     robot = a.robot.replace("_", " ")
     fights = find_robot_fights(bz, robot, a.weight_class, a.max_fights)
     print(f"{len(fights)} fights found for {robot}")
+
+    def tones_of(f):
+        rec = _record(bz, f["tournament"], f["game"])
+        dur = (rec.stop_unix - rec.start_unix) if (rec.stop_unix and rec.start_unix) else (rec.timer_s or 180)
+        path = pick_audio_source(rec, a.local_dir, f["tournament"], f["game"], small=True)
+        if path is None:
+            return None
+        return fight_weapon_tones(rec, path, float(rec.fight_start_offset or 0), float(dur))
+
+    controls = []
+    if a.controls > 0:
+        for f in control_fights(bz, fights, max_total=a.controls):
+            try:
+                fams = tones_of(f)
+            except Exception as e:  # noqa: BLE001
+                print(f"  control {f['tournament']}/{f['game']}: failed ({e})")
+                continue
+            if fams is None:
+                continue
+            controls.append(FightTones(f["tournament"], f["game"], f"{f['robot']} v {f['opponent']}", fams))
+            print(f"  control {f['tournament']}/{f['game']} ({f['robot']} v {f['opponent']}): "
+                  + (", ".join(f"{x['full_hz'] * 60:.0f}" for x in fams) or "no tone"))
     per = []
     for f in fights:
         try:
@@ -365,7 +387,9 @@ def cmd_rpm(a, s):
         per.append(FightTones(f["tournament"], f["game"], f["opponent"], fams))
         print(f"  {f['tournament']}/{f['game']} v {f['opponent']}: "
               + (", ".join(f"{x['full_hz'] * 60:.0f} rpm-equivalent ({x['seconds_on']:.0f} s)" for x in fams) or "no tone"))
-    ans = rpm_answer(robot, per)
+    ans = rpm_answer(robot, per, controls=controls)
+    for b in ans.get("background_tones", []):
+        print(f"  not the robot: {b['rpm_equiv']} rpm-equivalent tone is also in {b['in_control_fights']} of fights without it")
     print(ans["answer"])
     if "assumption" in ans:
         print("note:", ans["assumption"])
@@ -425,6 +449,7 @@ def main(argv=None):
     q.set_defaults(fn=cmd_process)
     q = sub.add_parser("rpm"); q.add_argument("robot", help="robot name (underscores for spaces)")
     q.add_argument("--weight-class", type=int); q.add_argument("--max-fights", type=int, default=12)
+    q.add_argument("--controls", type=int, default=8, help="fights without the robot, to spot arena tones")
     q.add_argument("--local-dir"); q.add_argument("--out"); q.set_defaults(fn=cmd_rpm)
     q = sub.add_parser("frames"); q.add_argument("tournament"); q.add_argument("game")
     q.add_argument("--local-dir"); q.add_argument("--out"); q.set_defaults(fn=cmd_frames)

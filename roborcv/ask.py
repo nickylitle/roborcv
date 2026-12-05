@@ -54,6 +54,29 @@ def find_robot_fights(bz, robot: str, weight_class: int | None = None, max_fight
     return out[:max_fights] if max_fights else out
 
 
+def control_fights(bz, robot_fights: list[dict], per_tournament: int = 3, max_total: int = 8) -> list[dict]:
+    """Fights at the same tournaments that do not involve the robot (newest first)."""
+    want = _norm(robot_fights[0]["robot"]) if robot_fights else ""
+    out = []
+    for tid in dict.fromkeys(f["tournament"] for f in robot_fights):
+        try:
+            fl = bz.tournament_fights(tid)
+        except Exception:  # noqa: BLE001
+            continue
+        n = 0
+        for f in fl.get("fights", []):
+            names = [f.get("player1", ""), f.get("player2", "")]
+            if want in (_norm(x) for x in names):
+                continue
+            out.append(dict(tournament=tid, game=f["id"], slot=None, robot=names[0], opponent=names[1]))
+            n += 1
+            if n >= per_tournament:
+                break
+        if len(out) >= max_total:
+            break
+    return out[:max_total]
+
+
 @dataclass
 class FightTones:
     tournament: str
@@ -118,12 +141,31 @@ def attribute(per_fight: list[FightTones], rel_tol: float = 0.12) -> list[dict]:
     return groups
 
 
-def rpm_answer(robot: str, per_fight: list[FightTones], n_boot: int = 2000, seed: int = 1) -> dict:
+def _in_fight(ft: FightTones, hz: float, rel_tol: float = 0.03) -> bool:
+    return any(abs(f["full_hz"] * k / hz - 1.0) < rel_tol for f in ft.families for k in (1.0, 2.0, 0.5))
+
+
+def rpm_answer(robot: str, per_fight: list[FightTones], controls: list[FightTones] | None = None,
+               n_boot: int = 2000, seed: int = 1, max_control_rate: float = 0.3) -> dict:
+    """controls: fights at the same events without this robot. A tone that also shows up there is the
+    arena (fans, lights, other machines) or a common weapon speed, not this robot's weapon."""
     groups = attribute(per_fight)
     n_f = len(per_fight)
     res = dict(robot=robot, fights_analysed=n_f, fights_with_tones=sum(bool(f.families) for f in per_fight))
+    controls = list(controls or [])
+    if controls:
+        res["control_fights"] = len(controls)
+        kept, env = [], []
+        for g in groups:
+            rate = sum(_in_fight(c, g["ref_hz"]) for c in controls) / len(controls)
+            g["control_rate"] = rate
+            (env if rate >= max_control_rate else kept).append(g)
+        res["background_tones"] = [dict(hz=round(g["ref_hz"], 1), rpm_equiv=round(g["ref_hz"] * 60),
+                                        in_control_fights=f"{g['control_rate']:.0%}") for g in env]
+        groups = kept
     if not groups:
-        res["answer"] = "no weapon tone found in any fight"
+        res["answer"] = ("no weapon tone specific to this robot found"
+                         + (" (every tone also appears in fights without it)" if controls else ""))
         return res
     rng = np.random.default_rng(seed)
 
@@ -158,6 +200,8 @@ def rpm_answer(robot: str, per_fight: list[FightTones], n_boot: int = 2000, seed
         if min(abs(r - 2.0), abs(r - 0.5)) < 0.05 * max(r, 1 / r):
             res["octave_note"] = ("the two strongest tones are an octave apart: they may be one weapon's "
                                   "fundamental and second harmonic, in which case the lower one is the RPM")
+    if controls:
+        res["attribution"] += (f"; seen in {groups[0]['control_rate']:.0%} of {len(controls)} fights without it")
     res["answer"] = (f"{robot}: weapon about {best['rpm']:.0f} RPM "
                      f"(90% interval {best['rpm_lo']:.0f} to {best['rpm_hi']:.0f}) at full speed, from "
                      f"{best['fights']} fight(s). {res['attribution']}.")
