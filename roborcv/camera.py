@@ -836,7 +836,8 @@ def _clip_segment(p0: np.ndarray, p1: np.ndarray, W: int, H: int, margin: float 
 
 def marks_from_corners(corners: list, W: int, H: int, visible: list | None = None, inset: float = 0.06) -> dict:
     """Rough edges from rough corners: each edge runs between its two corners (corners may lie
-    off-screen), clipped to the image and pulled in a little from the corners."""
+    off-screen, even far off for the corner under a low camera), clipped to the image, and pulled in a
+    little at the ends that are real corners in view (where the snap could catch the other edge)."""
     edges = []
     for i in range(4):
         a, b = corners[i], corners[(i + 1) % 4]
@@ -844,9 +845,18 @@ def marks_from_corners(corners: list, W: int, H: int, visible: list | None = Non
             edges.append(None)
             continue
         a, b = np.asarray(a, float), np.asarray(b, float)
-        a2, b2 = a + inset * (b - a), b - inset * (b - a)
-        seg = _clip_segment(a2, b2, W, H)
-        edges.append(None if seg is None else [seg[0].tolist(), seg[1].tolist()])
+        seg = _clip_segment(a, b, W, H)
+        if seg is None:
+            edges.append(None)
+            continue
+        p0, p1 = seg
+        d = p1 - p0
+        pull = min(inset * float(np.linalg.norm(d)), 25.0) * d / max(float(np.linalg.norm(d)), 1e-9)
+        if np.allclose(p0, a, atol=8):
+            p0 = p0 + pull
+        if np.allclose(p1, b, atol=8):
+            p1 = p1 - pull
+        edges.append([p0.tolist(), p1.tolist()])
     return dict(edges=edges, corners=corners)
 
 
