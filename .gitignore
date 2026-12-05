@@ -6,3 +6,4 @@ roborcv_data/
 *.mp4
 *.mov
 *.sqlite
+calibrations/**/*.check.jpg
