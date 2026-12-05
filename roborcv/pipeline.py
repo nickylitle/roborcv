@@ -305,13 +305,15 @@ def reference_track(out: "FightResult") -> TrackResult:
 
 
 def pick_anchor(cams: list[str], calibs: dict) -> str:
-    """The reference camera for the multi-camera checks: a known high view by name first (auto-calibrated
-    low cameras can report a wrong height), otherwise the highest calibrated camera."""
+    """The reference camera for the multi-camera checks: among calibrations that were checked by eye
+    (shipped in the repo) if there are any, a known high view by name first (auto-calibrated low cameras
+    can report a wrong height), otherwise the highest calibrated camera."""
+    pool = [c for c in cams if "checked" in calibs[c].notes] or cams
     for pref in ANCHOR_PREFERENCE:
-        for c in cams:
+        for c in pool:
             if config.short_camera_name(c) == pref:
                 return c
-    return max(cams, key=lambda c: calibs[c].center[2])
+    return max(pool, key=lambda c: calibs[c].center[2])
 
 
 def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inlier_frac: float = 0.15) -> None:

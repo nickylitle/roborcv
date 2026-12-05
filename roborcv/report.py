@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .hits import V_PLAUSIBLE_MPS
+
 SURFACE = "#191919"
 PANEL = "#202020"
 TEXT = "#efefef"
@@ -38,6 +40,11 @@ def fight_text(res) -> str:
         lines.append(f"hit at {h['t']:.2f} s{flag}{dtxt}")
         for s in range(2):
             parts = []
+            dv = q.get(f"slot{s}.dv")
+            if dv is not None and "unresolved" in dv.notes and dv.summary()["p95"] > V_PLAUSIBLE_MPS:
+                lines.append(f"   {rec.names[s]:>16s}: not measured (too uncertain: the bound on dv is above "
+                             f"{V_PLAUSIBLE_MPS:.0f} m/s)")
+                continue
             for k, label in (("dv", "dv"), ("impulse", "J"), ("ke_total_delivered", "KE")):
                 key = f"slot{s}.{k}"
                 if key in q:

@@ -127,6 +127,8 @@ def cmd_process(a, s):
             continue
         cp = find_calibration(s, key, r.camera)
         cal = Calibration.load(cp) if cp else None
+        if cal is not None and REPO_CALIB_DIR in cp.parents:
+            cal.notes = (cal.notes + " | checked").strip(" |")       # shipped in the repo: looked at by eye
         if cal is not None and not plausible_camera(cal, tuple(config.cage_spec(rec.cage, rec.weight_class)["floor_m"])):
             print(f"{r.camera}: ignoring implausible calibration {cp} (camera at {np.round(cal.center, 1).tolist()})")
             cal = None
@@ -211,7 +213,7 @@ def export_fight(s, tournament: str, game: str, out: Path, res=None) -> None:
                 "SELECT name, slot, unit, p5, p50, p95, mean, sd, samples FROM quantities WHERE hit_id = ?", (hid,)):
             key = f"slot{slot}.{name}" if slot is not None else name
             qs[key] = dict(unit=unit, p5=p5, p50=p50, p95=p95, mean=mean, sd=sd)
-            samples[f"hit{hid}.{key}"] = store.samples_from_blob(blob).astype(np.float16)
+            samples[f"hit{hid}.{key}"] = store.samples_from_blob(blob).astype(np.float32)
         summary["hits"].append(dict(hit_id=hid, t=t, coarse_dv=dv, cameras=json.loads(cams), birge=[b0, b1],
                                     valid=bool(valid), flags=json.loads(flags or "[]"), quantities=qs))
     for kind, slot, robot, t0, t1, p, ev in con.execute(
