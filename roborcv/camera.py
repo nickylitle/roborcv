@@ -519,11 +519,30 @@ def auto_floor_edges(img: np.ndarray, seed: tuple[int, int] | None = None) -> di
         p = inter(keep[i], keep[(i + 1) % n]) if (n == 4 or i < n - 1) else None
         corners.append(p)
     zones = {}
-    if pink.sum() > 200:
-        zones["c0"] = np.argwhere(pink)[:, ::-1].mean(0)
-    if cyan.sum() > 200:
-        zones["c2"] = np.argwhere(cyan)[:, ::-1].mean(0)
+    dist_to_edge = cv2.distanceTransform(floor.astype(np.uint8), cv2.DIST_L2, 5)
+    for key, zm in (("c0", pink), ("c2", cyan)):
+        z = _corner_zone(zm, dist_to_edge)
+        if z is not None:
+            zones[key] = z
     return dict(lines=keep, corner_candidates=corners, zones=zones, floor_centroid=fc, n_lines=n)
+
+
+def _corner_zone(mask: np.ndarray, dist_to_edge: np.ndarray, min_area: int = 300) -> np.ndarray | None:
+    """Centroid of the coloured corner zone: a solid patch touching the floor boundary. Logo lettering
+    in the same colour is thin (removed by an opening) and sits away from the edges."""
+    import cv2
+    m = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+    n, lab, st, cen = cv2.connectedComponentsWithStats(m)
+    best, score = None, 0.0
+    for i in range(1, n):
+        a = st[i, cv2.CC_STAT_AREA]
+        if a < min_area:
+            continue
+        near_edge = float(np.mean(dist_to_edge[lab == i] < 12))
+        sc = a * (0.1 + near_edge)
+        if sc > score:
+            best, score = cen[i], sc
+    return None if best is None else np.asarray(best, float)
 
 
 def auto_calibrate(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float, float],

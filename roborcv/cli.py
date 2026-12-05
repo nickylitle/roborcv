@@ -77,6 +77,18 @@ def cmd_calibrate(a, s):
     print(f"saved {out}  rms {cal.rms_px:.2f} px  camera at {np.round(cal.center, 2)} m")
 
 
+REPO_CALIB_DIR = Path(__file__).resolve().parents[1] / "calibrations"
+
+
+def find_calibration(s, key: str, camera: str) -> Path | None:
+    """Local calibrations win; otherwise use the ones shipped in the repo (shared through git)."""
+    for base in (s.calib_dir, REPO_CALIB_DIR):
+        p = base / key / f"{camera}.yaml"
+        if p.exists():
+            return p
+    return None
+
+
 def pick_audio_source(rec, local_dir, t, g) -> str | None:
     """First fixed camera (preferred ones first) whose audio track is not silent. Some cameras record
     a silent track; the program feed has commentary over the arena sound, so it is never used here."""
@@ -110,8 +122,8 @@ def cmd_process(a, s):
     for r in rec.recordings:
         if r.role != "fixed" or (a.cameras and r.camera not in a.cameras):
             continue
-        cp = s.calib_dir / key / f"{r.camera}.yaml"
-        cal = Calibration.load(cp) if cp.exists() else None
+        cp = find_calibration(s, key, r.camera)
+        cal = Calibration.load(cp) if cp else None
         path = _local(a.local_dir, a.tournament, a.game, r.camera) or (r.url_720 or r.url_original)
         sources.append(CameraSource(r, path, cal, offset_s=float(rec.fight_start_offset or 0.0)))
     audio_src = pick_audio_source(rec, a.local_dir, a.tournament, a.game)
