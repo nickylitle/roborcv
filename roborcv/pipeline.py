@@ -188,6 +188,37 @@ def start_positions(floor_m: tuple[float, float], weight_class: int) -> np.ndarr
     return np.array([[-L / 2 + inset, -W / 2 + inset], [L / 2 - inset, W / 2 - inset]])
 
 
+# ---------------------------------------------------------------- multi-camera consistency gate
+
+def gate_cameras(out: "FightResult", z: float, max_median_m: float = 0.10, max_p90_m: float = 0.50) -> None:
+    """Keep only cameras whose robot positions agree with the anchor (the highest camera). Each other
+    camera is first refined against the anchor's robot tracks; cameras that still disagree are dropped
+    from hit physics and identity voting, with a note. Accuracy first: one good camera beats three
+    inconsistent ones."""
+    from .crosscal import agreement, refine_against_anchor
+    cams = list(out.tracks)
+    anchor = max(cams, key=lambda c: out.tracks[c].meta["calib"].center[2])
+    A = out.tracks[anchor]
+    cal_a = A.meta["calib"]
+    for c in cams:
+        if c == anchor:
+            continue
+        B = out.tracks[c]
+        cal_b = B.meta["calib"]
+        before = agreement(A, cal_a, B, cal_b, z)
+        new, info = refine_against_anchor(A, cal_a, B, cal_b, z)
+        after = agreement(A, cal_a, B, new, z)
+        if np.isfinite(after["median_m"]) and after["median_m"] <= before.get("median_m", np.inf):
+            B.meta["calib"] = new
+        res = after if np.isfinite(after["median_m"]) else before
+        ok = np.isfinite(res["median_m"]) and res["median_m"] <= max_median_m and res["p90_m"] <= max_p90_m
+        out.notes.append(f"{c}: agreement with anchor {anchor}: median {res['median_m'] * 100:.1f} cm, "
+                         f"p90 {res['p90_m'] * 100:.0f} cm over {res['n']} frames -> {'kept' if ok else 'DROPPED'}")
+        if not ok:
+            out.dropped = getattr(out, "dropped", {})
+            out.dropped[c] = out.tracks.pop(c)
+
+
 # ---------------------------------------------------------------- the fight
 
 def process_fight(rec: FightRecord, sources: list[CameraSource], settings: config.Settings | None = None,
@@ -215,6 +246,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                          f"{rep.get('segments', 0)}; colour separation {rep.get('appearance_separation', float('nan')):.2f}"
                          + (" (weak: robots look alike)" if rep.get('weak') else ""))
         out.tracks[src.recording.camera] = tr
+    if len(out.tracks) >= 2:
+        gate_cameras(out, z_nom)
     if len(out.tracks) >= 2:
         vote = vote_across_cameras(out.tracks, {c: t.meta["calib"] for c, t in out.tracks.items()}, z_nom)
         out.notes.append(f"cross-camera identity vote: {vote}")
