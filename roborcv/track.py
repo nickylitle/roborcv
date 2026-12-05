@@ -1,0 +1,451 @@
+"""Background model, robot detection and two-robot tracking for one fixed camera.
+
+Classical pipeline (no learned detector in v0.1): per-pixel median background with
+track-aware exclusion, foreground by colour difference, connected components, a
+constant-velocity Kalman filter per robot slot, k-means splitting of merged blobs.
+
+Per frame and per robot it records the pixel centroid, blob area, a merged flag,
+floor-plane orientation and footprint, plus simple per-frame signals used by the
+event detectors (weapon-region activity, fire-coloured and smoke-coloured pixel counts).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Iterable
+
+import cv2
+import numpy as np
+
+from .camera import Calibration, backproject
+
+
+# ---------------------------------------------------------------- background
+
+def median_background(frames: list[np.ndarray], exclude: list[np.ndarray] | None = None,
+                      chunk_rows: int = 64) -> np.ndarray:
+    """Per-pixel median over frames, ignoring pixels flagged in the matching exclude masks."""
+    H, W = frames[0].shape[:2]
+    C = 1 if frames[0].ndim == 2 else frames[0].shape[2]
+    out = np.zeros((H, W, C), np.uint8)
+    for r0 in range(0, H, chunk_rows):
+        r1 = min(H, r0 + chunk_rows)
+        stack = np.stack([f[r0:r1].reshape(r1 - r0, W, C) for f in frames]).astype(np.float32)
+        if exclude is not None:
+            m = np.stack([e[r0:r1] for e in exclude])[..., None]
+            stack = np.where(m, np.nan, stack)
+            med = np.nanmedian(stack, axis=0)
+            # pixels excluded in every frame fall back to the plain median
+            bad = ~np.isfinite(med)
+            if bad.any():
+                plain = np.median(np.stack([f[r0:r1].reshape(r1 - r0, W, C) for f in frames]), axis=0)
+                med[bad] = plain[bad]
+        else:
+            med = np.median(stack, axis=0)
+        out[r0:r1] = np.clip(med + 0.5, 0, 255).astype(np.uint8)
+    return out if C > 1 else out[..., 0]
+
+
+def floor_mask(calib: Calibration, shape: tuple[int, int], inset_m: float = 0.02) -> np.ndarray:
+    """Boolean mask of the floor polygon at the image size `shape` (H, W)."""
+    H, W = shape
+    cal = calib if (calib.width, calib.height) == (W, H) else calib.scaled(W, H)
+    poly = cal.floor_polygon_px(inset_m=inset_m).astype(np.int32)
+    m = np.zeros((H, W), np.uint8)
+    cv2.fillPoly(m, [poly], 1)
+    return m.astype(bool)
+
+
+# ---------------------------------------------------------------- detection
+
+@dataclass
+class Blob:
+    cx: float
+    cy: float
+    area: float
+    bbox: tuple[int, int, int, int]
+    pixels: np.ndarray          # (n, 2) x, y (subsampled)
+    label: int
+
+
+def foreground(frame: np.ndarray, bg: np.ndarray, mask: np.ndarray | None, k_sigma: float = 5.0,
+               min_thresh: float = 18.0, blur_sigma: float = 0.0) -> tuple[np.ndarray, float]:
+    if blur_sigma > 0:
+        frame = cv2.GaussianBlur(frame, (0, 0), blur_sigma)
+        bg = cv2.GaussianBlur(bg, (0, 0), blur_sigma)
+    d = cv2.absdiff(frame, bg)
+    if d.ndim == 3:
+        d = d.max(axis=2)
+    vals = d[mask] if mask is not None else d.ravel()
+    if vals.size > 200000:
+        vals = vals[:: vals.size // 200000]
+    mad = np.median(np.abs(vals - np.median(vals))) * 1.4826 + 1e-6
+    thr = max(min_thresh, float(np.median(vals) + k_sigma * mad))
+    fg = (d > thr).astype(np.uint8)
+    if mask is not None:
+        fg &= mask.astype(np.uint8)
+    fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    return fg.astype(bool), thr
+
+
+def blobs(fg: np.ndarray, min_area: float, max_pixels: int = 1500, offset=(0, 0)) -> list[Blob]:
+    n, lab, st, cen = cv2.connectedComponentsWithStats(fg.astype(np.uint8), connectivity=8)
+    out = []
+    for i in range(1, n):
+        a = st[i, cv2.CC_STAT_AREA]
+        if a < min_area:
+            continue
+        x, y, w, h = st[i, 0], st[i, 1], st[i, 2], st[i, 3]
+        ys, xs = np.nonzero(lab[y:y + h, x:x + w] == i)
+        pix = np.stack([xs + x, ys + y], 1).astype(np.float32)
+        if len(pix) > max_pixels:
+            pix = pix[np.linspace(0, len(pix) - 1, max_pixels).astype(int)]
+        pix += np.array(offset, np.float32)
+        out.append(Blob(float(cen[i, 0] + offset[0]), float(cen[i, 1] + offset[1]), float(a),
+                        (int(x + offset[0]), int(y + offset[1]), int(w), int(h)), pix, i))
+    return out
+
+
+def split_blob(b: Blob, seeds: np.ndarray, iters: int = 8) -> list[np.ndarray]:
+    """Split a merged blob into two pixel sets by k-means seeded at the predicted centres."""
+    P = b.pixels.astype(float)
+    c = np.asarray(seeds, float).copy()
+    for _ in range(iters):
+        d = ((P[:, None, :] - c[None]) ** 2).sum(-1)
+        lab = d.argmin(1)
+        for k in range(2):
+            if (lab == k).any():
+                c[k] = P[lab == k].mean(0)
+    return [P[lab == k] for k in range(2)]
+
+
+# ---------------------------------------------------------------- tracking
+
+@dataclass
+class _KF:
+    x: np.ndarray                 # [u, v, du, dv] per frame
+    P: np.ndarray
+    missing: int = 0
+
+    def predict(self, dt: float, q: float) -> None:
+        F = np.array([[1, 0, dt, 0], [0, 1, 0, dt], [0, 0, 1, 0], [0, 0, 0, 1]], float)
+        G = np.array([[dt ** 2 / 2, 0], [0, dt ** 2 / 2], [dt, 0], [0, dt]])
+        self.x = F @ self.x
+        self.P = F @ self.P @ F.T + G @ G.T * q
+
+    def update(self, z: np.ndarray, r: float) -> None:
+        Hm = np.array([[1, 0, 0, 0], [0, 1, 0, 0]], float)
+        S = Hm @ self.P @ Hm.T + np.eye(2) * r
+        K = self.P @ Hm.T @ np.linalg.inv(S)
+        self.x = self.x + K @ (z - Hm @ self.x)
+        self.P = (np.eye(4) - K @ Hm) @ self.P
+
+    def mahal(self, z: np.ndarray, r: float) -> float:
+        Hm = np.array([[1, 0, 0, 0], [0, 1, 0, 0]], float)
+        S = Hm @ self.P @ Hm.T + np.eye(2) * r
+        d = z - Hm @ self.x
+        return float(d @ np.linalg.solve(S, d))
+
+
+@dataclass
+class TrackResult:
+    """Per-frame arrays for one camera. Slot axis is size 2 (slot 0, slot 1)."""
+    camera: str
+    t: np.ndarray                 # (F,) frame timestamps, seconds in the file's own clock
+    uv: np.ndarray                # (F, 2, 2) pixel centroid at the tracking resolution
+    area: np.ndarray              # (F, 2) blob area in pixels
+    merged: np.ndarray            # (F, 2) bool
+    missing: np.ndarray           # (F, 2) bool
+    theta: np.ndarray             # (F, 2) floor-plane orientation (rad, unwrapped, mod pi ambiguity)
+    elong: np.ndarray             # (F, 2) principal-axis ratio (1 = round)
+    footprint: np.ndarray         # (F, 2, 2) L, W estimate in metres (floor plane)
+    activity: np.ndarray          # (F, 2) weapon/blob temporal activity
+    fire_px: np.ndarray           # (F,) fire-coloured foreground pixels
+    smoke_px: np.ndarray          # (F,) smoke-coloured foreground pixels
+    fire_xy: np.ndarray           # (F, 2) centroid of fire pixels (pixels), nan if none
+    n_other: np.ndarray           # (F,) unassigned blobs (debris, house robot, ...)
+    width: int = 0
+    height: int = 0
+    meta: dict = field(default_factory=dict)
+
+    def save(self, path) -> None:
+        np.savez_compressed(path, camera=self.camera, t=self.t, uv=self.uv, area=self.area, merged=self.merged,
+                            missing=self.missing, theta=self.theta, elong=self.elong, footprint=self.footprint,
+                            activity=self.activity, fire_px=self.fire_px, smoke_px=self.smoke_px,
+                            fire_xy=self.fire_xy, n_other=self.n_other, width=self.width, height=self.height)
+
+    @classmethod
+    def load(cls, path) -> "TrackResult":
+        z = np.load(path, allow_pickle=False)
+        return cls(str(z["camera"]), z["t"], z["uv"], z["area"], z["merged"], z["missing"], z["theta"], z["elong"],
+                   z["footprint"], z["activity"], z["fire_px"], z["smoke_px"], z["fire_xy"], z["n_other"],
+                   int(z["width"]), int(z["height"]))
+
+
+def _orientation_floor(pix: np.ndarray, calib: Calibration, z: float) -> tuple[float, float, float, float]:
+    """Orientation, elongation and footprint (L, W) of a pixel set, measured on the floor plane."""
+    if len(pix) < 12:
+        return np.nan, np.nan, np.nan, np.nan
+    P = backproject(calib.theta, pix, z, calib.cx, calib.cy)[:, :2]
+    P = P[np.isfinite(P).all(1)]
+    if len(P) < 12:
+        return np.nan, np.nan, np.nan, np.nan
+    c = np.cov((P - P.mean(0)).T)
+    ev, evec = np.linalg.eigh(c)
+    ev = np.clip(ev, 1e-12, None)
+    ang = float(np.arctan2(evec[1, 1], evec[0, 1]))
+    return ang, float(np.sqrt(ev[1] / ev[0])), float(np.sqrt(12 * ev[1])), float(np.sqrt(12 * ev[0]))
+
+
+FIRE_HSV_LO = np.array([3, 90, 200], np.uint8)     # orange-yellow, saturated, bright (OpenCV H is 0-180)
+FIRE_HSV_HI = np.array([28, 255, 255], np.uint8)
+
+
+def lab_hist(lab: np.ndarray, pix: np.ndarray, bins: int = 8) -> np.ndarray:
+    """Normalised Lab colour histogram of the pixels at (x, y) positions `pix`."""
+    xy = np.round(pix).astype(int)
+    H, W = lab.shape[:2]
+    xy[:, 0] = np.clip(xy[:, 0], 0, W - 1)
+    xy[:, 1] = np.clip(xy[:, 1], 0, H - 1)
+    v = lab[xy[:, 1], xy[:, 0]].astype(int) * bins // 256
+    idx = (v[:, 0] * bins + v[:, 1]) * bins + v[:, 2]
+    h = np.bincount(idx, minlength=bins ** 3).astype(float) + 1e-3
+    return h / h.sum()
+
+
+def hist_dist(h1: np.ndarray | None, h2: np.ndarray | None) -> float:
+    """Bhattacharyya distance in [0, 1]; 0.5 when either histogram is unknown."""
+    if h1 is None or h2 is None:
+        return 0.5
+    return float(np.sqrt(max(0.0, 1.0 - np.sum(np.sqrt(h1 * h2)))))
+
+
+class RobotTracker:
+    """Track the two robots of one fight in one camera's frames.
+
+    Identity comes from the starting corners. After the robots touch (merged blob), the
+    motion model is unreliable by construction (a hit just changed both velocities), so
+    re-association leans on colour appearance learned in clean frames.
+    """
+
+    def __init__(self, calib: Calibration, bg: np.ndarray, start_xy: np.ndarray,
+                 robot_area_m2: float, centroid_z: float = 0.03, q_px: float = 4000.0,
+                 meas_px: float = 1.0, gate: float = 25.0, blur_sigma: float = 0.0, v_max_mps: float = 20.0):
+        self.v_max = v_max_mps
+        self.last_xy = np.asarray(start_xy, float).copy()     # last confirmed floor position per slot
+        self.t_since = np.zeros(2)
+        self.cal = calib
+        self.bg = bg
+        self.mask = floor_mask(calib, bg.shape[:2])
+        self.z = centroid_z
+        self.q = q_px
+        self.r = meas_px ** 2
+        self.gate = gate
+        self.blur = blur_sigma
+        # pixel area of a typical robot near the floor centre, for blob size limits
+        c = calib.to_image(np.array([[0, 0, 0.0], [0.1, 0, 0.0], [0, 0.1, 0.0]]))
+        a, b = c[1] - c[0], c[2] - c[0]
+        px_per_m2 = abs(a[0] * b[1] - a[1] * b[0]) / 0.01
+        self.min_area = max(30.0, 0.12 * robot_area_m2 * px_per_m2)
+        uv0 = calib.to_image(np.c_[start_xy, np.full(2, centroid_z)])
+        self.kf = [_KF(np.r_[uv0[k], 0, 0], np.diag([400.0, 400.0, 1e4, 1e4])) for k in range(2)]
+        self.prev_gray: np.ndarray | None = None
+        self.prev_uv = uv0.copy()
+        self.hist: list[np.ndarray | None] = [None, None]
+        self.since_merge = 999
+
+    def _split_merged(self, b: Blob, lab: np.ndarray, pred: np.ndarray) -> list[np.ndarray]:
+        h0, h1 = self.hist
+        if h0 is not None and h1 is not None and hist_dist(h0, h1) > 0.3:
+            xy = np.round(b.pixels).astype(int)
+            v = lab[np.clip(xy[:, 1], 0, lab.shape[0] - 1), np.clip(xy[:, 0], 0, lab.shape[1] - 1)].astype(int) * 8 // 256
+            idx = (v[:, 0] * 8 + v[:, 1]) * 8 + v[:, 2]
+            p0, p1 = h0[idx], h1[idx]
+            lab_ = np.where(p0 >= p1, 0, 1)
+            ambiguous = np.abs(np.log(p0) - np.log(p1)) < 0.7
+            if ambiguous.any():
+                d = ((b.pixels[ambiguous][:, None, :] - pred[None]) ** 2).sum(-1)
+                lab_[ambiguous] = d.argmin(1)
+            parts = [b.pixels[lab_ == k] for k in range(2)]
+            if min(len(parts[0]), len(parts[1])) >= 6:
+                return parts
+        return split_blob(b, pred)
+
+    def step(self, frame: np.ndarray, dt: float) -> dict:
+        for k in self.kf:
+            k.predict(dt, self.q)
+        fg, _ = foreground(frame, self.bg, self.mask, blur_sigma=self.blur)
+        bl = blobs(fg, self.min_area)
+        lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB) if frame.ndim == 3 else np.dstack([frame] * 3)
+        pred = np.array([k.x[:2] for k in self.kf])
+        meas: list[np.ndarray | None] = [None, None]
+        pixsets: list[np.ndarray | None] = [None, None]
+        merged = [False, False]
+        used = set()
+        if bl:
+            pos = np.array([[self.kf[s].mahal(np.array([b.cx, b.cy]), self.r + b.area / 4) for b in bl]
+                            for s in range(2)])
+            bh = [lab_hist(lab, b.pixels) for b in bl]
+            app = np.array([[hist_dist(self.hist[s], h) for h in bh] for s in range(2)])
+            distinct = self.hist[0] is not None and self.hist[1] is not None and hist_dist(*self.hist) > 0.3
+            # merged blob: the same blob is best for both robots
+            best = pos.argmin(1)
+            if best[0] == best[1] and pos[0, best[0]] < self.gate * 4 and pos[1, best[1]] < self.gate * 4:
+                others = [j for j in range(len(bl)) if j != best[0]]
+                alt = [min(others, key=lambda j: pos[s, j]) if others else None for s in range(2)]
+                use_split = True
+                for s in range(2):
+                    j = alt[s]
+                    if j is not None and pos[s, j] < self.gate and pos[s, j] < pos[1 - s, j]:
+                        use_split = False
+                if use_split:
+                    parts = self._split_merged(bl[best[0]], lab, pred)
+                    for s in range(2):
+                        if len(parts[s]) >= 6:
+                            meas[s] = parts[s].mean(0)
+                            pixsets[s] = parts[s]
+                            merged[s] = True
+                    used.add(best[0])
+            if not any(merged):
+                from scipy.optimize import linear_sum_assignment
+                recent = self.since_merge < 20
+                if distinct:
+                    w_pos = 0.15 if recent else 1.0
+                    cost = w_pos * np.minimum(pos / self.gate, 6.0) + (3.0 if recent else 1.0) * app / 0.3
+                    ok = (pos < self.gate * (16 if recent else 1)) | (app < 0.25)
+                else:
+                    cost = pos / self.gate
+                    ok = pos < self.gate * (4 if recent else 1)
+                # robots do not teleport: a blob farther than v_max * elapsed time (plus a robot size)
+                # from the last confirmed floor position cannot be that robot
+                bxy = backproject(self.cal.theta, np.array([[b.cx, b.cy] for b in bl]), self.z,
+                                  self.cal.cx, self.cal.cy)[:, :2]
+                for s_ in range(2):
+                    reach = self.v_max * (self.t_since[s_] + dt) + 0.35
+                    ok[s_] &= np.linalg.norm(bxy - self.last_xy[s_], axis=1) <= reach
+                ri, ci = linear_sum_assignment(np.where(ok, cost, 1e6))
+                for s, j in zip(ri, ci):
+                    if ok[s, j]:
+                        meas[s] = np.array([bl[j].cx, bl[j].cy])
+                        pixsets[s] = bl[j].pixels
+                        used.add(j)
+            # learn appearance only from clean, well-separated frames
+            if not any(merged):
+                for s in range(2):
+                    if pixsets[s] is not None and len(pixsets[s]) > 20:
+                        h = lab_hist(lab, pixsets[s])
+                        self.hist[s] = h if self.hist[s] is None else 0.9 * self.hist[s] + 0.1 * h
+        if any(merged):
+            self.since_merge = 0
+            for k in self.kf:      # a hit may have changed the velocity: forget the old one
+                k.P[2:, 2:] = np.maximum(k.P[2:, 2:], np.eye(2) * 1e5)
+        else:
+            self.since_merge += 1
+        out = {"uv": np.full((2, 2), np.nan), "area": np.zeros(2), "merged": np.array(merged),
+               "missing": np.zeros(2, bool), "theta": np.full(2, np.nan), "elong": np.full(2, np.nan),
+               "footprint": np.full((2, 2), np.nan), "activity": np.full(2, np.nan)}
+        for s in range(2):
+            if meas[s] is None:
+                self.kf[s].missing += 1
+                self.t_since[s] += dt
+                out["missing"][s] = True
+                continue
+            self.kf[s].missing = 0
+            if not merged[s]:
+                xy = backproject(self.cal.theta, meas[s][None], self.z, self.cal.cx, self.cal.cy)[0, :2]
+                if np.isfinite(xy).all():
+                    self.last_xy[s] = xy
+                self.t_since[s] = 0.0
+            else:
+                self.t_since[s] += dt
+            r = self.r * (16.0 if merged[s] else 1.0)
+            self.kf[s].update(meas[s], r)
+            out["uv"][s] = meas[s]
+            out["area"][s] = len(pixsets[s]) if merged[s] else next(b.area for b in bl if np.allclose([b.cx, b.cy], meas[s]))
+            if not merged[s]:
+                ang, el, Lm, Wm = _orientation_floor(pixsets[s], self.cal, self.z)
+                out["theta"][s], out["elong"][s] = ang, el
+                out["footprint"][s] = [Lm, Wm]
+        # weapon / blob activity: temporal difference inside each robot box, motion compensated
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+        if self.prev_gray is not None:
+            for s in range(2):
+                if np.isfinite(out["uv"][s]).all() and np.isfinite(self.prev_uv[s]).all():
+                    out["activity"][s] = _activity(gray, self.prev_gray, out["uv"][s], self.prev_uv[s],
+                                                   int(np.sqrt(max(out["area"][s], 50)) * 0.6))
+        self.prev_gray = gray
+        self.prev_uv = np.where(np.isfinite(out["uv"]), out["uv"], self.prev_uv)
+        # fire and smoke colour signals inside the floor
+        if frame.ndim == 3:
+            hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+            fire = cv2.inRange(hsv, FIRE_HSV_LO, FIRE_HSV_HI).astype(bool) & fg
+            ys, xs = np.nonzero(fire)
+            out["fire_px"] = int(len(xs))
+            out["fire_xy"] = np.array([xs.mean(), ys.mean()]) if len(xs) else np.full(2, np.nan)
+            sat, val = hsv[..., 1], hsv[..., 2]
+            bgv = cv2.cvtColor(self.bg, cv2.COLOR_BGR2HSV)[..., 2] if self.bg.ndim == 3 else self.bg
+            smoke = (sat < 40) & (val.astype(int) > bgv.astype(int) + 25) & self.mask
+            out["smoke_px"] = int(smoke.sum())
+        else:
+            out["fire_px"], out["fire_xy"], out["smoke_px"] = 0, np.full(2, np.nan), 0
+        out["n_other"] = int(len(bl) - len(used))
+        out["fg"] = fg
+        return out
+
+
+def _activity(g1: np.ndarray, g0: np.ndarray, c1: np.ndarray, c0: np.ndarray, half: int) -> float:
+    half = max(half, 4)
+    H, W = g1.shape
+    x1, y1 = int(round(c1[0])), int(round(c1[1]))
+    x0, y0 = int(round(c0[0])), int(round(c0[1]))
+    if min(x1, y1, x0, y0) - half < 0 or max(x1, x0) + half >= W or max(y1, y0) + half >= H:
+        return float("nan")
+    a = g1[y1 - half:y1 + half, x1 - half:x1 + half].astype(np.int16)
+    b = g0[y0 - half:y0 + half, x0 - half:x0 + half].astype(np.int16)
+    return float(np.mean(np.abs(a - b)))
+
+
+def run_tracker(frames: Iterable[tuple[float, np.ndarray]], tracker: RobotTracker, camera: str,
+                keep_fg_every: int = 0) -> TrackResult:
+    """Run a tracker over (timestamp, frame) pairs and collect the per-frame arrays."""
+    rows = []
+    t_prev = None
+    W = H = 0
+    for t, fr in frames:
+        H, W = fr.shape[:2]
+        dt = (t - t_prev) if t_prev is not None else 1 / 60
+        t_prev = t
+        o = tracker.step(fr, max(dt, 1e-4))
+        o.pop("fg", None)
+        rows.append((t, o))
+    F = len(rows)
+
+    def col(key, shape, dtype=float, fill=np.nan):
+        a = np.full((F,) + shape, fill, dtype)
+        for i, (_, o) in enumerate(rows):
+            a[i] = o[key]
+        return a
+
+    return TrackResult(
+        camera=camera, t=np.array([r[0] for r in rows], float),
+        uv=col("uv", (2, 2)), area=col("area", (2,), float, 0.0), merged=col("merged", (2,), bool, False),
+        missing=col("missing", (2,), bool, False), theta=_unwrap_axis(col("theta", (2,))),
+        elong=col("elong", (2,)), footprint=col("footprint", (2, 2)), activity=col("activity", (2,)),
+        fire_px=col("fire_px", (), float, 0.0), smoke_px=col("smoke_px", (), float, 0.0),
+        fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=W, height=H)
+
+
+def _unwrap_axis(theta: np.ndarray) -> np.ndarray:
+    """Unwrap an undirected axis angle (period pi) per slot, skipping NaNs."""
+    out = theta.copy()
+    for s in range(theta.shape[1]):
+        last = None
+        for i in range(theta.shape[0]):
+            a = theta[i, s]
+            if not np.isfinite(a):
+                continue
+            if last is not None:
+                a = a + np.pi * np.round((last - a) / np.pi)
+            out[i, s] = a
+            last = a
+    return out

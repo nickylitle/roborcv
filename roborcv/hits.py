@@ -1,0 +1,445 @@
+"""Hit detection and hit physics with Monte Carlo distributions and multi-camera fusion.
+
+A hit is fitted per robot as two motion segments, before and after the contact:
+    p(tau) = a + b tau + c tau^2,  tau = t - t_hit
+and the velocity change is dv = b_post - b_pre. Frames where the robots' blobs are merged
+(contact) are excluded. Every camera with a clean view contributes its own points, at its
+own frame times, so unsynchronised cameras add temporal samples.
+
+Monte Carlo per draw:
+  shared (same value for every camera): robot masses, centroid heights, floor scale, hit time
+  per camera (independent): calibration parameters, sync offset, rolling-shutter readout
+  statistical: residual noise, scaled up by the cross-camera Birge ratio when views disagree
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Sequence
+
+import numpy as np
+
+from . import config
+from .camera import Calibration, backproject
+from .uncertainty import Quantity, fuse, mass_samples, sample
+
+V_PLAUSIBLE_MPS = 20.0   # no NHRL robot moves across the floor this fast; higher means airborne or a tracking error
+
+
+@dataclass
+class ViewTrack:
+    """One camera's measurements of one robot inside a hit window."""
+    camera: str
+    calib: Calibration            # at the resolution of uv
+    t: np.ndarray                 # (n,) frame times on the fight clock (nominal sync applied)
+    uv: np.ndarray                # (n, 2) pixel centroids
+    good: np.ndarray              # (n,) usable (not merged, not missing)
+    sync_sd_s: float = 0.004
+    readout_max_s: float = 0.015  # |rolling-shutter readout| bound; sign unknown unless readout_sign set
+    readout_sign: int = 0         # +1 top-to-bottom known, -1 reversed, 0 unknown
+    px_sd: float = 1.0            # centroid noise in pixels (replaced by residual estimate)
+    theta: np.ndarray | None = None   # (n,) floor-plane orientation (rad, unwrapped)
+    elong: np.ndarray | None = None
+
+
+@dataclass
+class HitResult:
+    t_hit: float
+    gap: tuple[float, float]
+    quantities: dict[str, Quantity] = field(default_factory=dict)
+    per_view: dict[str, Any] = field(default_factory=dict)
+    diagnostics: dict[str, Any] = field(default_factory=dict)
+
+
+def _design(tau: np.ndarray, order: int) -> np.ndarray:
+    return np.stack([tau ** k for k in range(order + 1)], axis=1)
+
+
+def _wls(tau: np.ndarray, y: np.ndarray, w: np.ndarray, order: int):
+    """Weighted polynomial fit of a 2-D trajectory. Returns coefficients (order+1, 2), cov of b, chi2, dof."""
+    A = _design(tau, order)
+    Aw = A * np.sqrt(w)[:, None]
+    yw = y * np.sqrt(w)[:, None]
+    coef, *_ = np.linalg.lstsq(Aw, yw, rcond=None)
+    res = yw - Aw @ coef
+    chi2 = float((res ** 2).sum())
+    dof = max(2 * (len(tau) - (order + 1)), 0)
+    cov_unit = np.linalg.pinv(Aw.T @ Aw)
+    return coef, cov_unit, chi2, dof
+
+
+def _segment_fit(tau: np.ndarray, P: np.ndarray, sig: np.ndarray, max_order: int = 2,
+                 cam: np.ndarray | None = None):
+    """Polynomial fit of one motion segment. With `cam` labels, every camera gets its own
+    intercept (each camera sees a slightly different point on the robot), while velocity and
+    acceleration are shared. Returned coef[1] is always the velocity at tau = 0."""
+    n = len(tau)
+    if n < 2:
+        return None
+    if cam is None:
+        cam = np.zeros(n, int)
+    ucam, ci = np.unique(cam, return_inverse=True)
+    k = len(ucam)
+    free = n - k
+    if free < 1:
+        return None
+    order = 2 if (max_order >= 2 and free >= 4) else 1
+    cols = [(ci == j).astype(float) for j in range(k)] + [tau ** p for p in range(1, order + 1)]
+    A = np.stack(cols, axis=1)
+    w = 1.0 / sig ** 2
+    sw = np.sqrt(w)[:, None]
+    Aw, yw = A * sw, P * sw
+    coef, *_ = np.linalg.lstsq(Aw, yw, rcond=None)
+    res = yw - Aw @ coef
+    chi2 = float((res ** 2).sum())
+    dof = max(2 * (n - A.shape[1]), 0)
+    cov_full = np.linalg.pinv(Aw.T @ Aw)
+    # re-pack so that index 1 is the velocity, matching the single-camera layout
+    v_idx = k
+    coef_out = np.vstack([coef[:1].mean(0, keepdims=True), coef[v_idx:v_idx + 1], coef[v_idx + 1:]])
+    cov_unit = np.zeros((coef_out.shape[0], coef_out.shape[0]))
+    cov_unit[1, 1] = cov_full[v_idx, v_idx]
+    return dict(coef=coef_out, cov_unit=cov_unit, chi2=chi2, dof=dof, order=order, n=n)
+
+
+def _metres_per_px(cal: Calibration, uv: np.ndarray, z: float) -> np.ndarray:
+    P0 = backproject(cal.theta, uv, z, cal.cx, cal.cy)
+    P1 = backproject(cal.theta, uv + [1.0, 0.0], z, cal.cx, cal.cy)
+    P2 = backproject(cal.theta, uv + [0.0, 1.0], z, cal.cx, cal.cy)
+    return 0.5 * (np.linalg.norm(P1 - P0, axis=1) + np.linalg.norm(P2 - P0, axis=1))
+
+
+def _robot_samples(weight_class: int, spec, n: int, rng: np.random.Generator):
+    lg = config.league()
+    m = mass_samples(weight_class, n, rng, spec)
+    h = sample(lg["priors"]["centroid_height_m"][int(weight_class)], n, rng)
+    k = sample(lg["priors"]["yaw_inertia_k"], n, rng)
+    return m, h, k
+
+
+def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float, float],
+            weight_class: int, floor_m: tuple[float, float], floor_sd_m: float,
+            specs: Sequence[Any] = (None, None), n_draws: int = 2000, t_pre: float = 0.20,
+            t_post: float = 0.20, post_limits: Sequence[float] | None = None,
+            rng: np.random.Generator | None = None) -> HitResult:
+    """Fit one hit for both robots.
+
+    views[slot] is the list of ViewTrack for that robot (one per camera).
+    gap is (last clean frame before contact, first clean frame after), on the fight clock.
+    post_limits[slot] cuts the post-hit segment (e.g. before the robot reaches a wall).
+    """
+    rng = rng or np.random.default_rng()
+    D = n_draws
+    res = HitResult(t_hit=t_hit, gap=gap)
+    lo, hi = gap
+    if not hi > lo:
+        lo, hi = t_hit - 1e-3, t_hit + 1e-3
+    t_hit_draws = rng.uniform(lo, hi, D)
+    scale = 1.0 + rng.normal(0.0, floor_sd_m / float(np.mean(floor_m)), D)
+
+    robot = []
+    for slot in range(2):
+        m, h, k = _robot_samples(weight_class, specs[slot] if specs else None, D, rng)
+        robot.append(dict(m=m, h=h, k=k))
+
+    # per-camera systematic draws, shared between the two robots seen by the same camera
+    cams = sorted({v.camera for vs in views for v in vs})
+    cam_draw = {}
+    for c in cams:
+        v0 = next(v for vs in views for v in vs if v.camera == c)
+        th = v0.calib.sample_theta(D, rng)
+        dt = rng.normal(0.0, v0.sync_sd_s, D)
+        if v0.readout_sign == 0:
+            ro = rng.uniform(-v0.readout_max_s, v0.readout_max_s, D)
+        else:
+            ro = v0.readout_sign * rng.uniform(0.0, v0.readout_max_s, D)
+        cam_draw[c] = dict(theta=th, dt=dt, ro=ro)
+
+    vel = {}
+    for slot in range(2):
+        vs = [v for v in views[slot] if v.good.sum() >= 3]
+        h_nom = float(np.median(robot[slot]["h"]))
+        lim = post_limits[slot] if post_limits is not None else t_hit + t_post
+        # ---------- nominal per-view and joint fits (statistical error and cross-camera consistency)
+        seg_pts = []
+        per_view = {}
+        for v in vs:
+            P = backproject(v.calib.theta, v.uv, h_nom, v.calib.cx, v.calib.cy)[:, :2]
+            mpp = _metres_per_px(v.calib, v.uv, h_nom)
+            pre = v.good & (v.t < lo) & (v.t >= t_hit - t_pre)
+            post = v.good & (v.t > hi) & (v.t <= min(lim, t_hit + t_post))
+            fp = _segment_fit(v.t[pre] - t_hit, P[pre], v.px_sd * mpp[pre])
+            fq = _segment_fit(v.t[post] - t_hit, P[post], v.px_sd * mpp[post])
+            if fp and fq:
+                cov_b = lambda f: f["cov_unit"][1, 1] * max(1.0, f["chi2"] / max(f["dof"], 1))
+                dv = fq["coef"][1] - fp["coef"][1]
+                cov = np.eye(2) * (cov_b(fp) + cov_b(fq))
+                per_view[v.camera] = dict(dv=dv, cov=cov, n_pre=fp["n"], n_post=fq["n"])
+            seg_pts.append((v, P, mpp, pre, post))
+        if per_view:
+            fr = fuse([d["dv"] for d in per_view.values()], [d["cov"] for d in per_view.values()])
+            birge = fr.birge if np.isfinite(fr.birge) else 1.0
+        else:
+            fr, birge = None, 1.0
+        stat_scale = max(1.0, birge)
+        res.per_view[f"slot{slot}"] = dict(views=per_view, birge=birge,
+                                           fused_dv=None if fr is None else fr.mean.tolist())
+
+        # ---------- Monte Carlo
+        vpre = np.full((D, 2), np.nan)
+        vpost = np.full((D, 2), np.nan)
+        wpre = np.full(D, np.nan)
+        wpost = np.full(D, np.nan)
+        if not vs:
+            vel[slot] = dict(vpre=vpre, vpost=vpost, wpre=wpre, wpost=wpost)
+            continue
+        hs = robot[slot]["h"]
+        # back-project every view's points for every draw at once
+        proj = {}
+        for v, P, mpp, pre, post in seg_pts:
+            cd = cam_draw[v.camera]
+            Pd = backproject(cd["theta"], v.uv, hs[:, None], v.calib.cx, v.calib.cy)[..., :2]
+            Pd *= scale[:, None, None]
+            td = v.t[None, :] + cd["dt"][:, None] + (v.uv[None, :, 1] / v.calib.height) * cd["ro"][:, None]
+            proj[v.camera] = (Pd, td, v.px_sd * mpp, v)
+        for d in range(D):
+            th_d = t_hit_draws[d]
+            taus_pre, P_pre, s_pre, taus_post, P_post, s_post, c_pre, c_post = [], [], [], [], [], [], [], []
+            for ci_, (cam, (Pd, td, sig, v)) in enumerate(proj.items()):
+                t = td[d]
+                pre = v.good & (v.t < lo + 1e-9) & (t >= th_d - t_pre)
+                post = v.good & (v.t > hi - 1e-9) & (t <= min(lim, th_d + t_post))
+                taus_pre.append(t[pre] - th_d)
+                P_pre.append(Pd[d][pre])
+                s_pre.append(sig[pre])
+                c_pre.append(np.full(pre.sum(), ci_))
+                taus_post.append(t[post] - th_d)
+                P_post.append(Pd[d][post])
+                s_post.append(sig[post])
+                c_post.append(np.full(post.sum(), ci_))
+            fp = _segment_fit(np.concatenate(taus_pre), np.vstack(P_pre), np.concatenate(s_pre),
+                              cam=np.concatenate(c_pre))
+            fq = _segment_fit(np.concatenate(taus_post), np.vstack(P_post), np.concatenate(s_post),
+                              cam=np.concatenate(c_post))
+            if fp is None or fq is None:
+                continue
+            for f, dst in ((fp, vpre), (fq, vpost)):
+                red = max(1.0, f["chi2"] / max(f["dof"], 1))
+                cb = f["cov_unit"][1, 1] * red
+                dst[d] = f["coef"][1] + rng.normal(0.0, np.sqrt(cb), 2) * stat_scale
+        vel[slot] = dict(vpre=vpre, vpost=vpost, wpre=wpre, wpost=wpost)
+
+        # ---------- yaw rate from orientation tracks (overhead-like views with elongated blobs)
+        om_pre, om_post = [], []
+        for v in vs:
+            if v.theta is None:
+                continue
+            ok = v.good & np.isfinite(v.theta) & (np.nan_to_num(v.elong if v.elong is not None else 2.0, nan=0) > 1.15)
+            pre = ok & (v.t < lo) & (v.t >= t_hit - t_pre)
+            post = ok & (v.t > hi) & (v.t <= min(lim, t_hit + t_post))
+            if pre.sum() >= 3 and post.sum() >= 3:
+                om_pre.append(np.polyfit(v.t[pre], v.theta[pre], 1, cov=True))
+                om_post.append(np.polyfit(v.t[post], v.theta[post], 1, cov=True))
+        if om_pre:
+            def comb(lst):
+                m = np.array([c[0][0] for c in lst])
+                s2 = np.array([max(c[1][0, 0], 1e-6) for c in lst])
+                w = 1 / s2
+                mu = (m * w).sum() / w.sum()
+                var = 1 / w.sum()
+                if len(lst) > 1:
+                    chi2 = ((m - mu) ** 2 * w).sum()
+                    var *= max(1.0, chi2 / (len(lst) - 1))
+                return mu, np.sqrt(var)
+            mu0, s0 = comb(om_pre)
+            mu1, s1 = comb(om_post)
+            vel[slot]["wpre"] = rng.normal(mu0, s0, D)
+            vel[slot]["wpost"] = rng.normal(mu1, s1, D)
+
+    # ---------- derived quantities
+    q = res.quantities
+    for slot in range(2):
+        r = robot[slot]
+        v = vel.get(slot)
+        if v is None:
+            continue
+        dv = v["vpost"] - v["vpre"]
+        m = r["m"]
+        tag = f"slot{slot}"
+        q[f"{tag}.speed_pre"] = Quantity(f"{tag}.speed_pre", "m/s", np.linalg.norm(v["vpre"], axis=1))
+        q[f"{tag}.speed_post"] = Quantity(f"{tag}.speed_post", "m/s", np.linalg.norm(v["vpost"], axis=1))
+        q[f"{tag}.dv"] = Quantity(f"{tag}.dv", "m/s", np.linalg.norm(dv, axis=1))
+        q[f"{tag}.impulse"] = Quantity(f"{tag}.impulse", "N s", m * np.linalg.norm(dv, axis=1))
+        ke_t = 0.5 * m * ((v["vpost"] ** 2).sum(1) - (v["vpre"] ** 2).sum(1))
+        q[f"{tag}.ke_trans_delivered"] = Quantity(f"{tag}.ke_trans_delivered", "J", ke_t)
+        q[f"{tag}.dv_x"] = Quantity(f"{tag}.dv_x", "m/s", dv[:, 0])
+        q[f"{tag}.dv_y"] = Quantity(f"{tag}.dv_y", "m/s", dv[:, 1])
+        if np.isfinite(v["wpre"]).any():
+            fp = r.get("footprint")
+            L, W = fp if fp is not None else (np.nan, np.nan)
+            q[f"{tag}.yaw_rate_post"] = Quantity(f"{tag}.yaw_rate_post", "rad/s", v["wpost"])
+            q[f"{tag}.d_yaw_rate"] = Quantity(f"{tag}.d_yaw_rate", "rad/s", v["wpost"] - v["wpre"])
+            if np.isfinite(L) and np.isfinite(W):
+                I = r["k"] * m * (L ** 2 + W ** 2) / 12.0
+                ke_r = 0.5 * I * (v["wpost"] ** 2 - v["wpre"] ** 2)
+                q[f"{tag}.ke_rot_delivered"] = Quantity(f"{tag}.ke_rot_delivered", "J", ke_r,
+                                                        notes="yaw inertia from a wide prior")
+        if f"{tag}.ke_rot_delivered" in q:
+            tot = ke_t + np.nan_to_num(q[f"{tag}.ke_rot_delivered"].samples, nan=0.0)
+        else:
+            tot = ke_t
+        q[f"{tag}.ke_total_delivered"] = Quantity(f"{tag}.ke_total_delivered", "J", tot,
+                                                  notes="horizontal translation + yaw; launch energy not included")
+    # physical plausibility: floor-plane speeds far above anything a robot of this class reaches mean
+    # the robot was airborne (its projection onto the floor is meaningless) or tracking failed
+    flags = []
+    for slot in range(2):
+        for k in (f"slot{slot}.speed_pre", f"slot{slot}.speed_post"):
+            if k in q and q[k].median > V_PLAUSIBLE_MPS:
+                flags.append(f"{k} median {q[k].median:.1f} m/s exceeds {V_PLAUSIBLE_MPS:.0f} m/s: airborne or tracking error")
+    res.diagnostics["flags"] = flags
+    res.diagnostics["valid"] = not flags
+    if 0 in vel and 1 in vel:
+        j0 = robot[0]["m"][:, None] * (vel[0]["vpost"] - vel[0]["vpre"])
+        j1 = robot[1]["m"][:, None] * (vel[1]["vpost"] - vel[1]["vpre"])
+        n0, n1 = np.linalg.norm(j0, axis=1), np.linalg.norm(j1, axis=1)
+        q["momentum_ratio"] = Quantity("momentum_ratio", "-", n0 / n1,
+                                       notes="|J slot0| / |J slot1|, expect about 1 if only robot-robot impulse acted")
+        cosang = np.einsum("ij,ij->i", j0, j1) / (n0 * n1)
+        q["impulse_opposition"] = Quantity("impulse_opposition", "-", -cosang,
+                                           notes="1 = exactly opposite impulses")
+    res.diagnostics.update(cameras=cams, n_draws=D)
+    return res
+
+
+def set_footprints(robot_fp: Sequence[tuple[float, float] | None], res: HitResult) -> None:  # pragma: no cover
+    """Placeholder kept for API stability."""
+    return None
+
+
+# ---------------------------------------------------------------- cross-camera identity check
+
+def harmonize_identities(views: Sequence[list[ViewTrack]], split_times: Sequence[float], z: float = 0.04,
+                         margin_m: float = 0.05) -> list[tuple[str, int]]:
+    """Fix robot identity swaps that happen in some cameras but not others.
+
+    views[slot][i] must be camera i for both slots. Time is cut into segments at split_times
+    (contacts). In each segment every camera votes on whether its slot labels agree with each
+    other camera's (positions compared on the floor). The swap pattern that minimises
+    disagreement (ties: fewest swaps) is applied in place. Returns (camera, segment) swaps.
+    """
+    n = len(views[0])
+    if n < 2:
+        return []
+    cams = [views[0][i].camera for i in range(n)]
+    pos = []
+    for i in range(n):
+        v0, v1 = views[0][i], views[1][i]
+        P0 = backproject(v0.calib.theta, v0.uv, z, v0.calib.cx, v0.calib.cy)[:, :2]
+        P1 = backproject(v1.calib.theta, v1.uv, z, v1.calib.cx, v1.calib.cy)[:, :2]
+        pos.append((v0.t, P0, P1, v0.good & v1.good))
+    edges = [-np.inf] + sorted(split_times) + [np.inf]
+    swaps = []
+    for k in range(len(edges) - 1):
+        a, b = edges[k], edges[k + 1]
+        A = np.zeros((n, n))
+        for i in range(n):
+            ti, P0i, P1i, gi = pos[i]
+            si = gi & (ti > a) & (ti < b)
+            if si.sum() < 2:
+                continue
+            for j in range(n):
+                if j == i:
+                    continue
+                tj, P0j, P1j, gj = pos[j]
+                sj = gj & (tj > a) & (tj < b)
+                if sj.sum() < 2:
+                    continue
+                Q0 = np.stack([np.interp(ti[si], tj[sj], P0j[sj, c]) for c in range(2)], 1)
+                Q1 = np.stack([np.interp(ti[si], tj[sj], P1j[sj, c]) for c in range(2)], 1)
+                d_same = np.linalg.norm(P0i[si] - Q0, axis=1) + np.linalg.norm(P1i[si] - Q1, axis=1)
+                d_swap = np.linalg.norm(P0i[si] - Q1, axis=1) + np.linalg.norm(P1i[si] - Q0, axis=1)
+                A[i, j] = np.sum(d_swap > d_same + margin_m) - np.sum(d_same > d_swap + margin_m)
+        if not A.any():
+            continue
+        best, best_score = None, None
+        for mask in range(1 << n):
+            x = np.array([(mask >> i) & 1 for i in range(n)])
+            agree = np.where(x[:, None] == x[None, :], 1.0, -1.0)
+            score = float((A * agree).sum())
+            key = (score, -x.sum())
+            if best_score is None or key > best_score:
+                best, best_score = x, key
+        if best.sum() * 2 > n:            # keep the majority labelling, flip the minority
+            best = 1 - best
+        for i in np.nonzero(best)[0]:
+            v0, v1 = views[0][i], views[1][i]
+            seg = (v0.t > a) & (v0.t < b)
+            for attr in ("uv", "good", "theta", "elong"):
+                x0, x1 = getattr(v0, attr), getattr(v1, attr)
+                if x0 is None or x1 is None:
+                    continue
+                tmp = x0[seg].copy()
+                x0[seg] = x1[seg]
+                x1[seg] = tmp
+            swaps.append((cams[i], k))
+    return swaps
+
+
+# ---------------------------------------------------------------- coarse hit candidates
+
+def hit_candidates(t: np.ndarray, xy: np.ndarray, good: np.ndarray, robot_radius_m: float,
+                   dv_thresh: float = 1.0, win: float = 0.12, min_sep: float = 0.35,
+                   contact_margin_m: float = 0.10) -> list[dict]:
+    """Find likely hits from floor-plane tracks of both robots (one camera or fused).
+
+    xy: (F, 2, 2) positions; good: (F, 2). A candidate needs the robots within contact range
+    and a velocity change above dv_thresh (m/s) for at least one robot across the gap.
+    """
+    F = len(t)
+    if F < 10:
+        return []
+    sep = np.linalg.norm(xy[:, 0] - xy[:, 1], axis=1)
+    near = sep < (2 * robot_radius_m + contact_margin_m)
+    cands = []
+    for i in np.nonzero(near)[0]:
+        ti = t[i]
+        best = 0.0
+        for s in range(2):
+            pre = good[:, s] & (t < ti) & (t >= ti - win)
+            post = good[:, s] & (t > ti) & (t <= ti + win)
+            if pre.sum() < 3 or post.sum() < 3:
+                continue
+            vp = np.polyfit(t[pre] - ti, xy[pre, s], 1)[0]
+            vq = np.polyfit(t[post] - ti, xy[post, s], 1)[0]
+            best = max(best, float(np.linalg.norm(vq - vp)))
+        if best >= dv_thresh:
+            cands.append(dict(t=float(ti), dv=best, idx=int(i)))
+    # non-maximum suppression in time
+    cands.sort(key=lambda c: -c["dv"])
+    kept: list[dict] = []
+    for c in cands:
+        if all(abs(c["t"] - k["t"]) >= min_sep for k in kept):
+            kept.append(c)
+    return sorted(kept, key=lambda c: c["t"])
+
+
+def contact_gap(views: Sequence[Sequence[ViewTrack]], t_center: float, search: float = 0.3) -> tuple[float, float]:
+    """Last clean frame before and first clean frame after the contact, across all views and both robots."""
+    last_pre, first_post = -np.inf, np.inf
+    for vs in views:
+        for v in vs:
+            bad = ~v.good & (np.abs(v.t - t_center) <= search)
+            if bad.any():
+                tb = v.t[bad]
+                b0, b1 = tb.min(), tb.max()
+            else:
+                b0 = b1 = t_center
+            pre = v.good & (v.t < b0)
+            post = v.good & (v.t > b1)
+            if pre.any():
+                last_pre = max(last_pre, v.t[pre].max())
+            if post.any():
+                first_post = min(first_post, v.t[post].min())
+    if not np.isfinite(last_pre) or not np.isfinite(first_post) or first_post <= last_pre:
+        return (t_center - 1 / 120, t_center + 1 / 120)
+    return (float(last_pre), float(first_post))

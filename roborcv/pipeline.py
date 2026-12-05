@@ -1,0 +1,231 @@
+"""Fight processing: per-camera full-fight tracking (coarse pass), hit candidates, hit physics,
+weapon tones, failure-mode events. Video is read from local files or streamed from URLs.
+
+Time conventions: t_file = seconds in a recording's own timestamps; t_fight = wall-clock seconds
+since the fight started (BrettZone's `offset + t` convention), t_file = t_fight + offset_cam.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+
+from . import audio as audio_mod
+from . import config, events
+from .api import FightRecord, Recording
+from .camera import Calibration, backproject
+from .hits import ViewTrack, contact_gap, fit_hit, harmonize_identities, hit_candidates
+from .media import iter_frames, read_audio, sample_frames, video_info
+from .track import RobotTracker, TrackResult, median_background, run_tracker
+
+log = logging.getLogger("roborcv")
+
+ROBOT_AREA_M2 = {3: 0.04, 12: 0.10, 30: 0.22}
+ROBOT_RADIUS_M = {3: 0.13, 12: 0.21, 30: 0.30}
+
+
+@dataclass
+class CameraSource:
+    recording: Recording
+    path: str                      # local file or URL
+    calib: Calibration | None
+    offset_s: float                # t_file = t_fight + offset_s
+    sync_sd_s: float = 0.010
+
+
+@dataclass
+class FightResult:
+    record: FightRecord
+    tracks: dict[str, TrackResult] = field(default_factory=dict)
+    hits: list[dict] = field(default_factory=list)
+    events: list[events.Event] = field(default_factory=list)
+    tones: list = field(default_factory=list)
+    spectrogram: Any = None
+    notes: list[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------- backgrounds
+
+def block_backgrounds(path: str, t0: float, t1: float, scale: float, block_s: float = 10.0,
+                      half_window_s: float = 25.0, sample_dt: float = 0.5) -> list[tuple[float, np.ndarray]]:
+    """Rolling median backgrounds: debris piles up and floors get cut during a fight, so a single
+    background for the whole fight drifts. One background per block, from samples within +-half_window_s."""
+    samples = []
+    next_t = -np.inf
+    for t, f in iter_frames(path, t0, t1, scale=scale):
+        if t >= next_t:
+            samples.append((t, f))
+            next_t = t + sample_dt
+    if not samples:
+        raise RuntimeError(f"no frames read from {path}")
+    ts = np.array([s[0] for s in samples])
+    out = []
+    for c in np.arange(t0 + block_s / 2, t1 + block_s, block_s):
+        idx = np.nonzero(np.abs(ts - c) <= half_window_s)[0]
+        if len(idx) < 9:
+            idx = np.argsort(np.abs(ts - c))[:9]
+        out.append((float(c), median_background([samples[i][1] for i in idx])))
+    return out
+
+
+class _SwitchingBackgroundTracker(RobotTracker):
+    """RobotTracker whose background follows the rolling block backgrounds."""
+
+    def __init__(self, bgs, *a, **k):
+        super().__init__(*a, bg=bgs[0][1], **k)
+        self.bgs = bgs
+        self._centres = np.array([c for c, _ in bgs])
+        self.t_now = bgs[0][0]
+
+    def step_at(self, t: float, frame: np.ndarray, dt: float) -> dict:
+        i = int(np.argmin(np.abs(self._centres - t)))
+        self.bg = self.bgs[i][1]
+        return self.step(frame, dt)
+
+
+def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: float,
+                 start_xy: np.ndarray, scale: float = 0.5) -> TrackResult:
+    """Full-fight tracking for one fixed camera, on the fight clock."""
+    cal = src.calib
+    info = video_info(src.path)
+    w, h = int(round(info.width * scale)), int(round(info.height * scale))
+    cal_s = cal.scaled(w, h) if (cal.width, cal.height) != (w, h) else cal
+    f0, f1 = t_start + src.offset_s, t_end + src.offset_s
+    bgs = block_backgrounds(src.path, max(0.0, f0), f1, scale)
+    zp = config.league()["priors"]["centroid_height_m"][weight_class]
+    z = 0.5 * (zp["low"] + zp["high"])
+    tr = _SwitchingBackgroundTracker(bgs, cal_s, start_xy=start_xy, robot_area_m2=ROBOT_AREA_M2[weight_class],
+                                     centroid_z=z)
+
+    def frames():
+        for t, fr in iter_frames(src.path, max(0.0, f0), f1, scale=scale):
+            yield t, fr
+
+    rows = []
+    t_prev = None
+    for t, fr in frames():
+        dt = (t - t_prev) if t_prev is not None else 1 / 60
+        t_prev = t
+        o = tr.step_at(t, fr, max(dt, 1e-4))
+        o.pop("fg", None)
+        rows.append((t - src.offset_s, o))
+    F = len(rows)
+
+    def col(key, shape, dtype=float, fill=np.nan):
+        a = np.full((F,) + shape, fill, dtype)
+        for i, (_, o) in enumerate(rows):
+            a[i] = o[key]
+        return a
+
+    from .track import _unwrap_axis
+    res = TrackResult(camera=src.recording.camera, t=np.array([r[0] for r in rows]), uv=col("uv", (2, 2)),
+                      area=col("area", (2,), float, 0.0), merged=col("merged", (2,), bool, False),
+                      missing=col("missing", (2,), bool, False), theta=_unwrap_axis(col("theta", (2,))),
+                      elong=col("elong", (2,)), footprint=col("footprint", (2, 2)), activity=col("activity", (2,)),
+                      fire_px=col("fire_px", (), float, 0.0), smoke_px=col("smoke_px", (), float, 0.0),
+                      fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=w, height=h)
+    res.meta = dict(scale=scale, calib=cal_s)
+    return res
+
+
+def floor_xy(res: TrackResult, cal: Calibration, z: float) -> np.ndarray:
+    out = np.full(res.uv.shape, np.nan)
+    for s in range(2):
+        ok = np.isfinite(res.uv[:, s]).all(1)
+        if ok.any():
+            out[ok, s] = backproject(cal.theta, res.uv[ok, s], z, cal.cx, cal.cy)[:, :2]
+    return out
+
+
+def start_positions(floor_m: tuple[float, float], weight_class: int) -> np.ndarray:
+    """Slot 0 starts in the red corner (c0), slot 1 in the blue corner (c2), about one robot length in."""
+    L, W = floor_m
+    inset = 2.2 * ROBOT_RADIUS_M[weight_class]
+    return np.array([[-L / 2 + inset, -W / 2 + inset], [L / 2 - inset, W / 2 - inset]])
+
+
+# ---------------------------------------------------------------- the fight
+
+def process_fight(rec: FightRecord, sources: list[CameraSource], settings: config.Settings | None = None,
+                  audio_source: str | None = None, specs=(None, None), scale: float = 0.5,
+                  post_s: float = 20.0) -> FightResult:
+    s = settings or config.Settings()
+    rng = np.random.default_rng(s.seed)
+    wc = rec.weight_class
+    cage = config.cage_spec(rec.cage, wc)
+    floor_m = tuple(cage["floor_m"])
+    dur = (rec.stop_unix - rec.start_unix) if (rec.stop_unix and rec.start_unix) else rec.timer_s
+    out = FightResult(rec)
+    start_xy = start_positions(floor_m, wc)
+    z_nom = float(np.mean([v for k, v in config.league()["priors"]["centroid_height_m"][wc].items() if k in ("low", "high")]))
+
+    # 1. coarse tracking per calibrated fixed camera
+    for src in sources:
+        if src.calib is None or src.recording.role != "fixed":
+            out.notes.append(f"{src.recording.camera}: skipped (no calibration or not a fixed camera)")
+            continue
+        log.info("tracking %s", src.recording.camera)
+        out.tracks[src.recording.camera] = track_camera(src, wc, -1.0, dur + post_s, start_xy, scale)
+
+    # 2. hit candidates from the camera with the most clean frames
+    if out.tracks:
+        ref = max(out.tracks.values(), key=lambda r: (~r.missing & ~r.merged).sum())
+        cal = ref.meta["calib"]
+        xy = floor_xy(ref, cal, z_nom)
+        good = ~ref.missing & ~ref.merged & np.isfinite(xy).all(2)
+        cands = [c for c in hit_candidates(ref.t, xy, good, ROBOT_RADIUS_M[wc], dv_thresh=1.0) if 0 <= c["t"] <= dur]
+        # 3. physics per candidate, from every camera's coarse track (proxy timing: see notes)
+        for c in cands:
+            views = [[], []]
+            for cam, r in out.tracks.items():
+                src = next(x for x in sources if x.recording.camera == cam)
+                w = np.abs(r.t - c["t"]) <= s.hit_window_s
+                for sl in range(2):
+                    g = ~r.missing[w, sl] & ~r.merged[w, sl] & np.isfinite(r.uv[w, sl]).all(1)
+                    views[sl].append(ViewTrack(cam, r.meta["calib"], r.t[w], r.uv[w, sl], g, sync_sd_s=src.sync_sd_s,
+                                               px_sd=1.0, theta=r.theta[w, sl], elong=r.elong[w, sl]))
+            gap = contact_gap(views, c["t"])
+            if len(views[0]) > 1:
+                harmonize_identities(views, [gap[0], gap[1]], z=z_nom)
+            hr = fit_hit(views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs=specs,
+                         n_draws=s.n_draws, rng=rng)
+            out.hits.append(dict(t=c["t"], coarse_dv=c["dv"], result=hr))
+        out.notes.append("hit physics from 720p proxies (constant-rate timestamps); 4K fine pass not run")
+
+    # 4. audio weapon tones
+    if audio_source is not None:
+        src = next((x for x in sources if x.path == audio_source), None)
+        off = src.offset_s if src else 0.0
+        sr, x, ta = read_audio(audio_source)
+        spec, tones = audio_mod.weapon_tones(x, sr, ta - off)
+        out.spectrogram, out.tones = spec, tones
+
+    # 5. events
+    ev = events.transcript_evidence([l for l in rec.transcript if -2 <= l.get("t0", 0) <= dur + post_s], rec.names)
+    ev += events.moment_evidence(rec.moments, rec.names)
+    ev += events.stats_evidence(rec.win_method, rec.winner_slot, dur)
+    if out.tones:
+        ev += events.audio_evidence(out.tones, dur)
+    if out.tracks:
+        ref = max(out.tracks.values(), key=lambda r: (~r.missing & ~r.merged).sum())
+        cal = ref.meta["calib"]
+        xy = floor_xy(ref, cal, z_nom)
+        good = ~ref.missing & np.isfinite(xy).all(2)
+        sep = np.linalg.norm(xy[:, 0] - xy[:, 1], axis=1)
+        contact = (sep < 2 * ROBOT_RADIUS_M[wc] + 0.15) | ref.merged.any(1)
+        fire_slot = np.full(len(ref.t), -1)
+        okf = np.isfinite(ref.fire_xy).all(1)
+        if okf.any():
+            fxy = backproject(cal.theta, ref.fire_xy[okf], 0.05, cal.cx, cal.cy)[:, :2]
+            d0 = np.linalg.norm(fxy - np.nan_to_num(xy[okf, 0]), axis=1)
+            d1 = np.linalg.norm(fxy - np.nan_to_num(xy[okf, 1]), axis=1)
+            fire_slot[okf] = np.where(d0 < d1, 0, 1)
+        inside = (ref.t >= 0) & (ref.t <= dur)
+        ev += events.vision_evidence(ref.t[inside], xy[inside], good[inside], ref.fire_px[inside],
+                                     fire_slot[inside], contact[inside])
+    out.events = events.combine(ev)
+    return out

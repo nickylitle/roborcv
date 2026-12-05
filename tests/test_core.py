@@ -1,0 +1,114 @@
+"""Fast checks of the measurement core. Run: pytest -q"""
+import numpy as np
+import pytest
+
+from roborcv import audio, events, synth
+from roborcv.api import build_record
+from roborcv.camera import backproject, calibrate, project
+from roborcv.media import filename_start_unix
+from roborcv.uncertainty import Quantity, beta_interval, fuse
+
+FLOOR = (2.4384, 2.4384)
+
+
+def _cam(seed=0):
+    rng = np.random.default_rng(seed)
+    return synth.look_at_camera("Red", [-1.5, -1.5, 1.25], [0, 0, 0], 1100, -0.07, 0.01, 1920, 1080), rng
+
+
+def test_calibration_recovers_floor_points():
+    cam, rng = _cam()
+    corners, edges = synth.simulated_clicks(cam, FLOOR, rng, sd=1.0)
+    cal = calibrate("Red", "sim", cam.width, cam.height, FLOOR, corners, edges)
+    pts = np.c_[rng.uniform(-1, 1, (30, 2)), np.zeros(30)]
+    uv = project(cam.theta, pts, cam.cx, cam.cy)
+    err = np.linalg.norm(cal.to_floor(uv)[:, :2] - pts[:, :2], axis=1)
+    assert np.median(err) < 0.01 and cal.rms_px < 2.0
+
+
+def test_calibration_with_hidden_corner():
+    cam, rng = _cam(1)
+    corners, edges = synth.simulated_clicks(cam, FLOOR, rng, sd=1.0)
+    corners[1] = np.nan                           # out of view: initialised from its two edges
+    cal = calibrate("Red", "sim", cam.width, cam.height, FLOOR, corners, edges)
+    uv = project(cam.theta, np.array([[0.3, -0.2, 0.0]]), cam.cx, cam.cy)
+    assert np.linalg.norm(cal.to_floor(uv)[0, :2] - [0.3, -0.2]) < 0.02
+
+
+def test_backproject_height_plane():
+    cam, _ = _cam()
+    X = np.array([[0.4, 0.1, 0.05]])
+    uv = project(cam.theta, X, cam.cx, cam.cy)
+    P = backproject(cam.theta, uv, 0.05, cam.cx, cam.cy)
+    assert np.allclose(P, X, atol=1e-6)
+
+
+def test_fusion_inflates_when_views_disagree():
+    agree = fuse([np.array([1.0]), np.array([1.05])], [np.eye(1) * 0.01, np.eye(1) * 0.01])
+    clash = fuse([np.array([1.0]), np.array([2.0])], [np.eye(1) * 0.01, np.eye(1) * 0.01])
+    assert not agree.inflated and agree.cov[0, 0] < 0.01
+    assert clash.inflated and clash.birge > 1 and clash.cov[0, 0] > 0.01
+
+
+def test_quantity_summary_and_rates():
+    q = Quantity("x", "m/s", np.random.default_rng(0).normal(5, 1, 20000))
+    s = q.summary()
+    assert abs(s["p50"] - 5) < 0.05 and abs((s["p95"] - s["p5"]) - 3.29) < 0.1
+    r, lo, hi = beta_interval(3, 10)
+    assert lo < 0.3 < hi
+
+
+def test_transcript_claims_and_attribution():
+    lines = [{"t0": 75.0, "text": "More smoke is starting to come out of Larg."},
+             {"t0": 84.0, "text": "It's given up the ghost!"},
+             {"t0": 120.0, "text": "Supernova's weapon is still spinning."},
+             {"t0": 127.0, "text": "Count him out, that's a knockout."}]
+    ev = events.transcript_evidence(lines, ["Larg", "Supernova"])
+    kinds = {(e.kind, e.slot, e.strength > 0) for e in ev}
+    assert ("smoke", 0, True) in kinds
+    assert ("weapon_down", 0, True) in kinds           # follow-up within 15 s of the line naming Larg
+    assert ("weapon_down", 1, False) in kinds          # negation
+    assert any(k == "knockout" for k, _, _ in kinds)
+
+
+def test_weapon_tone_tracking_and_spin_down():
+    sr = 48000
+    t = np.arange(0, 12, 1 / sr)
+    f = np.where(t < 8, 200.0, 200.0 * np.exp(-(t - 8) * 0.6))       # steady, then spinning down
+    ph = 2 * np.pi * np.cumsum(f) / sr
+    x = (np.sin(ph) + 0.5 * np.sin(2 * ph) + 0.3 * np.sin(2 * np.pi * 120 * t)   # 120 Hz mains hum
+         + 0.05 * np.random.default_rng(0).normal(size=t.size)).astype(np.float32)
+    x[t > 10.5] = 0.05 * np.random.default_rng(1).normal(size=(t > 10.5).sum())
+    spec, tracks = audio.weapon_tones(x, sr)
+    main = [tr for tr in tracks if abs(np.median(tr.f[tr.t < 7]) - 200) < 2 and tr.duration > 5] if tracks else []
+    assert main, "200 Hz weapon tone not tracked"
+    assert np.median(np.abs(main[0].f[main[0].t < 7] - 200)) < 0.5
+    assert not any(abs(np.median(tr.f) - 120) < 1.5 and np.std(tr.f) < 1.0 for tr in tracks), "steady mains hum should be filtered"
+
+
+def test_filename_start_time():
+    ts = filename_start_unix("Cage-6-Overhead-High-2026-12-05_18-37-47.391.mp4")
+    assert abs(ts - 1796495867.391) < 1e-3
+
+
+def test_build_record_minimal():
+    fight = {"fight": {"player1": {"name": "A", "cleanName": "a", "slotIdx": "0", "tournamentID": "t", "gameID": "g",
+                                   "WeightClass": "3", "isWinner": "1", "winAnnotation": "KO", "startTime": "100",
+                                   "stopTime": "190", "duration": "180"},
+                       "player2": {"name": "B", "cleanName": "b", "slotIdx": "1", "tournamentID": "t", "gameID": "g",
+                                   "WeightClass": "3", "isWinner": "0", "winAnnotation": "KO", "startTime": "100",
+                                   "stopTime": "190", "duration": "180"}}}
+    feeds = {"fightStartOffset": 5.0, "recordings": [
+        {"camera": "Cage-6-Overhead-High", "s3path": "https://x/streams/Cage-6-Overhead-High-2026-12-05_18-37-47.391.mp4",
+         "proxy720": "https://x/proxy/a_720p.mp4"}]}
+    rec = build_record(fight, feeds)
+    assert rec.names == ["A", "B"] and rec.winner_slot == 0 and rec.cage == "6" and rec.weight_class == 3
+    assert rec.recordings[0].role == "fixed"
+
+
+@pytest.mark.slow
+def test_synthetic_hit_interval_contains_truth():
+    from roborcv import validate
+    r = validate.run_trial(1, n_draws=400)
+    for k in ("slot0.dv", "slot1.dv", "slot1.impulse"):
+        assert r[k]["p5"] <= r[k]["truth"] <= r[k]["p95"], k

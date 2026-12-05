@@ -1,0 +1,125 @@
+"""SQLite storage: fights, hits, quantities (percentiles plus Monte Carlo samples), events, weapon tones."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sqlite3
+from pathlib import Path
+from typing import Iterable
+
+import numpy as np
+
+from . import __version__
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS fights (
+  fight_id TEXT PRIMARY KEY, tournament_id TEXT, game_id TEXT, weight_class INTEGER, cage TEXT,
+  slot0 TEXT, slot1 TEXT, slot0_clean TEXT, slot1_clean TEXT, win_method TEXT, winner_slot INTEGER,
+  start_unix REAL, duration_s REAL, cameras_used TEXT, processed_at TEXT, roborcv_version TEXT, notes TEXT);
+CREATE TABLE IF NOT EXISTS hits (
+  hit_id INTEGER PRIMARY KEY AUTOINCREMENT, fight_id TEXT, t REAL, coarse_dv REAL, cameras TEXT,
+  birge_slot0 REAL, birge_slot1 REAL, valid INTEGER, flags TEXT);
+CREATE TABLE IF NOT EXISTS quantities (
+  q_id INTEGER PRIMARY KEY AUTOINCREMENT, fight_id TEXT, hit_id INTEGER, robot TEXT, slot INTEGER,
+  name TEXT, unit TEXT, p2_5 REAL, p5 REAL, p50 REAL, p95 REAL, p97_5 REAL, mean REAL, sd REAL,
+  n INTEGER, samples BLOB, notes TEXT);
+CREATE TABLE IF NOT EXISTS events (
+  event_id INTEGER PRIMARY KEY AUTOINCREMENT, fight_id TEXT, kind TEXT, slot INTEGER, robot TEXT,
+  t_start REAL, t_end REAL, probability REAL, evidence_json TEXT);
+CREATE TABLE IF NOT EXISTS tones (
+  tone_id INTEGER PRIMARY KEY AUTOINCREMENT, fight_id TEXT, t_start REAL, t_end REAL, f_median REAL,
+  f_sd_median REAL, harmonic INTEGER, grp INTEGER, t_series BLOB, f_series BLOB);
+CREATE INDEX IF NOT EXISTS q_name ON quantities(name);
+CREATE INDEX IF NOT EXISTS q_robot ON quantities(robot);
+CREATE INDEX IF NOT EXISTS e_kind ON events(kind);
+"""
+
+
+def connect(path: str | Path) -> sqlite3.Connection:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(path))
+    con.executescript(SCHEMA)
+    return con
+
+
+def _blob(x: np.ndarray) -> bytes:
+    return np.asarray(x, dtype=np.float32).tobytes()
+
+
+def samples_from_blob(b: bytes) -> np.ndarray:
+    return np.frombuffer(b, dtype=np.float32)
+
+
+def save_fight(con: sqlite3.Connection, result) -> None:
+    """Replace everything stored for this fight with the new result."""
+    rec = result.record
+    fid = rec.fight_id
+    for tbl in ("fights", "hits", "quantities", "events", "tones"):
+        con.execute(f"DELETE FROM {tbl} WHERE fight_id = ?", (fid,))
+    dur = (rec.stop_unix - rec.start_unix) if (rec.stop_unix and rec.start_unix) else rec.timer_s
+    con.execute("INSERT INTO fights VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (fid, rec.tournament_id, rec.game_id, rec.weight_class, rec.cage, rec.names[0], rec.names[1],
+                 rec.clean[0], rec.clean[1], rec.win_method, rec.winner_slot, rec.start_unix, dur,
+                 json.dumps(sorted(result.tracks)), dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                 __version__, json.dumps(result.notes)))
+    for h in result.hits:
+        hr = h["result"]
+        cur = con.execute("INSERT INTO hits (fight_id, t, coarse_dv, cameras, birge_slot0, birge_slot1, valid, flags) "
+                          "VALUES (?,?,?,?,?,?,?,?)",
+                          (fid, float(h["t"]), float(h["coarse_dv"]), json.dumps(hr.diagnostics.get("cameras", [])),
+                           float(hr.per_view.get("slot0", {}).get("birge", np.nan)),
+                           float(hr.per_view.get("slot1", {}).get("birge", np.nan)),
+                           int(bool(hr.diagnostics.get("valid", True))), json.dumps(hr.diagnostics.get("flags", []))))
+        hid = cur.lastrowid
+        for name, q in hr.quantities.items():
+            slot = int(name[4]) if name.startswith("slot") else None
+            robot = rec.clean[slot] if slot is not None else None
+            sm = q.summary()
+            con.execute("INSERT INTO quantities (fight_id, hit_id, robot, slot, name, unit, p2_5, p5, p50, p95, p97_5, "
+                        "mean, sd, n, samples, notes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (fid, hid, robot, slot, name.split(".", 1)[-1], q.unit, sm["p2_5"], sm["p5"], sm["p50"],
+                         sm["p95"], sm["p97_5"], sm["mean"], sm["sd"], sm["n"], _blob(q.samples), q.notes))
+    for e in result.events:
+        con.execute("INSERT INTO events (fight_id, kind, slot, robot, t_start, t_end, probability, evidence_json) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (fid, e.kind, e.slot, rec.clean[e.slot] if e.slot is not None else None, e.t_start, e.t_end,
+                     e.probability, json.dumps(e.to_dict()["evidence"])))
+    for tr in result.tones or []:
+        con.execute("INSERT INTO tones (fight_id, t_start, t_end, f_median, f_sd_median, harmonic, grp, t_series, "
+                    "f_series) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (fid, tr.start, tr.end, float(np.median(tr.f)), float(np.median(tr.f_sd)), int(tr.harmonic),
+                     int(tr.group), _blob(tr.t), _blob(tr.f)))
+    con.commit()
+
+
+def pooled_samples(con: sqlite3.Connection, name: str, robot: str | None = None,
+                   weight_class: int | None = None) -> list[np.ndarray]:
+    """Monte Carlo samples of one quantity across hits (for aggregate distributions)."""
+    sql = ("SELECT q.samples FROM quantities q JOIN fights f ON f.fight_id = q.fight_id "
+           "JOIN hits h ON h.hit_id = q.hit_id WHERE q.name = ? AND h.valid = 1")
+    args: list = [name]
+    if robot:
+        sql += " AND q.robot = ?"
+        args.append(robot.lower())
+    if weight_class:
+        sql += " AND f.weight_class = ?"
+        args.append(int(weight_class))
+    return [samples_from_blob(r[0]) for r in con.execute(sql, args)]
+
+
+def event_rates(con: sqlite3.Connection, kind: str, min_p: float = 0.5, weight_class: int | None = None):
+    """Per robot: fights with a qualifying event / fights processed."""
+    sql = "SELECT fight_id, slot0_clean, slot1_clean FROM fights"
+    args: list = []
+    if weight_class:
+        sql += " WHERE weight_class = ?"
+        args.append(int(weight_class))
+    fights = list(con.execute(sql, args))
+    hit = {(r[0], r[1]) for r in con.execute("SELECT fight_id, robot FROM events WHERE kind = ? AND probability >= ?",
+                                               (kind, min_p))}
+    tally: dict[str, list[int]] = {}
+    for fid, a, b in fights:
+        for robot in (a, b):
+            k, n = tally.get(robot, [0, 0])
+            tally[robot] = [k + int((fid, robot) in hit), n + 1]
+    return tally

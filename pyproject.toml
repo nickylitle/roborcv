@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "roborcv"
+version = "0.1.0"
+description = "Computer-vision and audio measurement of NHRL fights from BrettZone, with uncertainty on every number"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.24",
+  "scipy>=1.10",
+  "opencv-python>=4.8",
+  "av>=12",
+  "requests>=2.28",
+  "pyyaml>=6",
+  "matplotlib>=3.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+roborcv = "roborcv.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["roborcv*"]
+
+[tool.setuptools.package-data]
+roborcv = ["data/*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: end-to-end synthetic render (about 10 s)"]

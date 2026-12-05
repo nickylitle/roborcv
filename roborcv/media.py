@@ -1,0 +1,175 @@
+"""Video and audio access with true per-frame timestamps (PyAV), streaming from URLs or local files.
+
+Nothing is written to disk when reading from a URL. `temp_copy` exists for flaky connections:
+it downloads to a temporary file and deletes it on exit, even if processing fails.
+"""
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import os
+import re
+import shutil
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterator
+
+import numpy as np
+
+_FNAME_TS = re.compile(r"(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})\.(\d{1,6})")
+
+
+def filename_start_unix(name: str) -> float | None:
+    """Recording start time encoded in a BrettZone file name, e.g. 'Cage-6-Blue-2026-12-05_18-37-47.283.mp4'.
+
+    The timestamps line up with fight start times in UTC (checked on 2026-12-05 footage).
+    """
+    m = _FNAME_TS.search(Path(name).name)
+    if not m:
+        return None
+    y, mo, d, h, mi, s, frac = m.groups()
+    t = dt.datetime(int(y), int(mo), int(d), int(h), int(mi), int(s), tzinfo=dt.timezone.utc)
+    return t.timestamp() + float("0." + frac)
+
+
+@dataclass
+class VideoInfo:
+    width: int
+    height: int
+    fps: float
+    duration: float
+    frames: int
+    has_audio: bool
+    audio_rate: int | None
+
+
+def _open(src: str | os.PathLike):
+    import av
+    opts = {"timeout": "15000000", "reconnect": "1", "reconnect_streamed": "1"} if str(src).startswith("http") else {}
+    return av.open(str(src), options=opts)
+
+
+def video_info(src: str | os.PathLike) -> VideoInfo:
+    with contextlib.closing(_open(src)) as c:
+        v = c.streams.video[0]
+        a = c.streams.audio[0] if c.streams.audio else None
+        dur = float(v.duration * v.time_base) if v.duration else float(c.duration / 1e6 if c.duration else 0)
+        fps = float(v.average_rate) if v.average_rate else 0.0
+        return VideoInfo(v.codec_context.width, v.codec_context.height, fps, dur, int(v.frames or 0),
+                         a is not None, a.rate if a else None)
+
+
+def iter_frames(src: str | os.PathLike, t_start: float | None = None, t_end: float | None = None,
+                scale: float = 1.0, step: int = 1, roi: tuple[int, int, int, int] | None = None
+                ) -> Iterator[tuple[float, np.ndarray]]:
+    """Yield (timestamp_s, BGR frame) with the container's own timestamps (not frame index / fps).
+
+    roi = (x, y, w, h) in full-resolution pixels, applied before scaling.
+    """
+    import cv2
+    c = _open(src)
+    try:
+        v = c.streams.video[0]
+        v.thread_type = "AUTO"
+        if t_start is not None and t_start > 0:
+            c.seek(int(t_start / v.time_base), stream=v, backward=True, any_frame=False)
+        k = 0
+        for fr in c.decode(v):
+            if fr.pts is None:
+                continue
+            t = float(fr.pts * v.time_base)
+            if t_start is not None and t < t_start:
+                continue
+            if t_end is not None and t > t_end:
+                break
+            k += 1
+            if (k - 1) % step:
+                continue
+            img = fr.to_ndarray(format="bgr24")
+            if roi is not None:
+                x, y, w, h = roi
+                img = img[y:y + h, x:x + w]
+            if scale != 1.0:
+                img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            yield t, img
+    finally:
+        c.close()
+
+
+def sample_frames(src: str | os.PathLike, times: list[float], scale: float = 1.0) -> list[tuple[float, np.ndarray]]:
+    """One decoded frame at (or just after) each requested time. Each needs a seek, so keep the list short."""
+    import cv2
+    out = []
+    c = _open(src)
+    try:
+        v = c.streams.video[0]
+        for ts in times:
+            c.seek(int(max(ts, 0) / v.time_base), stream=v, backward=True, any_frame=False)
+            for fr in c.decode(v):
+                if fr.pts is None:
+                    continue
+                t = float(fr.pts * v.time_base)
+                if t >= ts:
+                    img = fr.to_ndarray(format="bgr24")
+                    if scale != 1.0:
+                        img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+                    out.append((t, img))
+                    break
+    finally:
+        c.close()
+    return out
+
+
+def read_audio(src: str | os.PathLike, t_start: float | None = None, t_end: float | None = None,
+               rate: int | None = None) -> tuple[int, np.ndarray, float]:
+    """Decode the audio track to mono float32. Returns (rate, samples, t0 of the first sample)."""
+    import av
+    c = _open(src)
+    try:
+        a = c.streams.audio[0]
+        sr = rate or a.rate
+        rs = av.AudioResampler(format="flt", layout="mono", rate=sr)
+        if t_start:
+            c.seek(int(t_start / a.time_base), stream=a, backward=True)
+        chunks, t0 = [], None
+        for fr in c.decode(a):
+            if fr.pts is None:
+                continue
+            t = float(fr.pts * a.time_base)
+            if t_end is not None and t > t_end:
+                break
+            for o in rs.resample(fr):
+                arr = o.to_ndarray().reshape(-1)
+                if t0 is None:
+                    t0 = t
+                chunks.append(arr)
+        data = np.concatenate(chunks) if chunks else np.zeros(0, np.float32)
+        if t_start and t0 is not None and t0 < t_start:
+            cut = int(round((t_start - t0) * sr))
+            data, t0 = data[cut:], t0 + cut / sr
+        return sr, data.astype(np.float32), float(t0 or 0.0)
+    finally:
+        c.close()
+
+
+@contextlib.contextmanager
+def temp_copy(url: str, min_free_gb: float = 2.0, keep: bool = False, chunk: int = 1 << 20):
+    """Download a URL to a temporary file and always delete it afterwards (unless keep=True)."""
+    import requests
+    tmpdir = Path(tempfile.mkdtemp(prefix="roborcv_"))
+    free = shutil.disk_usage(tmpdir).free / 1e9
+    if free < min_free_gb:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise OSError(f"only {free:.1f} GB free in {tmpdir}; need {min_free_gb} GB")
+    path = tmpdir / Path(url.split("?")[0]).name
+    try:
+        with requests.get(url, stream=True, timeout=60) as r:
+            r.raise_for_status()
+            with open(path, "wb") as fh:
+                for part in r.iter_content(chunk):
+                    fh.write(part)
+        yield path
+    finally:
+        if not keep:
+            shutil.rmtree(tmpdir, ignore_errors=True)

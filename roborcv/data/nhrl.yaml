@@ -1,0 +1,106 @@
+# NHRL league facts used by roborcv.
+# Sources (retrieved 2026-12-05):
+#   rules:   https://wiki.nhrl.io/wiki/index.php?title=NHRL_Open_Rules_-_2026 (last edited 2026-12-01)
+#   cages:   https://wiki.nhrl.io/wiki/index.php/Cage_Design
+#            https://wiki.nhrl.io/wiki/index.php/NHRL_Facilities
+#   cameras/video: BrettZone API v2.2 payloads, World Championships 2026-12-05
+# Anything marked "assumption" is a roborcv choice, not an NHRL fact.
+
+units: SI  # metres, kilograms, seconds
+
+weight_classes:
+  3:  {limit_kg: 1.36078, cages: [2, 3, 5, 6], ntl_bonus_kg: 0.68039, walker_bonus_kg: 1.36078}
+  12: {limit_kg: 5.44311, cages: [1, 4],       ntl_bonus_kg: 2.72155, walker_bonus_kg: 5.44311}
+  30: {limit_kg: 13.60777, cages: [1, 4],      ntl_bonus_kg: 6.80389, walker_bonus_kg: 13.60777}
+weigh_in_tolerance_kg: 0.07087   # 2.5 oz over gives 1 TKO point but the bot may fight
+
+cages:
+  small:   # 3 lb cages 2, 3, 5, 6
+    ids: [2, 3, 5, 6]
+    floor_m: [2.4384, 2.4384]          # 8 ft x 8 ft nominal
+    floor_sd_m: 0.0127                  # assumption: 0.5 in, covers skirt/perimeter ambiguity
+    floor: "2 x 3/4 in plywood, Behr Pro i300 Dead Flat paint, IPE perimeter"
+    walls: "2 x 1/4 in polycarbonate, 1 in air gap"
+    house_objects: ["Brett the Brick (60 lb steel brick with HD camera)"]
+  large:   # 12 / 30 lb cages 1, 4
+    ids: [1, 4]
+    floor_m: [4.8768, 4.8768]          # 16 ft x 16 ft usable
+    floor_sd_m: 0.0127
+    floor: "2+ x 3/4 in marine plywood on 2x8 frame, Behr Pro i300 Dead Flat, 6x6 pine skirt"
+    walls: "1/2 in outer + 3/8 in inner polycarbonate, 1 in air gap"
+    house_objects: ["Fluffy (300 lb house robot with HD camera)"]
+
+seasons:
+  # Rules that change between seasons. null = not verified for that season: roborcv then relies on
+  # detecting the behaviour in the footage instead of assuming it. Add years as they are checked.
+  2023: {prove_it_period_s: null, unstick_max_s: 20, unstick_clock_starts: housebot_contact}
+  2024: {prove_it_period_s: null, unstick_max_s: null, unstick_clock_starts: null}
+  2025: {prove_it_period_s: null, unstick_max_s: null, unstick_clock_starts: null}
+  2026: {prove_it_period_s: 20, unstick_max_s: 25, unstick_clock_starts: request}
+
+house_bots:
+  # https://wiki.nhrl.io/wiki/index.php/House_Bots and NHRL Open Rules 2026
+  small: {names: [Brett, Bert, Bart, Chett, Brad], kind: "60 lb steel brick with HD camera", led_eyes: true}
+  large: {names: [Fluffy, Flo], mass_kg: 136, size_m: [0.622, 0.521, 0.292], drive: "4x 8.5 in hoverboard wheels",
+          led_eyes: true}
+  rules:
+    unsticks_per_team: 1               # requested by button box or verbally; one each per match
+    unstick_max_s: 25                  # 2026: "will generally last no longer than 25 seconds" (2023 rule: 20 s from contact)
+    starts_slow_then_forceful: true
+    match_pauses: false                # "The match does not pause during an unstick attempt"
+    opponent_may_keep_attacking: true
+    may_retaliate: true                # against any robot that takes aggressive action against it
+    stuck_on_housebot_is_not_an_unstick: true
+    disentangle: "housebot first; if that fails the match pauses for manual disentanglement"
+  analysis:
+    # how roborcv treats house-bot time (roborcv choices, not NHRL rules)
+    hits_with_housebot: excluded_from_robot_vs_robot_physics
+    motion_while_touching_housebot: not_self_propelled   # cannot clear an immobility / countdown
+    housebot_interval_sources: [housebot_track_motion, stats_unstickTime, transcript_unstick, led_or_light_flash]
+
+fight:
+  duration_s: 180
+  ko_countdown_s: 10          # starts when a bot cannot show motion
+  pin_count_s: 10
+  unstick_max_s: 25           # one per team per match; clock keeps running
+  prove_it_period_s: 20       # recording continues after the fight
+  win_methods:                # BrettZone winAnnotation codes seen so far; extend as found
+    KO: knockout (includes tap out in NHRL statistics)
+    JD: judges decision
+    TKO: technical knockout (3 TKO points)
+    FF: forfeit
+  judging:
+    attack_points: 5
+    condition_points: 6
+    condition_levels: {drive: 8, weapon: 8, rest_of_bot: 4}
+
+cameras:
+  # Fixed cameras are used for metric measurement. Name patterns are matched case-insensitively
+  # against the BrettZone recording "camera" field with the "Cage-N-" prefix removed.
+  fixed: ["Overhead-High", "Overhead", "Ceiling-High", "Red-High", "Red", "Blue-High", "Blue", "NE-High", "SW-High"]
+  audio_only: ["Program-Feed"]           # switched program feed with commentary
+  ignore: ["MobileCam-*", "SkyCam-*"]    # assumption: moving cameras, no fixed calibration
+  preferred_audio: ["Overhead-High", "Overhead", "Ceiling-High"]
+
+video:
+  original: {width: 3840, height: 2160, fps_nominal: 60, timing: variable}
+  proxy720: {width: 1280, height: 720, fps_nominal: 59.94, timing: constant}
+  audio: {codec: aac_lc, rate_hz: 48000, kbps_original: 192, kbps_proxy: 128}
+
+priors:
+  mass_fraction_of_limit: {dist: truncnorm, mean: 0.985, sd: 0.012, low: 0.92, high: 1.00}  # assumption
+  yaw_inertia_k: {dist: uniform, low: 0.5, high: 1.5}            # I = k m (L^2 + W^2) / 12, assumption
+  centroid_height_m:          # height of the visible-blob centroid above the floor; assumption
+    3:  {dist: uniform, low: 0.020, high: 0.070}
+    12: {dist: uniform, low: 0.030, high: 0.110}
+    30: {dist: uniform, low: 0.040, high: 0.150}
+  sync_residual_sd_s: 0.004    # assumption until measured on real footage
+  pixel_noise_px: 0.7          # blob-centroid noise at full resolution; replaced by fit residuals when available
+
+identity:
+  # BrettZone payloads only carry slotIdx. Announcer transcripts confirm slot 0 starts in the
+  # red corner (called "pink" since 2025) and slot 1 in the blue corner: 6 of 6 fights checked
+  # (W-4 oct24_30lb, EX-deec6920 jun26_3lb, EX-7f9808f6 may26pro_12lb, EX-cd7b437e oct25_3lb,
+  # EX-56b8216d june25_30lb, EX-81540171 mar26_30lb). The corner squares are painted on the floor.
+  slot0_corner: red
+  slot1_corner: blue
