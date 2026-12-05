@@ -264,12 +264,14 @@ class RobotTracker:
 
     def __init__(self, calib: Calibration, bg: np.ndarray, start_xy: np.ndarray,
                  robot_area_m2: float, centroid_z: float = 0.03, q_px: float = 4000.0,
-                 meas_px: float = 1.0, gate: float = 25.0, blur_sigma: float = 0.0, v_max_mps: float = 20.0,
+                 meas_px: float = 1.0, gate: float = 25.0, blur_sigma: float = 0.0, v_max_mps: float = 8.0,
                  house_area_m2: float | None = None):
         self.v_max = v_max_mps
         self.house_area_m2 = house_area_m2
         self.robot_area_m2 = robot_area_m2
         self.last_xy = np.asarray(start_xy, float).copy()     # last confirmed floor position per slot
+        self.start_xy = np.asarray(start_xy, float).copy()
+        self.last_speed = np.full(2, 1.0)                     # smoothed floor speed, m/s
         self.t_since = np.zeros(2)
         self.cal = calib
         self.bg = bg
@@ -290,6 +292,16 @@ class RobotTracker:
         self.prev_gray: np.ndarray | None = None
         self.prev_uv = uv0.copy()
         self.hist: list[np.ndarray | None] = [None, None]
+        # each robot's reference look, learned from its first clean frames (robots start in opposite
+        # corners, so these are certainly the right robots). The running look may only drift within
+        # reach of it: a track that slid onto the house bot or debris cannot re-teach itself.
+        self.ref_hist: list[np.ndarray | None] = [None, None]
+        self.ref_n = [0, 0]
+        self.bg_global: np.ndarray | None = None     # whole-fight background (set by the caller)
+        # colours of the empty floor: a "blob" that is mostly floor-coloured in the current frame is a
+        # ghost (the background still shows something that has left, such as the parked house bot)
+        self.floor_bins = self._floor_bins(bg)
+        self.area_ref: list[float | None] = [None, None]   # each robot's floor area (m2) when seen alone
         self.since_merge = 999
 
     def _split_merged(self, b: Blob, lab: np.ndarray, pred: np.ndarray) -> list[np.ndarray]:
@@ -313,6 +325,19 @@ class RobotTracker:
         for k in self.kf:
             k.predict(dt, self.q)
         fg, _ = foreground(frame, self.bg, self.mask, blur_sigma=self.blur)
+        # a robot that stops for long enough sinks into the rolling background and vanishes (exactly the
+        # dead or stuck robots that matter). Around a robot that has gone missing, compare against the
+        # whole-fight background as well, in which a robot parked for less than half the fight is absent.
+        if self.bg_global is not None:
+            lost = [s_ for s_ in range(2) if self.kf[s_].missing > 0 and np.isfinite(self.kf[s_].x[:2]).all()]
+            if lost:
+                fg_g, _ = foreground(frame, self.bg_global, self.mask, blur_sigma=self.blur)
+                near = np.zeros_like(fg)
+                r = int(max(12, 2.5 * np.sqrt(self.min_area / 0.12 / np.pi)))
+                for s_ in lost:
+                    cx, cy = (int(round(v)) for v in self.kf[s_].x[:2])
+                    cv2.circle(near.view(np.uint8), (cx, cy), r, 1, -1)
+                fg = fg | (fg_g & near)
         bl = blobs(fg, self.min_area)
         # the house bot (Fluffy / Flo, about 0.32 m2) is far larger than any robot of the class: it is
         # recorded separately and never assigned to a robot track
@@ -328,7 +353,13 @@ class RobotTracker:
                 b = bl[i]
                 d = np.sqrt(((b.pixels[:, None, :] - pred[None]) ** 2).sum(-1)).min(0)
                 if (d < r_px).any():
-                    continue        # holds a robot: two robots in contact, or a robot against the house bot
+                    # holds a predicted robot: two robots in contact, a robot against the house bot, or a
+                    # track that already slid onto the house bot. Only the last looks like neither robot.
+                    lab0 = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB) if frame.ndim == 3 else np.dstack([frame] * 3)
+                    hb = lab_hist(lab0, b.pixels)
+                    looks = [hist_dist(r, hb) for r in self.ref_hist if r is not None]
+                    if len(looks) < 2 or min(looks) < 0.45 or areas[i] < 2.0 * self.house_area_m2:
+                        continue
                 x, y, w, h = b.bbox
                 if b.area / max(w * h, 1) < 0.4:
                     continue        # diffuse (smoke, a lighting change), not a solid machine
@@ -337,6 +368,11 @@ class RobotTracker:
                 keep[i] = False
             bl = [b for i, b in enumerate(bl) if keep[i]]
         lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB) if frame.ndim == 3 else np.dstack([frame] * 3)
+        if bl and self.floor_bins is not None:
+            ff = [self._floor_frac(lab, b.pixels) for b in bl]
+            ghost = [f > 0.85 or (f > 0.75 and not (self._llr_ready() and abs(self._llr(lab, b.pixels)) > self.SURE))
+                     for b, f in zip(bl, ff)]
+            bl = [b for b, g in zip(bl, ghost) if not g]
         meas: list[np.ndarray | None] = [None, None]
         pixsets: list[np.ndarray | None] = [None, None]
         merged = [False, False]
@@ -345,10 +381,28 @@ class RobotTracker:
             pos = np.array([[self.kf[s].mahal(np.array([b.cx, b.cy]), self.r + b.area / 4) for b in bl]
                             for s in range(2)])
             bh = [lab_hist(lab, b.pixels) for b in bl]
-            app = np.array([[hist_dist(self.hist[s], h) for h in bh] for s in range(2)])
-            distinct = self.hist[0] is not None and self.hist[1] is not None and hist_dist(*self.hist) > 0.3
+            if self._llr_ready():
+                # e > 0: the blob's colours are more likely under robot 0's colour model than robot 1's.
+                # Colours both robots share (dark bodies, shadows, floor fringe) cancel out; distinctive
+                # ones (a teal arm, a purple accent) decide.
+                e = np.array([self._llr(lab, b.pixels) for b in bl])
+                app = np.vstack([np.clip(-e, 0, None), np.clip(e, 0, None)]) / 4.0     # 0 = looks like it
+                distinct = True
+                look = self.ref_hist
+            else:
+                e = np.zeros(len(bl))
+                look = [self.ref_hist[s] if self.ref_n[s] >= 60 else self.hist[s] for s in range(2)]
+                app = np.array([[hist_dist(look[s], h) for h in bh] for s in range(2)])
+                distinct = look[0] is not None and look[1] is not None and hist_dist(*look) > 0.3
             # merged blob: the same blob is best for both robots
             best = pos.argmin(1)
+            if best[0] == best[1] and self._one_robot(bl[best[0]], e[best[0]], app[:, best[0]], look):
+                # the shared blob is the size of one robot: it is one robot, and the other track has lost
+                # its robot (stopped and faded into the background, hidden, or the track wandered off).
+                # Give the blob to the robot it looks like; the other goes missing and gets searched for.
+                s_own = (0 if e[best[0]] > 0 else 1) if self._llr_ready() else int(np.argmin(app[:, best[0]]))
+                pos[1 - s_own, best[0]] = np.inf
+                best = pos.argmin(1)
             if best[0] == best[1] and pos[0, best[0]] < self.gate * 4 and pos[1, best[1]] < self.gate * 4:
                 others = [j for j in range(len(bl)) if j != best[0]]
                 alt = [min(others, key=lambda j: pos[s, j]) if others else None for s in range(2)]
@@ -375,13 +429,37 @@ class RobotTracker:
                 else:
                     cost = pos / self.gate
                     ok = pos < self.gate * (4 if recent else 1)
+                # a blob far bigger than a robot is not one robot (house bot, robot + house bot, debris pile)
+                barea = np.array([b.area for b in bl]) * self._m2_per_px2(np.array([[b.cx, b.cy] for b in bl]))
+                ok &= (barea <= 2.5 * self.robot_area_m2)[None, :]
                 # robots do not teleport: a blob farther than v_max * elapsed time (plus a robot size)
                 # from the last confirmed floor position cannot be that robot
                 bxy = backproject(self.cal.theta, np.array([[b.cx, b.cy] for b in bl]), self.z,
                                   self.cal.cx, self.cal.cy)[:, :2]
                 for s_ in range(2):
-                    reach = self.v_max * (self.t_since[s_] + dt) + 0.35
-                    ok[s_] &= np.linalg.norm(bxy - self.last_xy[s_], axis=1) <= reach
+                    # a robot that was (nearly) still when it vanished most likely stopped and faded into
+                    # the background, so it is searched for near where it stopped, not across the cage
+                    v_reach = self.v_max if self.last_speed[s_] > 0.5 else 1.0
+                    reach = v_reach * (self.t_since[s_] + dt) + 0.35
+                    near_ok = np.linalg.norm(bxy - self.last_xy[s_], axis=1) <= reach
+                    # a track that has slid onto the wrong robot is held there by the no-teleport rule;
+                    # a clear look match (robots that look different, blob that looks like this one and
+                    # not like the other) overrides it
+                    if self._llr_ready():
+                        sure = (e > self.SURE) if s_ == 0 else (e < -self.SURE)
+                        other = (e < -self.SURE) if s_ == 0 else (e > self.SURE)
+                        ok[s_] &= ~other            # never take a blob that surely is the other robot
+                        if self.t_since[s_] > 0.5:
+                            # lost for a while: position no longer says much (the robot may have been
+                            # pushed, carried by the house bot, or stopped and faded), so only a blob
+                            # whose colours clearly say "this robot" may pick the track up again
+                            ok[s_] &= sure
+                    else:
+                        sure = distinct & (app[s_] < 0.2) & (app[1 - s_] > 0.45)
+                    # fragments (a wheel, a shadow edge, a piece of debris) are not a whole robot
+                    if self.area_ref[s_] is not None:
+                        ok[s_] &= barea >= 0.3 * self.area_ref[s_]
+                    ok[s_] &= near_ok | sure
                 ri, ci = linear_sum_assignment(np.where(ok, cost, 1e6))
                 for s, j in zip(ri, ci):
                     if ok[s, j]:
@@ -393,7 +471,24 @@ class RobotTracker:
                 for s in range(2):
                     if pixsets[s] is not None and len(pixsets[s]) > 20:
                         h = lab_hist(lab, pixsets[s])
+                        away = np.linalg.norm(self.last_xy[s] - self.start_xy[s]) > 0.5
+                        apart = np.linalg.norm(self.last_xy[0] - self.last_xy[1]) > 1.0
+                        if self.ref_n[s] < 60 and away and apart and self.since_merge >= 999:
+                            # still sure which robot is which (no contact yet), and off the coloured
+                            # corner zone, whose tint would otherwise end up in the robot's colour model
+                            self.ref_hist[s] = h if self.ref_hist[s] is None else \
+                                (self.ref_hist[s] * self.ref_n[s] + h) / (self.ref_n[s] + 1)
+                            self.ref_n[s] += 1
+                        elif self._llr_ready():
+                            ev = self._llr(lab, pixsets[s])
+                            if (ev < 0) if s == 0 else (ev > 0):
+                                continue        # does not look like this robot: do not learn from it
                         self.hist[s] = h if self.hist[s] is None else 0.9 * self.hist[s] + 0.1 * h
+                        # floor area of this robot seen alone (the blob's full pixel count, not the subsample)
+                        bmatch = [b for b in bl if np.allclose([b.cx, b.cy], meas[s])]
+                        if bmatch:
+                            am = bmatch[0].area * float(self._m2_per_px2(meas[s][None])[0])
+                            self.area_ref[s] = am if self.area_ref[s] is None else 0.95 * self.area_ref[s] + 0.05 * am
         if any(merged):
             self.since_merge = 0
             for k in self.kf:      # a hit may have changed the velocity: forget the old one
@@ -417,6 +512,8 @@ class RobotTracker:
             if not merged[s]:
                 xy = backproject(self.cal.theta, meas[s][None], self.z, self.cal.cx, self.cal.cy)[0, :2]
                 if np.isfinite(xy).all():
+                    sp = np.linalg.norm(xy - self.last_xy[s]) / max(self.t_since[s] + dt, 1e-3)
+                    self.last_speed[s] = 0.8 * self.last_speed[s] + 0.2 * min(sp, 2 * self.v_max)
                     self.last_xy[s] = xy
                 self.t_since[s] = 0.0
             else:
@@ -455,6 +552,59 @@ class RobotTracker:
         out["house_uv"] = house if house is not None else np.full(2, np.nan)
         out["fg"] = fg
         return out
+
+    SURE = 1.0       # mean log-likelihood ratio per pixel beyond which a blob is surely one robot
+
+    def _floor_bins(self, bg: np.ndarray, bins: int = 8, cover: float = 0.9) -> np.ndarray | None:
+        if bg is None or bg.ndim != 3:
+            return None
+        lab = cv2.cvtColor(bg, cv2.COLOR_BGR2LAB)
+        px = lab[self.mask].astype(int) * bins // 256
+        if len(px) < 500:
+            return None
+        idx = (px[:, 0] * bins + px[:, 1]) * bins + px[:, 2]
+        h = np.bincount(idx, minlength=bins ** 3).astype(float)
+        order = np.argsort(-h)
+        keep = order[: int(np.searchsorted(np.cumsum(h[order]) / h.sum(), cover)) + 1]
+        m = np.zeros(bins ** 3, bool)
+        m[keep] = True
+        return m
+
+    def _floor_frac(self, lab: np.ndarray, pix: np.ndarray, bins: int = 8) -> float:
+        if self.floor_bins is None or not len(pix):
+            return 0.0
+        xy = np.round(pix).astype(int)
+        H, W = lab.shape[:2]
+        v = lab[np.clip(xy[:, 1], 0, H - 1), np.clip(xy[:, 0], 0, W - 1)].astype(int) * bins // 256
+        idx = (v[:, 0] * bins + v[:, 1]) * bins + v[:, 2]
+        return float(self.floor_bins[idx].mean())
+
+    def _llr_ready(self) -> bool:
+        return self.ref_n[0] >= 30 and self.ref_n[1] >= 30
+
+    def _llr(self, lab: np.ndarray, pix: np.ndarray, bins: int = 8) -> float:
+        """Mean log(p_robot0 / p_robot1) of the pixels' colours under the two reference colour models."""
+        xy = np.round(pix).astype(int)
+        H, W = lab.shape[:2]
+        v = lab[np.clip(xy[:, 1], 0, H - 1), np.clip(xy[:, 0], 0, W - 1)].astype(int) * bins // 256
+        idx = (v[:, 0] * bins + v[:, 1]) * bins + v[:, 2]
+        l0 = np.log(self.ref_hist[0] + 2e-4)
+        l1 = np.log(self.ref_hist[1] + 2e-4)
+        return float(np.mean(l0[idx] - l1[idx])) if len(idx) else 0.0
+
+    def _one_robot(self, b: Blob, e_b: float, app_b: np.ndarray, look: list) -> bool:
+        """Is a blob claimed by both tracks really just one robot? Its floor area is well under the two
+        robots' areas together, and its colours clearly say which robot it is."""
+        if any(a is None for a in self.area_ref):
+            return False
+        a = b.area * float(self._m2_per_px2(np.array([[b.cx, b.cy]]))[0])
+        if a > 0.65 * (self.area_ref[0] + self.area_ref[1]):
+            return False
+        if self._llr_ready():
+            return abs(e_b) > self.SURE
+        if any(l is None for l in look):
+            return False
+        return hist_dist(*look) > 0.3 and float(app_b.min()) < 0.3 and float(app_b.max()) > 0.45
 
     def _m2_per_px2(self, uv: np.ndarray) -> np.ndarray:
         P0 = backproject(self.cal.theta, uv, 0.0, self.cal.cx, self.cal.cy)

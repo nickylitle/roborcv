@@ -88,6 +88,8 @@ class _SwitchingBackgroundTracker(RobotTracker):
         self.bgs = bgs
         self._centres = np.array([c for c, _ in bgs])
         self.t_now = bgs[0][0]
+        if len(bgs) >= 3:
+            self.bg_global = np.median(np.stack([b for _, b in bgs]), axis=0).astype(bgs[0][1].dtype)
 
     def step_at(self, t: float, frame: np.ndarray, dt: float) -> dict:
         i = int(np.argmin(np.abs(self._centres - t)))
