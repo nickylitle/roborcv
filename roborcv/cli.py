@@ -323,6 +323,28 @@ def cmd_frames(a, s):
         print(r.camera, f.name, img.shape[1], "x", img.shape[0])
 
 
+def cmd_sheet(a, s):
+    """Identity contact sheet of one camera's saved track (from `process`) at chosen fight times."""
+    from .api import BrettZone
+    from .track import TrackResult
+    from . import report
+    rec = _record(BrettZone(s), a.tournament, a.game)
+    cams = [r for r in rec.recordings if r.role == "fixed" and (s.tracks_dir / f"{a.tournament}__{a.game}__{r.camera}.npz").exists()]
+    if a.camera:
+        cams = [r for r in cams if r.camera == a.camera]
+    if not cams:
+        print("no saved track for that camera: run `roborcv process` first")
+        return 1
+    r = cams[0]
+    tr = TrackResult.load(s.tracks_dir / f"{a.tournament}__{a.game}__{r.camera}.npz")
+    src = _local(a.local_dir, a.tournament, a.game, r.camera) or (r.url_720 or r.url_original)
+    out = Path(a.out) if a.out else s.data_dir / "figures"
+    out.mkdir(parents=True, exist_ok=True)
+    dst = out / f"{a.tournament}__{a.game}__{r.camera}_sheet.jpg"
+    report.identity_sheet(src, float(rec.fight_start_offset or 0), tr, rec.names, dst, times=a.times)
+    print(f"wrote {dst.name}")
+
+
 def cmd_calibrate_marks(a, s):
     """Calibrate one camera from a marks file (rough edges and corners) on an exported frame."""
     import cv2
@@ -458,6 +480,9 @@ def main(argv=None):
     q.add_argument("--controls", type=int, default=8, help="fights without the robot, to spot arena tones")
     q.add_argument("--teeth", type=int, help="weapon tooth count, if known")
     q.add_argument("--local-dir"); q.add_argument("--out"); q.set_defaults(fn=cmd_rpm)
+    q = sub.add_parser("sheet"); q.add_argument("tournament"); q.add_argument("game"); q.add_argument("--camera")
+    q.add_argument("--times", type=float, nargs="+"); q.add_argument("--local-dir"); q.add_argument("--out")
+    q.set_defaults(fn=cmd_sheet)
     q = sub.add_parser("frames"); q.add_argument("tournament"); q.add_argument("game")
     q.add_argument("--local-dir"); q.add_argument("--out"); q.set_defaults(fn=cmd_frames)
     q = sub.add_parser("calibrate-marks"); q.add_argument("tournament"); q.add_argument("game")
