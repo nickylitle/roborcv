@@ -99,5 +99,7 @@ def plot_spectrogram(spec, tracks, path, title: str, markers: list[tuple[float, 
                        Line2D([], [], color=AQUA, lw=1.0, label="tracked tone (harmonic)")],
               loc="lower right", fontsize=8)
     fig.tight_layout()
+    from pathlib import Path as _P
+    _P(path).parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path)
     plt.close(fig)

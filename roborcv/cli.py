@@ -77,6 +77,26 @@ def cmd_calibrate(a, s):
     print(f"saved {out}  rms {cal.rms_px:.2f} px  camera at {np.round(cal.center, 2)} m")
 
 
+def pick_audio_source(rec, local_dir, t, g) -> str | None:
+    """First fixed camera (preferred ones first) whose audio track is not silent. Some cameras record
+    a silent track; the program feed has commentary over the arena sound, so it is never used here."""
+    from .media import read_audio
+    pref = [p.lower() for p in config.league()["cameras"]["preferred_audio"]]
+    recs = [r for r in rec.recordings if r.role == "fixed"]
+    recs.sort(key=lambda r: pref.index(config.short_camera_name(r.camera).lower())
+              if config.short_camera_name(r.camera).lower() in pref else len(pref))
+    off = float(rec.fight_start_offset or 0.0)
+    for r in recs:
+        path = _local(local_dir, t, g, r.camera) or (r.url_720 or r.url_original)
+        try:
+            sr, x, _ = read_audio(path, off, off + 20.0)
+        except Exception:  # noqa: BLE001
+            continue
+        if x.size and float(np.sqrt(np.mean(x.astype(float) ** 2))) > 1e-3:
+            return path
+    return None
+
+
 def cmd_process(a, s):
     from .api import BrettZone
     from .camera import Calibration
@@ -86,7 +106,7 @@ def cmd_process(a, s):
     rec = _record(bz, a.tournament, a.game)
     key = event_key(a.tournament, rec.cage)
     specs = config.load_robot_specs(a.robots)
-    sources, audio_src = [], None
+    sources = []
     for r in rec.recordings:
         if r.role != "fixed" or (a.cameras and r.camera not in a.cameras):
             continue
@@ -94,12 +114,11 @@ def cmd_process(a, s):
         cal = Calibration.load(cp) if cp.exists() else None
         path = _local(a.local_dir, a.tournament, a.game, r.camera) or (r.url_720 or r.url_original)
         sources.append(CameraSource(r, path, cal, offset_s=float(rec.fight_start_offset or 0.0)))
-        if audio_src is None and "Overhead" in r.camera or "Ceiling" in r.camera:
-            audio_src = path
+    audio_src = pick_audio_source(rec, a.local_dir, a.tournament, a.game)
     if not any(x.calib for x in sources):
         print(f"no calibrated cameras for {key}; run `roborcv calibrate` first. Events from audio and BrettZone only.")
     res = process_fight(rec, sources, s, audio_source=audio_src,
-                        specs=(specs.get(rec.clean[0]), specs.get(rec.clean[1])))
+                        specs=(specs.get(rec.clean[0]), specs.get(rec.clean[1])), fine=a.fine)
     con = store.connect(s.db_path)
     store.save_fight(con, res)
     for cam, tr in res.tracks.items():
@@ -110,6 +129,124 @@ def cmd_process(a, s):
                                 [(e.t_start, f"{e.kind} ({rec.names[e.slot] if e.slot is not None else '?'})")
                                  for e in res.events if e.probability >= 0.5][:8])
     print(report.fight_text(res))
+    if a.export:
+        export_fight(s, a.tournament, a.game, Path(a.export), res)
+
+
+def cmd_clip(a, s):
+    """Cut short 4K windows (true timestamps, no re-encode) around hits, straight from BrettZone."""
+    from .api import BrettZone
+    from .media import remux_window
+    from . import store
+    bz = BrettZone(s)
+    rec = _record(bz, a.tournament, a.game)
+    times = list(a.times or [])
+    if not times:
+        con = store.connect(s.db_path)
+        times = [r[0] for r in con.execute("SELECT t FROM hits WHERE fight_id = ? ORDER BY t", (rec.fight_id,))]
+    if not times:
+        print("no hit times: pass --times or run `roborcv process` first")
+        return
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    off = float(rec.fight_start_offset or 0.0)
+    total = 0
+    for r in rec.recordings:
+        if r.role != "fixed" or (a.cameras and r.camera not in a.cameras):
+            continue
+        for t in times:
+            name = f"{a.tournament}__{a.game}__{r.camera}__4k_t{t:07.2f}.mp4"
+            dst = out / name
+            if dst.exists():
+                continue
+            info = remux_window(r.url_original, t + off - a.pad, t + off + a.pad, dst)
+            info.update(camera=r.camera, url=r.url_original, fight_time=t, fight_start_offset=off)
+            (out / (name[:-4] + ".json")).write_text(json.dumps(info))
+            total += dst.stat().st_size
+            print(f"{name}  {dst.stat().st_size / 1e6:.1f} MB")
+    print(f"done: {total / 1e6:.0f} MB in {out}")
+
+
+def export_fight(s, tournament: str, game: str, out: Path, res=None) -> None:
+    """Results only (no video): summary.json, quantity samples (npz), tracks (npz), figures."""
+    import shutil
+    from . import store
+    out.mkdir(parents=True, exist_ok=True)
+    con = store.connect(s.db_path)
+    fid = f"{tournament}/{game}"
+    cols = [d[1] for d in con.execute("PRAGMA table_info(fights)")]
+    row = con.execute("SELECT * FROM fights WHERE fight_id = ?", (fid,)).fetchone()
+    summary = dict(fight=dict(zip(cols, row)) if row else None, hits=[], events=[])
+    samples = {}
+    for hid, t, dv, cams, b0, b1, valid, flags in con.execute(
+            "SELECT hit_id, t, coarse_dv, cameras, birge_slot0, birge_slot1, valid, flags FROM hits WHERE fight_id = ? "
+            "ORDER BY t", (fid,)):
+        qs = {}
+        for name, slot, unit, p5, p50, p95, mean, sd, blob in con.execute(
+                "SELECT name, slot, unit, p5, p50, p95, mean, sd, samples FROM quantities WHERE hit_id = ?", (hid,)):
+            key = f"slot{slot}.{name}" if slot is not None else name
+            qs[key] = dict(unit=unit, p5=p5, p50=p50, p95=p95, mean=mean, sd=sd)
+            samples[f"hit{hid}.{key}"] = store.samples_from_blob(blob).astype(np.float16)
+        summary["hits"].append(dict(hit_id=hid, t=t, coarse_dv=dv, cameras=json.loads(cams), birge=[b0, b1],
+                                    valid=bool(valid), flags=json.loads(flags or "[]"), quantities=qs))
+    for kind, slot, robot, t0, t1, p, ev in con.execute(
+            "SELECT kind, slot, robot, t_start, t_end, probability, evidence_json FROM events WHERE fight_id = ? "
+            "ORDER BY t_start", (fid,)):
+        summary["events"].append(dict(kind=kind, slot=slot, robot=robot, t_start=t0, t_end=t1, probability=p,
+                                      evidence=json.loads(ev)))
+    (out / "summary.json").write_text(json.dumps(summary, indent=1, default=float), encoding="utf-8")
+    if samples:
+        np.savez_compressed(out / "samples.npz", **samples)
+    for f in s.tracks_dir.glob(f"{tournament}__{game}__*.npz"):
+        shutil.copy(f, out / f.name)
+    for f in (s.data_dir / "figures").glob(f"{tournament}__{game}*"):
+        shutil.copy(f, out / f.name)
+    if res is not None:
+        from . import report
+        (out / "report.txt").write_text(report.fight_text(res), encoding="utf-8")
+
+
+def cmd_export(a, s):
+    export_fight(s, a.tournament, a.game, Path(a.out))
+
+
+def cmd_calibrate_auto(a, s):
+    """No-click calibration of every fixed camera of a fight; writes overlays for checking."""
+    import cv2
+    from .api import BrettZone
+    from .camera import auto_calibrate, floor_corners
+    from .media import sample_frames
+    bz = BrettZone(s)
+    rec = _record(bz, a.tournament, a.game)
+    cage = config.cage_spec(rec.cage, rec.weight_class)
+    floor_m = tuple(cage["floor_m"])
+    key = event_key(a.tournament, rec.cage)
+    out = Path(a.export) if a.export else s.data_dir / "figures"
+    out.mkdir(parents=True, exist_ok=True)
+    report = {}
+    for r in rec.recordings:
+        if r.role != "fixed":
+            continue
+        src = _local(a.local_dir, a.tournament, a.game, r.camera) or (r.url_720 or r.url_original)
+        (t, img), = sample_frames(src, [float(rec.fight_start_offset or 0) + a.at])
+        cal, info = auto_calibrate(img, r.camera, rec.cage, floor_m)
+        vis = img.copy()
+        if cal is not None:
+            cal.save(s.calib_dir / key / f"{r.camera}.yaml")
+            cv2.polylines(vis, [cal.floor_polygon_px(0.0, 60).astype(np.int32)], True, (0, 255, 255), 2)
+            for k, c in enumerate(floor_corners(*floor_m)):
+                uv = cal.to_image(c[None])[0]
+                if np.isfinite(uv).all() and 0 < uv[0] < img.shape[1] and 0 < uv[1] < img.shape[0]:
+                    cv2.putText(vis, f"c{k}", (int(uv[0]) + 6, int(uv[1]) - 6), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2)
+        cv2.imwrite(str(out / f"calib_{key}_{r.camera}.jpg"), vis, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        report[r.camera] = dict(ok=cal is not None, **{k: v for k, v in info.items() if k != "lines"})
+        print(r.camera, "OK" if cal is not None else f"FAILED: {info.get('reason')}")
+    (out / f"calib_{key}.json").write_text(json.dumps(report, indent=1, default=float), encoding="utf-8")
+
+
+def cmd_worker(a, s):
+    from .worker import main as worker_main
+    worker_main(a.root, pull=a.pull, poll_s=a.poll)
 
 
 def cmd_summary(a, s):
@@ -152,7 +289,20 @@ def main(argv=None):
     q.set_defaults(fn=cmd_calibrate)
     q = sub.add_parser("process"); q.add_argument("tournament"); q.add_argument("game")
     q.add_argument("--local-dir"); q.add_argument("--cameras", nargs="*"); q.add_argument("--robots", default=None)
+    q.add_argument("--export", help="also write results-only output to this folder")
+    q.add_argument("--fine", action="store_true", help="measure hits on 4K windows of the originals (streamed)")
     q.set_defaults(fn=cmd_process)
+    q = sub.add_parser("calibrate-auto"); q.add_argument("tournament"); q.add_argument("game")
+    q.add_argument("--local-dir"); q.add_argument("--at", type=float, default=1.0, help="fight seconds for the frame")
+    q.add_argument("--export"); q.set_defaults(fn=cmd_calibrate_auto)
+    q = sub.add_parser("export"); q.add_argument("tournament"); q.add_argument("game"); q.add_argument("--out", required=True)
+    q.set_defaults(fn=cmd_export)
+    q = sub.add_parser("worker"); q.add_argument("--root", default="~/roborcv_work"); q.add_argument("--pull", action="store_true")
+    q.add_argument("--poll", type=float, default=5.0); q.set_defaults(fn=cmd_worker)
+    q = sub.add_parser("clip"); q.add_argument("tournament"); q.add_argument("game")
+    q.add_argument("--times", nargs="*", type=float, help="fight-clock seconds (default: hits found by `process`)")
+    q.add_argument("--pad", type=float, default=0.6); q.add_argument("--cameras", nargs="*")
+    q.add_argument("--out", default="roborcv_clips"); q.set_defaults(fn=cmd_clip)
     q = sub.add_parser("summary"); q.add_argument("--robot"); q.add_argument("--weight", type=int)
     q.add_argument("--min-p", type=float, default=0.5); q.add_argument("--top", type=int, default=15)
     q.set_defaults(fn=cmd_summary)

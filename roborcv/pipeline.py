@@ -19,8 +19,10 @@ from . import config, events
 from .api import FightRecord, Recording
 from .camera import Calibration, backproject
 from .hits import ViewTrack, contact_gap, fit_hit, harmonize_identities, hit_candidates
+from .identity import reidentify, vote_across_cameras
 from .media import iter_frames, read_audio, sample_frames, video_info
-from .track import RobotTracker, TrackResult, median_background, run_tracker
+from .track import run_tracker as _run_tracker  # noqa: F401
+from .track import SIG_BINS, RobotTracker, TrackResult, median_background, run_tracker
 
 log = logging.getLogger("roborcv")
 
@@ -127,9 +129,47 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
                       missing=col("missing", (2,), bool, False), theta=_unwrap_axis(col("theta", (2,))),
                       elong=col("elong", (2,)), footprint=col("footprint", (2, 2)), activity=col("activity", (2,)),
                       fire_px=col("fire_px", (), float, 0.0), smoke_px=col("smoke_px", (), float, 0.0),
-                      fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=w, height=h)
-    res.meta = dict(scale=scale, calib=cal_s)
+                      fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=w, height=h,
+                      app=col("app", (2, SIG_BINS), np.float32, 0.0))
+    res.meta = dict(scale=scale, calib=cal_s, bgs=bgs)
     return res
+
+
+def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, weight_class: int,
+               window: float = 0.4, scale: float = 0.5, z: float = 0.045) -> list[ViewTrack] | None:
+    """Track both robots in a short window of the full-resolution original, with its true timestamps.
+
+    Background: the coarse block background nearest the hit, upsampled; frame and background are both
+    blurred slightly so the upsampling does not show up as foreground."""
+    info = video_info(url)
+    w, h = int(round(info.width * scale)), int(round(info.height * scale))
+    cal_f = coarse.meta["calib"].scaled(w, h)
+    bgs = coarse.meta.get("bgs")
+    if not bgs:
+        return None
+    c = np.array([b[0] for b in bgs])
+    bg = cv2.resize(bgs[int(np.argmin(np.abs(c - (t_hit + src.offset_s))))][1], (w, h), interpolation=cv2.INTER_CUBIC)
+    i0 = int(np.argmin(np.abs(coarse.t - (t_hit - window))))
+    cal_c = coarse.meta["calib"]
+    start = np.full((2, 2), np.nan)
+    for s_ in range(2):
+        ok = np.isfinite(coarse.uv[:, s_]).all(1) & (np.abs(coarse.t - coarse.t[i0]) < 0.3)
+        if ok.any():
+            j = np.nonzero(ok)[0][np.argmin(np.abs(coarse.t[ok] - coarse.t[i0]))]
+            start[s_] = backproject(cal_c.theta, coarse.uv[j, s_][None], z, cal_c.cx, cal_c.cy)[0, :2]
+    if not np.isfinite(start).all():
+        return None
+    tr = RobotTracker(cal_f, bg, start, ROBOT_AREA_M2[weight_class], centroid_z=z, blur_sigma=1.5 / scale)
+    frames = ((t - src.offset_s, f) for t, f in iter_frames(url, t_hit - window + src.offset_s,
+                                                              t_hit + window + src.offset_s, scale=scale))
+    res = run_tracker(frames, tr, src.recording.camera)
+    reidentify(res, ref_window=(res.t[0], res.t[0] + 0.15)) if len(res.t) > 10 else None
+    views = []
+    for s_ in range(2):
+        g = ~res.missing[:, s_] & ~res.merged[:, s_] & np.isfinite(res.uv[:, s_]).all(1)
+        views.append(ViewTrack(src.recording.camera, cal_f, res.t, res.uv[:, s_], g, sync_sd_s=src.sync_sd_s,
+                               px_sd=1.0, theta=res.theta[:, s_], elong=res.elong[:, s_]))
+    return views
 
 
 def floor_xy(res: TrackResult, cal: Calibration, z: float) -> np.ndarray:
@@ -152,7 +192,7 @@ def start_positions(floor_m: tuple[float, float], weight_class: int) -> np.ndarr
 
 def process_fight(rec: FightRecord, sources: list[CameraSource], settings: config.Settings | None = None,
                   audio_source: str | None = None, specs=(None, None), scale: float = 0.5,
-                  post_s: float = 20.0) -> FightResult:
+                  post_s: float = 20.0, fine: bool = False) -> FightResult:
     s = settings or config.Settings()
     rng = np.random.default_rng(s.seed)
     wc = rec.weight_class
@@ -169,7 +209,15 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             out.notes.append(f"{src.recording.camera}: skipped (no calibration or not a fixed camera)")
             continue
         log.info("tracking %s", src.recording.camera)
-        out.tracks[src.recording.camera] = track_camera(src, wc, -1.0, dur + post_s, start_xy, scale)
+        tr = track_camera(src, wc, -1.0, dur + post_s, start_xy, scale)
+        rep = reidentify(tr)
+        out.notes.append(f"{src.recording.camera}: identity check {rep.get('swaps', 0)} segment swaps of "
+                         f"{rep.get('segments', 0)}; colour separation {rep.get('appearance_separation', float('nan')):.2f}"
+                         + (" (weak: robots look alike)" if rep.get('weak') else ""))
+        out.tracks[src.recording.camera] = tr
+    if len(out.tracks) >= 2:
+        vote = vote_across_cameras(out.tracks, {c: t.meta["calib"] for c, t in out.tracks.items()}, z_nom)
+        out.notes.append(f"cross-camera identity vote: {vote}")
 
     # 2. hit candidates from the camera with the most clean frames
     if out.tracks:
@@ -183,6 +231,16 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             views = [[], []]
             for cam, r in out.tracks.items():
                 src = next(x for x in sources if x.recording.camera == cam)
+                fv = None
+                if fine and src.recording.url_original:
+                    try:
+                        fv = fine_views(src, src.recording.url_original, r, c["t"], wc, s.hit_window_s)
+                    except Exception as e:  # noqa: BLE001
+                        out.notes.append(f"{cam}: 4K window at {c['t']:.2f} s failed ({e}); used the proxy")
+                if fv is not None:
+                    for sl in range(2):
+                        views[sl].append(fv[sl])
+                    continue
                 w = np.abs(r.t - c["t"]) <= s.hit_window_s
                 for sl in range(2):
                     g = ~r.missing[w, sl] & ~r.merged[w, sl] & np.isfinite(r.uv[w, sl]).all(1)
@@ -194,7 +252,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             hr = fit_hit(views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs=specs,
                          n_draws=s.n_draws, rng=rng)
             out.hits.append(dict(t=c["t"], coarse_dv=c["dv"], result=hr))
-        out.notes.append("hit physics from 720p proxies (constant-rate timestamps); 4K fine pass not run")
+        out.notes.append("hit physics from 4K windows (true timestamps)" if fine else
+                         "hit physics from 720p proxies (constant-rate timestamps); run with --fine for 4K windows")
 
     # 4. audio weapon tones
     if audio_source is not None:

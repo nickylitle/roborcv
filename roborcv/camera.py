@@ -397,7 +397,196 @@ def calibrate(camera: str, cage: str, width: int, height: int, floor_m: tuple[fl
                        (float(L), float(W)), rms, int(len(known_uv) + nl), reference_frame)
 
 
-# ---------------------------------------------------------------- check against the cage boundary
+# ---------------------------------------------------------------- automatic floor detection
+
+def floor_region(img: np.ndarray, seed: tuple[int, int] | None = None, tol: float = 22.0) -> np.ndarray:
+    """Floor-coloured region connected to a seed point: painted grey floor plus the pink and cyan
+    corner zones and white logos, bounded by the dark skirt. Holes (robots, debris) are filled."""
+    import cv2
+    H, W = img.shape[:2]
+    lab = cv2.cvtColor(cv2.GaussianBlur(img, (0, 0), 2), cv2.COLOR_BGR2LAB).astype(np.float32)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    if seed is None:
+        seed = (W // 2, int(H * 0.6))
+    y0, y1 = max(seed[1] - 30, 0), min(seed[1] + 30, H)
+    x0, x1 = max(seed[0] - 30, 0), min(seed[0] + 30, W)
+    ref = np.median(lab[y0:y1, x0:x1].reshape(-1, 3), axis=0)
+    gray_floor = np.linalg.norm(lab - ref, axis=2) < tol
+    pink = (hsv[..., 0] > 140) & (hsv[..., 1] > 70) & (hsv[..., 2] > 100)
+    cyan = (hsv[..., 0] > 75) & (hsv[..., 0] < 105) & (hsv[..., 1] > 70) & (hsv[..., 2] > 100)
+    white = (hsv[..., 1] < 40) & (hsv[..., 2] > 170)
+    k5 = np.ones((5, 5), np.uint8)
+    zones = cv2.dilate((pink | cyan | white).astype(np.uint8), k5).astype(bool)
+    m = (gray_floor | zones).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, k5)
+    n, lab_, st, _ = cv2.connectedComponentsWithStats(m)
+    k = lab_[seed[1], seed[0]]
+    if k == 0:
+        k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+    comp = (lab_ == k).astype(np.uint8)
+    ff = comp.copy()
+    mask = np.zeros((H + 2, W + 2), np.uint8)
+    cv2.floodFill(ff, mask, (0, 0), 1)
+    comp[ff == 0] = 1
+    return comp.astype(bool), pink & comp.astype(bool), cyan & comp.astype(bool)
+
+
+def _ransac_lines(P: np.ndarray, n_lines: int = 6, thr: float = 2.0, min_inl: int = 60, iters: int = 600,
+                  seed: int = 0) -> list[dict]:
+    rng = np.random.default_rng(seed)
+    P = P.astype(float)
+    out = []
+    for _ in range(n_lines):
+        if len(P) < min_inl:
+            break
+        best = None
+        for _ in range(iters):
+            i, j = rng.choice(len(P), 2, replace=False)
+            d = P[j] - P[i]
+            Ln = np.linalg.norm(d)
+            if Ln < 40:
+                continue
+            nrm = np.array([-d[1], d[0]]) / Ln
+            inl = np.abs((P - P[i]) @ nrm) < thr
+            if best is None or inl.sum() > best.sum():
+                best = inl
+        if best is None or best.sum() < min_inl:
+            break
+        Q = P[best]
+        c = Q.mean(0)
+        _, _, vt = np.linalg.svd(Q - c)
+        dv = vt[0]
+        pr = (Q - c) @ dv
+        out.append(dict(c=c, d=dv, n=int(best.sum()), p0=c + pr.min() * dv, p1=c + pr.max() * dv))
+        P = P[~best]
+    return out
+
+
+def auto_floor_edges(img: np.ndarray, seed: tuple[int, int] | None = None) -> dict:
+    """Propose floor edges e0..e3 (c_i -> c_i+1) from one frame, using the pink (red, c0) and cyan
+    (blue, c2) corner zones to name the corners. Returns edge segments (p0, p1) or None per edge,
+    plus diagnostics. A proposal, not a calibration: check the overlay before trusting it."""
+    import cv2
+    H, W = img.shape[:2]
+    floor, pink, cyan = floor_region(img, seed)
+    cnts, _ = cv2.findContours(floor.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not cnts:
+        return dict(edges=[None] * 4, reason="no floor region")
+    c = max(cnts, key=cv2.contourArea)[:, 0, :]
+    inner = (c[:, 0] > 3) & (c[:, 0] < W - 4) & (c[:, 1] > 3) & (c[:, 1] < H - 4)
+    lines = [l for l in _ransac_lines(c[inner]) if np.linalg.norm(l["p1"] - l["p0"]) > 0.12 * min(W, H)]
+    # a true floor edge has (almost) all floor on one side of its infinite line; an edge of an object
+    # standing on the floor (house bot, logo boundary) has floor on both sides
+    fy, fx = np.nonzero(floor[::4, ::4])
+    fpts = np.stack([fx * 4, fy * 4], 1).astype(float)
+    valid = []
+    for l in lines:
+        side = (fpts - l["c"]) @ np.array([-l["d"][1], l["d"][0]])
+        minority = min((side > 3).mean(), (side < -3).mean())
+        l["minority"] = float(minority)
+        if minority < 0.03:
+            valid.append(l)
+    lines = valid
+    # drop near-duplicate lines (inner and outer edge of the same skirt)
+    keep: list[dict] = []
+    for l in sorted(lines, key=lambda x: -x["n"]):
+        dup = False
+        for k in keep:
+            ang = abs(np.dot(l["d"], k["d"]))
+            dist = abs((l["c"] - k["c"]) @ np.array([-k["d"][1], k["d"][0]]))
+            if ang > 0.985 and dist < 0.06 * min(W, H):
+                dup = True
+        if not dup:
+            keep.append(l)
+    keep = keep[:4]
+    if len(keep) < 2:
+        return dict(edges=[None] * 4, reason="fewer than 2 floor edges found")
+    fc = np.argwhere(floor)[:, ::-1].mean(0)
+    keep.sort(key=lambda l: np.arctan2(l["c"][1] - fc[1], l["c"][0] - fc[0]))   # around the floor, screen order
+
+    def inter(a, b):
+        A = np.array([a["d"], -b["d"]]).T
+        if abs(np.linalg.det(A)) < 1e-6:
+            return None
+        s = np.linalg.solve(A, b["c"] - a["c"])
+        return a["c"] + s[0] * a["d"]
+
+    # corners between consecutive lines (screen order is clockwise in image coordinates, i.e. y down)
+    n = len(keep)
+    corners = []
+    for i in range(n):
+        p = inter(keep[i], keep[(i + 1) % n]) if (n == 4 or i < n - 1) else None
+        corners.append(p)
+    zones = {}
+    if pink.sum() > 200:
+        zones["c0"] = np.argwhere(pink)[:, ::-1].mean(0)
+    if cyan.sum() > 200:
+        zones["c2"] = np.argwhere(cyan)[:, ::-1].mean(0)
+    return dict(lines=keep, corner_candidates=corners, zones=zones, floor_centroid=fc, n_lines=n)
+
+
+def auto_calibrate(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float, float],
+                   height_prior_m: tuple[float, float] | None = (2.5, 1.0), max_rms_px: float = 3.0
+                   ) -> tuple[Calibration | None, dict]:
+    """Calibrate a camera from one frame with no clicks: needs all four floor edges visible (corners
+    may be off-screen) and both corner zones (pink = red corner c0, cyan = blue corner c2) in view."""
+    det = auto_floor_edges(img)
+    info = {k: det.get(k) for k in ("n_lines", "reason")}
+    if det.get("n_lines", 0) != 4:
+        info["reason"] = info.get("reason") or f"need 4 floor edges, found {det.get('n_lines', 0)}"
+        return None, info
+    zones = det["zones"]
+    if "c0" not in zones or "c2" not in zones:
+        info["reason"] = "both corner zones (pink and cyan) must be visible to name the corners"
+        return None, info
+    lines, K = det["lines"], det["corner_candidates"]
+    if any(k is None for k in K):
+        info["reason"] = "parallel edges in the image"
+        return None, info
+    K = np.array(K)
+
+    def side(p, q0, q1):
+        d = q1 - q0
+        return float(np.sign(d[0] * (p[1] - q0[1]) - d[1] * (p[0] - q0[0])))
+
+    # the diagonal through the two neighbours of c0 separates c0's half of the floor (pink zone)
+    # from c2's half (cyan zone); zone centroids work even when a corner itself is off-screen
+    votes = []
+    for cand in range(4):
+        q0, q1 = K[(cand + 1) % 4], K[(cand + 3) % 4]
+        s_c0 = side(K[cand], q0, q1)
+        ok = side(zones["c0"], q0, q1) == s_c0 and side(zones["c2"], q0, q1) == -s_c0
+        if ok:
+            votes.append(cand)
+    # two candidates pass (c0 and its diagonal partner use the same diagonal); the one nearer the pink zone wins
+    if not votes:
+        info["reason"] = "corner zones do not sit on opposite sides of a diagonal: check the floor layout"
+        return None, info
+    a = min(votes, key=lambda c: np.linalg.norm(K[c] - zones["c0"]) - np.linalg.norm(K[c] - zones["c2"]))
+    # lines are in clockwise screen order and K[i] = L[i] x L[i+1]; going counter-clockwise from c0
+    # (= K[a]) the edges c0->c1, c1->c2, c2->c3, c3->c0 are L[a], L[a-1], L[a-2], L[a-3]
+    edge_pts = []
+    for i in range(4):
+        l = lines[(a - i) % 4]
+        edge_pts.append(snap_edge_points(img, l["p0"], l["p1"], n=14, search_px=6))
+    if min(len(e) for e in edge_pts) < 3:
+        info["reason"] = "too few snapped points on an edge"
+        return None, info
+    corners = np.full((4, 2), np.nan)
+    H, W = img.shape[:2]
+    try:
+        cal = calibrate(camera, cage, W, H, floor_m, corners, edge_pts, height_prior_m=height_prior_m)
+    except Exception as e:  # noqa: BLE001
+        info["reason"] = f"fit failed: {e}"
+        return None, info
+    info.update(rms_px=cal.rms_px, center=cal.center.tolist())
+    C = cal.center
+    if cal.rms_px > max_rms_px or not (0.2 < C[2] < 6.0):
+        info["reason"] = f"fit rejected (rms {cal.rms_px:.2f} px, camera height {C[2]:.2f} m)"
+        return None, info
+    return cal, info
+
 
 def refine_from_edges(calib: Calibration, img: np.ndarray, n_per_edge: int = 14, search_px: int = 12,
                       max_rot_deg: float = 3.0, inset_m: float = 0.0) -> tuple[Calibration | None, dict]:

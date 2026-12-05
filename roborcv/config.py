@@ -124,5 +124,5 @@ class Settings:
         return self.data_dir / "tracks"
 
     def ensure_dirs(self) -> None:
-        for d in (self.data_dir, self.cache_dir, self.calib_dir, self.tracks_dir):
+        for d in (self.data_dir, self.cache_dir, self.calib_dir, self.tracks_dir, self.data_dir / "figures"):
             d.mkdir(parents=True, exist_ok=True)

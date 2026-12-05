@@ -173,3 +173,42 @@ def temp_copy(url: str, min_free_gb: float = 2.0, keep: bool = False, chunk: int
     finally:
         if not keep:
             shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def remux_window(src: str | os.PathLike, t0: float, t1: float, out_path: str | os.PathLike) -> dict:
+    """Copy the video packets covering [t0, t1] (file time) into a small MP4 without re-encoding.
+
+    Starts at the keyframe before t0 so the clip decodes on its own. The clip's own timestamps may be
+    rebased by the muxer, so the original time of its first frame is returned (and should be stored
+    next to the clip): original_time = clip_time - clip_first_time + first_pts_s.
+    """
+    import av
+    inp = _open(src)
+    try:
+        vin = inp.streams.video[0]
+        inp.seek(int(max(t0, 0) / vin.time_base), stream=vin, backward=True, any_frame=False)
+        out = av.open(str(out_path), "w", format="mp4")
+        try:
+            vout = out.add_stream_from_template(vin)
+            first, last, n = None, None, 0
+            for pkt in inp.demux(vin):
+                if pkt.pts is None:
+                    continue
+                ts = float(pkt.pts * vin.time_base)
+                if ts > t1 and pkt.is_keyframe:
+                    break
+                if ts > t1 + 0.05:
+                    break
+                if first is None:
+                    if not pkt.is_keyframe:
+                        continue
+                    first = ts
+                last = ts
+                pkt.stream = vout
+                out.mux(pkt)
+                n += 1
+        finally:
+            out.close()
+        return dict(first_pts_s=first, last_pts_s=last, packets=n)
+    finally:
+        inp.close()

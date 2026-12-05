@@ -166,20 +166,32 @@ class TrackResult:
     n_other: np.ndarray           # (F,) unassigned blobs (debris, house robot, ...)
     width: int = 0
     height: int = 0
+    app: np.ndarray | None = None  # (F, 2, 108) colour signature per robot (color_signature), 0 when merged
     meta: dict = field(default_factory=dict)
 
     def save(self, path) -> None:
         np.savez_compressed(path, camera=self.camera, t=self.t, uv=self.uv, area=self.area, merged=self.merged,
                             missing=self.missing, theta=self.theta, elong=self.elong, footprint=self.footprint,
                             activity=self.activity, fire_px=self.fire_px, smoke_px=self.smoke_px,
-                            fire_xy=self.fire_xy, n_other=self.n_other, width=self.width, height=self.height)
+                            fire_xy=self.fire_xy, n_other=self.n_other, width=self.width, height=self.height,
+                            app=(self.app if self.app is not None else np.zeros((len(self.t), 2, SIG_BINS))).astype(np.float16))
 
     @classmethod
     def load(cls, path) -> "TrackResult":
         z = np.load(path, allow_pickle=False)
         return cls(str(z["camera"]), z["t"], z["uv"], z["area"], z["merged"], z["missing"], z["theta"], z["elong"],
                    z["footprint"], z["activity"], z["fire_px"], z["smoke_px"], z["fire_xy"], z["n_other"],
-                   int(z["width"]), int(z["height"]))
+                   int(z["width"]), int(z["height"]), z["app"].astype(np.float32) if "app" in z else None)
+
+    def swap_slots(self, mask: np.ndarray) -> None:
+        """Exchange slot 0 and slot 1 data on the frames in mask (identity correction)."""
+        for name in ("uv", "area", "merged", "missing", "theta", "elong", "footprint", "activity", "app"):
+            a = getattr(self, name)
+            if a is None:
+                continue
+            tmp = a[mask, 0].copy()
+            a[mask, 0] = a[mask, 1]
+            a[mask, 1] = tmp
 
 
 def _orientation_floor(pix: np.ndarray, calib: Calibration, z: float) -> tuple[float, float, float, float]:
@@ -210,6 +222,25 @@ def lab_hist(lab: np.ndarray, pix: np.ndarray, bins: int = 8) -> np.ndarray:
     v = lab[xy[:, 1], xy[:, 0]].astype(int) * bins // 256
     idx = (v[:, 0] * bins + v[:, 1]) * bins + v[:, 2]
     h = np.bincount(idx, minlength=bins ** 3).astype(float) + 1e-3
+    return h / h.sum()
+
+
+_AB_EDGES = np.array([0, 108, 120, 128, 136, 148, 256])     # fine bins near neutral grey, where most robot colours sit
+_L_EDGES = np.array([0, 85, 170, 256])
+SIG_BINS = (len(_L_EDGES) - 1) * (len(_AB_EDGES) - 1) ** 2   # 108
+
+
+def color_signature(lab: np.ndarray, pix: np.ndarray) -> np.ndarray:
+    """108-bin Lab colour signature of a robot's pixels (3 lightness x 6 x 6 chroma bins)."""
+    xy = np.round(pix).astype(int)
+    H, W = lab.shape[:2]
+    v = lab[np.clip(xy[:, 1], 0, H - 1), np.clip(xy[:, 0], 0, W - 1)].astype(int)
+    li = np.clip(np.searchsorted(_L_EDGES, v[:, 0], side="right") - 1, 0, len(_L_EDGES) - 2)
+    ai = np.clip(np.searchsorted(_AB_EDGES, v[:, 1], side="right") - 1, 0, len(_AB_EDGES) - 2)
+    bi = np.clip(np.searchsorted(_AB_EDGES, v[:, 2], side="right") - 1, 0, len(_AB_EDGES) - 2)
+    n = len(_AB_EDGES) - 1
+    idx = (li * n + ai) * n + bi
+    h = np.bincount(idx, minlength=SIG_BINS).astype(float) + 1e-3
     return h / h.sum()
 
 
@@ -343,7 +374,11 @@ class RobotTracker:
             self.since_merge += 1
         out = {"uv": np.full((2, 2), np.nan), "area": np.zeros(2), "merged": np.array(merged),
                "missing": np.zeros(2, bool), "theta": np.full(2, np.nan), "elong": np.full(2, np.nan),
-               "footprint": np.full((2, 2), np.nan), "activity": np.full(2, np.nan)}
+               "footprint": np.full((2, 2), np.nan), "activity": np.full(2, np.nan),
+               "app": np.zeros((2, SIG_BINS), np.float32)}
+        for s_ in range(2):
+            if pixsets[s_] is not None and not merged[s_] and len(pixsets[s_]) > 20:
+                out["app"][s_] = color_signature(lab, pixsets[s_])
         for s in range(2):
             if meas[s] is None:
                 self.kf[s].missing += 1
@@ -432,7 +467,8 @@ def run_tracker(frames: Iterable[tuple[float, np.ndarray]], tracker: RobotTracke
         missing=col("missing", (2,), bool, False), theta=_unwrap_axis(col("theta", (2,))),
         elong=col("elong", (2,)), footprint=col("footprint", (2, 2)), activity=col("activity", (2,)),
         fire_px=col("fire_px", (), float, 0.0), smoke_px=col("smoke_px", (), float, 0.0),
-        fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=W, height=H)
+        fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=W, height=H,
+        app=col("app", (2, SIG_BINS), np.float32, 0.0))
 
 
 def _unwrap_axis(theta: np.ndarray) -> np.ndarray:
