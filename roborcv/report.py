@@ -148,13 +148,14 @@ def identity_sheet(video: str, offset_s: float, track, names: tuple[str, str], p
         i = int(np.argmin(np.abs(t - (tt - offset_s))))
         k = img.shape[1] / max(track.width, 1)
         for s in range(2):
-            uv = track.uv[i, s]
+            # a position that the multi-camera check did not confirm counts as lost here
+            seen = ~track.missing[:, s] & np.isfinite(track.uv[:, s]).all(1)
             j = i
-            while not np.isfinite(uv).all() and j > 0 and t[i] - t[j] < 5.0:
+            while not seen[j] and j > 0 and t[i] - t[j] < 5.0:
                 j -= 1
-                uv = track.uv[j, s]
-            if not np.isfinite(uv).all():
+            if not seen[j]:
                 continue
+            uv = track.uv[j, s]
             p = (int(uv[0] * k), int(uv[1] * k))
             lost = j != i
             cv2.circle(img, p, int(34 * k / 2), cols[s], 2 if (lost or track.merged[i, s]) else 6)
