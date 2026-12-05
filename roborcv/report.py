@@ -113,3 +113,51 @@ def plot_spectrogram(spec, tracks, path, title: str, markers: list[tuple[float, 
     _P(path).parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path)
     plt.close(fig)
+
+
+def identity_sheet(video: str, offset_s: float, track, names: tuple[str, str], path, n_even: int = 8,
+                   n_splits: int = 4, scale: float = 0.375) -> None:
+    """Frames across the fight with each robot's track drawn on it, to check identity by eye: evenly
+    spaced times plus the moments just after the longest contacts end (where swaps happen).
+    Ring = tracked alone, thin ring = in contact, '?' = lost (last place drawn faint)."""
+    import cv2
+    from .media import sample_frames
+    t = track.t
+    good = ~track.missing.all(1)
+    if not good.any():
+        return
+    lo, hi = float(t[good][0]), float(t[good][-1])
+    times = list(np.linspace(lo + 1.0, hi - 1.0, n_even))
+    m = track.merged.any(1)
+    ends = np.flatnonzero(m[:-1] & ~m[1:])
+    if len(ends):
+        starts = [int(np.flatnonzero(~m[: e + 1])[-1]) + 1 if (~m[: e + 1]).any() else 0 for e in ends]
+        longest = sorted(zip([t[e] - t[s_] for s_, e in zip(starts, ends)], ends))[::-1][:n_splits]
+        times += [float(t[e]) + 0.5 for _, e in longest]
+    times = sorted(x for x in times if lo <= x <= hi)
+    cols = [tuple(int(SLOT[k][i:i + 2], 16) for i in (5, 3, 1)) for k in range(2)]     # BGR
+    tiles = []
+    for tt, img in sample_frames(video, [x + offset_s for x in times]):
+        i = int(np.argmin(np.abs(t - (tt - offset_s))))
+        k = img.shape[1] / max(track.width, 1)
+        for s in range(2):
+            uv = track.uv[i, s]
+            j = i
+            while not np.isfinite(uv).all() and j > 0 and t[i] - t[j] < 5.0:
+                j -= 1
+                uv = track.uv[j, s]
+            if not np.isfinite(uv).all():
+                continue
+            p = (int(uv[0] * k), int(uv[1] * k))
+            lost = j != i
+            cv2.circle(img, p, int(34 * k / 2), cols[s], 2 if (lost or track.merged[i, s]) else 6)
+            cv2.putText(img, names[s] + ("?" if lost else ""), (p[0] + int(36 * k / 2), p[1] - 10 - 34 * s),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.3, cols[s], 3)
+        cv2.putText(img, f"{tt - offset_s:.1f} s", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 1.8, (255, 255, 255), 4)
+        tiles.append(cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA))
+    if not tiles:
+        return
+    while len(tiles) % 4:
+        tiles.append(np.zeros_like(tiles[0]))
+    sheet = np.vstack([np.hstack(tiles[r:r + 4]) for r in range(0, len(tiles), 4)])
+    cv2.imwrite(str(path), sheet, [cv2.IMWRITE_JPEG_QUALITY, 80])

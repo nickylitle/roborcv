@@ -23,7 +23,7 @@ from .hits import ViewTrack, contact_gap, fit_hit, harmonize_identities, hit_can
 from .identity import reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
 from .track import run_tracker as _run_tracker  # noqa: F401
-from .track import SIG_BINS, RobotTracker, TrackResult, median_background, run_tracker
+from .track import SIG_BINS, RobotTracker, TrackResult, foreground, median_background, run_tracker
 
 log = logging.getLogger("roborcv")
 
@@ -88,12 +88,20 @@ class _SwitchingBackgroundTracker(RobotTracker):
         self.bgs = bgs
         self._centres = np.array([c for c, _ in bgs])
         self.t_now = bgs[0][0]
+        self._parked: dict[int, np.ndarray] = {}
         if len(bgs) >= 3:
             self.bg_global = np.median(np.stack([b for _, b in bgs]), axis=0).astype(bgs[0][1].dtype)
 
     def step_at(self, t: float, frame: np.ndarray, dt: float) -> dict:
         i = int(np.argmin(np.abs(self._centres - t)))
         self.bg = self.bgs[i][1]
+        if self.bg_global is not None:
+            if i not in self._parked:
+                # where this block's background differs from the whole fight's, something stood still
+                # for much of the block: a stopped robot that the block background has swallowed
+                fg, _ = foreground(self.bg, self.bg_global, self.mask, blur_sigma=self.blur)
+                self._parked[i] = cv2.dilate(fg.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+            self.parked = self._parked[i]
         return self.step(frame, dt)
 
 

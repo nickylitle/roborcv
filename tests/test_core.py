@@ -179,3 +179,54 @@ def test_rpm_attribution_follows_the_recurring_tone():
     low = [FightTones(f"t{i}", f"g{i}", "O", [fam(400.0 + i, 60), fam(200.0 + i, 20)]) for i in range(3)]
     assert abs(rpm_answer("X", low)["weapon"]["rpm"] - 401 * 60) < 0.03 * 401 * 60
     assert abs(rpm_answer("X", low, teeth=1)["weapon"]["rpm"] - 200.5 * 60) < 0.03 * 200 * 60
+
+
+def _stop_scene(same_look: bool):
+    """Robot 1 drives into robot 0 and shoves it a little way; robot 0 stops there (dead) while robot 1
+    carries on across the floor."""
+    rng = np.random.default_rng(7)
+    cam = synth.standard_cameras(FLOOR, 960, 540, rng)[0]
+    corners, edges = synth.simulated_clicks(cam, FLOOR, rng)
+    cal = calibrate(cam.name, "sim", cam.width, cam.height, FLOOR, corners, edges, height_prior_m=(1.3, 0.15))
+    bg = synth.render_background(cam, FLOOR)
+    a = synth.SynthPathRobot(0.22, 0.18, 0.06, 1.33, (40, 40, 210), (30, 30, 120),
+                             np.array([[-0.2, -0.8, -0.8, 0.0], [0.8, -0.1, -0.1, 0.4], [1.0, -0.1, -0.1, 0.4],
+                                       [1.4, 0.15, -0.25, 0.6], [3.5, 0.15, -0.25, 0.6]]))
+    b = synth.SynthPathRobot(0.22, 0.18, 0.06, 1.33, *(((40, 40, 210), (30, 30, 120)) if same_look else
+                                                       ((210, 160, 40), (120, 90, 30))),
+                             np.array([[-0.2, 0.8, 0.8, 3.0], [1.0, 0.13, 0.12, 3.3], [1.4, 0.38, -0.02, 3.3],
+                                       [2.2, 0.95, -0.4, 3.3], [3.5, 1.0, -0.45, 3.3]]))
+    return rng, cam, cal, bg, [a, b]
+
+
+@pytest.mark.parametrize("whole_fight_bg,same_look", [(True, False), (False, True)])
+def test_stopped_robot_keeps_its_track(whole_fight_bg, same_look):
+    """The stopped robot sinks into the rolling background: its track must stay where it stopped (found
+    again against the whole-fight background, or held there), and never jump onto the robot driving off."""
+    import cv2
+    from roborcv.camera import backproject
+    from roborcv.track import RobotTracker, foreground
+    rng, cam, cal, bg, robots = _stop_scene(same_look)
+    tr = RobotTracker(cal, bg, np.array([r.state(-0.2)[0][0] for r in robots]), 0.04, centroid_z=0.03)
+    (_, bg_a), = list(synth.render_frames(cam, bg, robots[:1], 0.0, 3.0, 3.0, rng))[:1]   # robot 0 parked
+    rows = []
+    for ts, fr in synth.render_frames(cam, bg, robots, 0.0, -0.2, 3.4, rng):
+        t = ts - cam.clock_offset
+        if t > 1.6 and tr.bg is bg:       # the block background now holds the parked robot
+            tr.bg = bg_a
+            if whole_fight_bg:
+                tr.bg_global = bg
+                tr.parked = cv2.dilate(foreground(bg_a, bg, tr.mask)[0].astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+        o = tr.step(fr, 1 / cam.fps)
+        if t > 1.8:
+            rows.append((t, o["uv"].copy()))
+    n_seen = 0
+    for t, uv in rows:
+        tru = np.array([r.state(t)[0][0] for r in robots])
+        for s in range(2):
+            if np.isfinite(uv[s]).all():
+                xy = backproject(cal.theta, uv[s][None], 0.03, cal.cx, cal.cy)[0, :2]
+                assert np.linalg.norm(xy - tru[s]) < 0.3, (t, s)       # never on the other robot
+                n_seen += s == 0
+    if whole_fight_bg:
+        assert n_seen > 0.8 * len(rows)       # and found again against the whole-fight background
