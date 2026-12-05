@@ -226,8 +226,8 @@ def cmd_calibrate_auto(a, s):
     """No-click calibration of every fixed camera of a fight; writes overlays for checking."""
     import cv2
     from .api import BrettZone
-    from .camera import auto_calibrate, floor_corners
-    from .media import sample_frames
+    from .camera import auto_calibrate, floor_corners, plausible_camera
+    from .media import median_image, sample_frames
     bz = BrettZone(s)
     rec = _record(bz, a.tournament, a.game)
     cage = config.cage_spec(rec.cage, rec.weight_class)
@@ -235,13 +235,36 @@ def cmd_calibrate_auto(a, s):
     key = event_key(a.tournament, rec.cage)
     out = Path(a.export) if a.export else s.data_dir / "figures"
     out.mkdir(parents=True, exist_ok=True)
+    off = float(rec.fight_start_offset or 0)
+    dur = (rec.stop_unix - rec.start_unix) if (rec.stop_unix and rec.start_unix) else (rec.timer_s or 120)
     report = {}
     for r in rec.recordings:
         if r.role != "fixed":
             continue
         src = _local(a.local_dir, a.tournament, a.game, r.camera) or (r.url_720 or r.url_original)
-        (t, img), = sample_frames(src, [float(rec.fight_start_offset or 0) + a.at])
-        cal, info = auto_calibrate(img, r.camera, rec.cage, floor_m)
+        # try a robot-free median of the whole fight first, then the single frame
+        tries = []
+        try:
+            med = median_image(src, off, off + dur)
+            if med is not None:
+                tries.append(("median", med))
+        except Exception as e:  # noqa: BLE001
+            print(r.camera, f"median image failed ({e})")
+        (t, frame), = sample_frames(src, [off + a.at])
+        tries.append((f"t={a.at:g}s", frame))
+        cal, info, img = None, {}, frame
+        reasons = []
+        for label, im in tries:
+            c_, i_ = auto_calibrate(im, r.camera, rec.cage, floor_m)
+            if c_ is not None and not plausible_camera(c_, floor_m):
+                i_ = dict(i_, reason=f"implausible camera position {np.round(c_.center, 1).tolist()}")
+                c_ = None
+            reasons.append(f"{label}: {i_.get('reason') or 'ok'}")
+            if c_ is not None:
+                cal, info, img = c_, dict(i_, image=label), im
+                break
+            info = i_
+        info["tries"] = reasons
         vis = img.copy()
         if cal is not None:
             cal.save(s.calib_dir / key / f"{r.camera}.yaml")

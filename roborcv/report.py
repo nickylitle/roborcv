@@ -32,7 +32,10 @@ def fight_text(res) -> str:
         hr = h["result"]
         q = hr.quantities
         flag = "" if hr.diagnostics.get("valid", True) else "  [INVALID: " + "; ".join(hr.diagnostics["flags"]) + "]"
-        lines.append(f"hit at {h['t']:.2f} s{flag}")
+        drop = hr.diagnostics.get("dropped_views", {})
+        dtxt = ("  (left out, disagreed: " + "; ".join(f"{rec.names[int(k[-1])]}: {', '.join(v)}"
+                                                       for k, v in drop.items()) + ")") if drop else ""
+        lines.append(f"hit at {h['t']:.2f} s{flag}{dtxt}")
         for s in range(2):
             parts = []
             for k, label in (("dv", "dv"), ("impulse", "J"), ("ke_total_delivered", "KE")):

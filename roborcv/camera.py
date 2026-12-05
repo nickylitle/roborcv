@@ -545,6 +545,15 @@ def _corner_zone(mask: np.ndarray, dist_to_edge: np.ndarray, min_area: int = 300
     return None if best is None else np.asarray(best, float)
 
 
+def plausible_camera(cal: "Calibration", floor_m: tuple[float, float], margin_m: float = 2.5) -> bool:
+    """A fitted camera must sit near the cage, above the floor: rejects fits that converged to nonsense
+    (a camera 7 m outside the cage still reprojects four lines well)."""
+    c = cal.center
+    half = max(floor_m) / 2
+    return bool(np.isfinite(c).all() and abs(c[0]) <= half + margin_m and abs(c[1]) <= half + margin_m
+                and 0.15 <= c[2] <= 6.0)
+
+
 def auto_calibrate(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float, float],
                    height_prior_m: tuple[float, float] | None = (2.5, 1.0), max_rms_px: float = 3.0
                    ) -> tuple[Calibration | None, dict]:
@@ -774,10 +783,13 @@ def _kabsch(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 def click_calibration_points(img: np.ndarray, n_edge: int = 4) -> dict[str, Any]:
     """OpenCV window: click 4 corners (red corner first, CCW from above), then points on each edge.
 
-    Keys: left click = add point, u = undo, n = next step, q = quit. Returns pixel lists.
+    Keys: left click = add point, n = corner not visible / next edge, u = undo, q = finish.
+    Returns pixel lists; a skipped corner is None.
     """
     import cv2
-    steps = [f"corner c{i}" for i in range(4)] + [f"edge c{i}->c{(i + 1) % 4} ({n_edge} pts, n=next)" for i in range(4)]
+    names = ["c0 (pink/red corner)", "c1 (next corner counterclockwise)", "c2 (cyan/blue corner)", "c3 (last corner)"]
+    steps = [f"corner {names[i]}, n = not visible" for i in range(4)] + \
+            [f"edge c{i}->c{(i + 1) % 4} ({n_edge} pts, n=next)" for i in range(4)]
     pts: dict[str, list] = {"corners": [], "edges": [[] for _ in range(4)]}
     state = {"step": 0}
     win = "roborcv calibration"
@@ -799,6 +811,8 @@ def click_calibration_points(img: np.ndarray, n_edge: int = 4) -> dict[str, Any]
     while True:
         vis = cv2.resize(img, None, fx=disp_scale, fy=disp_scale)
         for i, p in enumerate(pts["corners"]):
+            if p is None:
+                continue
             q = (int(p[0] * disp_scale), int(p[1] * disp_scale))
             cv2.circle(vis, q, 6, (0, 0, 255) if i == 0 else (0, 255, 255), 2)
             cv2.putText(vis, f"c{i}", (q[0] + 8, q[1] - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
@@ -813,7 +827,10 @@ def click_calibration_points(img: np.ndarray, n_edge: int = 4) -> dict[str, Any]
         k = cv2.waitKey(30) & 0xFF
         if k == ord("q") and len(pts["corners"]) == 4:
             break
-        if k == ord("n") and s >= 4:
+        if k == ord("n") and s < 4:            # corner outside the picture or hidden
+            pts["corners"].append(None)
+            state["step"] += 1
+        elif k == ord("n") and s >= 4:
             state["step"] = min(s + 1, 8)
         if k == ord("u"):
             if s >= 4 and s < 8 and pts["edges"][s - 4]:

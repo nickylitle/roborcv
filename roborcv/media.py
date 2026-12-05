@@ -215,3 +215,17 @@ def remux_window(src: str | os.PathLike, t0: float, t1: float, out_path: str | o
         return dict(first_pts_s=first, last_pts_s=last, packets=n)
     finally:
         inp.close()
+
+
+def median_image(src: str | os.PathLike, t_start: float, t_end: float, n: int = 40) -> np.ndarray | None:
+    """Per-pixel median of about n keyframes spread over [t_start, t_end]: the cage with the robots,
+    smoke and people moving through it removed. Used for calibration."""
+    frames, next_t = [], t_start
+    step = max((t_end - t_start) / n, 0.5)
+    for t, img in iter_frames(src, t_start, t_end, keyframes_only=True):
+        if t >= next_t:
+            frames.append(img)
+            next_t = t + step
+    if len(frames) < 5:
+        return None
+    return np.median(np.stack(frames), axis=0).astype(np.uint8)

@@ -273,7 +273,8 @@ class RobotTracker:
         self.t_since = np.zeros(2)
         self.cal = calib
         self.bg = bg
-        self.mask = floor_mask(calib, bg.shape[:2])
+        # 10 cm past the floor edge, so a robot up on the wall rail stays inside the tracked area
+        self.mask = floor_mask(calib, bg.shape[:2], inset_m=-0.10)
         self.z = centroid_z
         self.q = q_px
         self.r = meas_px ** 2

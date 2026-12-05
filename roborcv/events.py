@@ -15,7 +15,7 @@ import numpy as np
 from scipy.ndimage import median_filter
 
 KINDS = ("weapon_down", "drive_down", "immobile", "fire", "smoke", "battery", "knockout", "tap_out",
-         "unstick", "launch", "flip", "pin", "stuck")
+         "unstick", "launch", "flip", "pin", "stuck", "stuck_on_rail")
 
 # log-odds weight per unit strength, by source
 WEIGHTS = {"transcript": 1.2, "moment": 1.5, "vision": 2.0, "audio": 1.5, "stats": 3.0, "judges": 3.0}
@@ -43,6 +43,8 @@ _PATTERNS: dict[str, list[str]] = {
     "launch": [r"\blaunch", r"\bairtime\b", r"\bsent flying\b", r"\binto the (air|sky|roof)\b", r"\broof shot"],
     "flip": [r"\bflipp?(ed|ing)? (over|upside)\b", r"\bupside[- ]down\b", r"\binverted\b", r"\bself[- ]right"],
     "pin": [r"\bpin(ned|ning)?\b"],
+    "stuck_on_rail": [r"\b(stuck|beached|hung up|high.centered|perched|caught)\b[^.]{0,25}\b(rail|rails|wall|side of the cage|lip)\b",
+                      r"\bon (the|top of the) (rail|rails)\b"],
     "stuck": [r"\bstuck\b", r"\bwedged\b", r"\bhung up\b"],
 }
 _NEGATIONS: dict[str, list[str]] = {
@@ -240,8 +242,11 @@ def audio_evidence(tone_tracks, fight_end: float, min_on_s: float = 8.0, gap_s: 
 def vision_evidence(t: np.ndarray, xy: np.ndarray, good: np.ndarray, fire_px: np.ndarray | None = None,
                     fire_slot: np.ndarray | None = None, contact: np.ndarray | None = None,
                     v_still: float = 0.05, min_still_s: float = 3.0, fire_min_px: float = 40,
-                    fire_min_s: float = 0.4) -> list[Evidence]:
-    """Immobility intervals (not in contact) and persistent fire, from fused floor tracks."""
+                    fire_min_s: float = 0.4, floor_half_m: tuple[float, float] | None = None,
+                    wall_band_m: float = 0.35) -> list[Evidence]:
+    """Immobility intervals (not in contact) and persistent fire, from fused floor tracks. An
+    immobile robot whose centre is within wall_band_m of a wall is also reported as stuck_on_rail
+    (beached on the wooden wall rail, or at least stopped against the wall)."""
     out = []
     dt = np.gradient(t)
     for s in range(2):
@@ -266,6 +271,13 @@ def vision_evidence(t: np.ndarray, xy: np.ndarray, good: np.ndarray, fire_px: np
                 if t[j] - t[i] >= min_still_s:
                     out.append(Evidence("vision", "immobile", float(t[i]), s, min(1.0, (t[j] - t[i]) / 10.0),
                                         f"no motion for {t[j] - t[i]:.1f} s"))
+                    if floor_half_m is not None:
+                        pm = np.nanmedian(xy[i:j + 1, s], axis=0)
+                        wall = float(min(floor_half_m[0] - abs(pm[0]), floor_half_m[1] - abs(pm[1])))
+                        if np.isfinite(wall) and wall < wall_band_m:
+                            out.append(Evidence("vision", "stuck_on_rail", float(t[i]), s,
+                                                min(1.0, (t[j] - t[i]) / 10.0),
+                                                f"stopped {max(wall, 0) * 100:.0f} cm from the wall for {t[j] - t[i]:.1f} s"))
                 i = j + 1
             else:
                 i += 1

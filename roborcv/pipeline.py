@@ -7,6 +7,7 @@ since the fight started (BrettZone's `offset + t` convention), t_file = t_fight 
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,7 @@ from . import config, events
 from .api import FightRecord, Recording
 from .camera import Calibration, backproject
 from .hits import ViewTrack, contact_gap, fit_hit, harmonize_identities, hit_candidates
-from .identity import reidentify, vote_across_cameras
+from .identity import reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
 from .track import run_tracker as _run_tracker  # noqa: F401
 from .track import SIG_BINS, RobotTracker, TrackResult, median_background, run_tracker
@@ -51,6 +52,8 @@ class FightResult:
     tones: list = field(default_factory=list)
     spectrogram: Any = None
     notes: list[str] = field(default_factory=list)
+    anchor: str | None = None                         # reference camera for the multi-camera checks
+    dropped: dict[str, TrackResult] = field(default_factory=dict)   # cameras that failed the checks
 
 
 # ---------------------------------------------------------------- backgrounds
@@ -191,9 +194,71 @@ def start_positions(floor_m: tuple[float, float], weight_class: int) -> np.ndarr
     return np.array([[-L / 2 + inset, -W / 2 + inset], [L / 2 - inset, W / 2 - inset]])
 
 
+# ---------------------------------------------------------------- parallel work (one process per camera)
+
+def pool_size(n_jobs: int) -> int:
+    """Processes to use: one per camera, leaving a core free. ROBORCV_WORKERS overrides (1 = serial)."""
+    env = os.environ.get("ROBORCV_WORKERS")
+    if env:
+        return max(1, min(n_jobs, int(env)))
+    return max(1, min(n_jobs, (os.cpu_count() or 2) - 1, 6))
+
+
+def _child_init() -> None:
+    cv2.setNumThreads(2)            # the camera processes already run side by side
+
+
+def run_parallel(fn, arglist: list[tuple]) -> list:
+    """fn(*args) for every args tuple, in separate processes when that helps. Results come back in
+    order; an exception in one job is returned in its place so one bad camera cannot sink the fight."""
+    def safe(a):
+        try:
+            return fn(*a)
+        except Exception as e:  # noqa: BLE001
+            return e
+    n = pool_size(len(arglist))
+    if n <= 1:
+        return [safe(a) for a in arglist]
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(n, mp_context=mp.get_context("spawn"), initializer=_child_init) as ex:
+        futs = [ex.submit(fn, *a) for a in arglist]
+        out = []
+        for f in futs:
+            try:
+                out.append(f.result())
+            except Exception as e:  # noqa: BLE001
+                out.append(e)
+        return out
+
+
+def _track_job(src: "CameraSource", wc: int, t0: float, t1: float, start_xy: np.ndarray, scale: float):
+    tr = track_camera(src, wc, t0, t1, start_xy, scale)
+    return tr, reidentify(tr)
+
+
+def _fine_job(src: "CameraSource", coarse: TrackResult, times: list[float], wc: int, window: float) -> dict:
+    """All 4K hit windows of one camera, in one process (the container and background are reused)."""
+    out = {}
+    for t in times:
+        try:
+            out[t] = fine_views(src, src.recording.url_original, coarse, t, wc, window)
+        except Exception as e:  # noqa: BLE001
+            out[t] = e
+    return out
+
+
 # ---------------------------------------------------------------- multi-camera consistency gate
 
 ANCHOR_PREFERENCE = ("Ceiling-High", "Overhead-High", "Overhead")
+
+
+def reference_track(out: "FightResult") -> TrackResult:
+    """The track that drives hit detection and vision events: the anchor when there is one, else the
+    camera with the most clean frames."""
+    if out.anchor in out.tracks:
+        return out.tracks[out.anchor]
+    return max(out.tracks.values(), key=lambda r: (~r.missing & ~r.merged).sum())
 
 
 def pick_anchor(cams: list[str], calibs: dict) -> str:
@@ -206,34 +271,72 @@ def pick_anchor(cams: list[str], calibs: dict) -> str:
     return max(cams, key=lambda c: calibs[c].center[2])
 
 
-def gate_cameras(out: "FightResult", z: float, max_median_m: float = 0.10, max_p90_m: float = 0.50) -> None:
-    """Keep only cameras whose robot positions agree with the anchor (the highest camera). Each other
-    camera is first refined against the anchor's robot tracks; cameras that still disagree are dropped
-    from hit physics and identity voting, with a note. Accuracy first: one good camera beats three
-    inconsistent ones."""
-    from .crosscal import agreement, refine_against_anchor
+def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inlier_frac: float = 0.25) -> None:
+    """Check every camera against the anchor using the robots themselves (crosscal.cross_check):
+    refine its pose, drop its false targets (wall rails, house bot, debris), align its robot labels to
+    the anchor's, and drop the whole camera if its geometry still disagrees. Accuracy first: one good
+    camera beats three inconsistent ones."""
+    from .crosscal import cross_check
+    from .identity import contact_segments
     cams = list(out.tracks)
     anchor = pick_anchor(cams, {c: out.tracks[c].meta["calib"] for c in cams})
+    out.anchor = anchor
     A = out.tracks[anchor]
     cal_a = A.meta["calib"]
     for c in cams:
         if c == anchor:
             continue
         B = out.tracks[c]
-        cal_b = B.meta["calib"]
-        before = agreement(A, cal_a, B, cal_b, z)
-        new, info = refine_against_anchor(A, cal_a, B, cal_b, z)
-        after = agreement(A, cal_a, B, new, z)
-        if np.isfinite(after["median_m"]) and after["median_m"] <= before.get("median_m", np.inf):
-            B.meta["calib"] = new
-        res = after if np.isfinite(after["median_m"]) else before
-        ok = np.isfinite(res["median_m"]) and res["median_m"] <= max_median_m and res["p90_m"] <= max_p90_m
-        out.notes.append(f"{c}: agreement with anchor {anchor}: median {res['median_m'] * 100:.1f} cm, "
-                         f"p90 {res['p90_m'] * 100:.0f} cm over {res['n']} frames -> {'kept' if ok else 'DROPPED'}")
+        cal, info, outl, chk, swp, paired = cross_check(A, cal_a, B, B.meta["calib"], z)
+        ok = (info.get("n", 0) >= 40 and info["inlier_frac"] >= min_inlier_frac
+              and info["median_px_640"] <= max_px_640)
         if not ok:
-            out.dropped = getattr(out, "dropped", {})
+            why = info.get("reason") or (f"{info['inlier_frac']:.0%} of detections match the anchor, "
+                                         f"median {info['median_px_640']:.1f} px")
+            out.notes.append(f"{c}: DROPPED, disagrees with anchor {anchor} ({why})")
             out.dropped[c] = out.tracks.pop(c)
+            continue
+        B.meta["calib"] = cal
+        # labels: each of this camera's clean segments follows the anchor's labelling by majority
+        nsw = 0
+        for i0_, i1_ in contact_segments(B, min_len=3):
+            votes = swp[i0_:i1_][paired[i0_:i1_] & ~outl[i0_:i1_].any(1)]
+            if votes.size >= 3 and votes.mean() > 0.5:
+                m = np.zeros(len(B.t), bool)
+                m[i0_:i1_] = True
+                B.swap_slots(m)
+                outl[m] = outl[m][:, ::-1]
+                chk[m] = chk[m][:, ::-1]
+                nsw += 1
+        # false targets: drop checked outliers, and unchecked detections whose nearest checked
+        # neighbours (within 1 s, both sides) are not both good
+        bad = _propagate_bad(B, outl, chk)
+        B.missing |= bad
+        out.notes.append(f"{c}: matches anchor {anchor} to {info['median_px_640']:.1f} px (median, 640 px wide); "
+                         f"{info['inlier_frac']:.0%} of {info['checked']} checked detections agree; "
+                         f"{int(bad.sum())} dropped as false or unverifiable; {nsw} segments relabelled to the anchor -> kept")
 
+
+def _propagate_bad(B: TrackResult, outl: np.ndarray, checked: np.ndarray, reach_s: float = 1.0) -> np.ndarray:
+    """(F, 2) detections to drop: checked ones that missed the anchor, plus unchecked ones not
+    bracketed (within reach_s on both sides) by checked good ones."""
+    bad = outl.copy()
+    t = B.t
+    clean = ~B.missing & ~B.merged & np.isfinite(B.uv).all(2)
+    for s_ in range(2):
+        chk = np.flatnonzero(checked[:, s_])
+        if not len(chk):
+            bad[:, s_] |= clean[:, s_]
+            continue
+        good_chk = ~outl[chk, s_]
+        unchk = np.flatnonzero(clean[:, s_] & ~checked[:, s_])
+        k = np.searchsorted(chk, unchk)
+        prev = np.clip(k - 1, 0, len(chk) - 1)
+        nxt = np.clip(k, 0, len(chk) - 1)
+        ok = ((k > 0) & (k < len(chk)) & (t[unchk] - t[chk[prev]] <= reach_s) & (t[chk[nxt]] - t[unchk] <= reach_s)
+              & good_chk[prev] & good_chk[nxt])
+        bad[unchk[~ok], s_] = True
+    return bad
 
 # ---------------------------------------------------------------- the fight
 
@@ -250,42 +353,53 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
     start_xy = start_positions(floor_m, wc)
     z_nom = float(np.mean([v for k, v in config.league()["priors"]["centroid_height_m"][wc].items() if k in ("low", "high")]))
 
-    # 1. coarse tracking per calibrated fixed camera
+    # 1. coarse tracking per calibrated fixed camera, one process per camera
+    todo = []
     for src in sources:
         if src.calib is None or src.recording.role != "fixed":
             out.notes.append(f"{src.recording.camera}: skipped (no calibration or not a fixed camera)")
             continue
-        log.info("tracking %s", src.recording.camera)
-        tr = track_camera(src, wc, -1.0, dur + post_s, start_xy, scale)
-        rep = reidentify(tr)
+        todo.append(src)
+    log.info("tracking %d cameras in %d processes", len(todo), pool_size(len(todo)))
+    for src, res in zip(todo, run_parallel(_track_job, [(x, wc, -1.0, dur + post_s, start_xy, scale) for x in todo])):
+        if isinstance(res, Exception):
+            out.notes.append(f"{src.recording.camera}: tracking failed ({res})")
+            continue
+        tr, rep = res
         out.notes.append(f"{src.recording.camera}: identity check {rep.get('swaps', 0)} segment swaps of "
                          f"{rep.get('segments', 0)}; colour separation {rep.get('appearance_separation', float('nan')):.2f}"
                          + (" (weak: robots look alike)" if rep.get('weak') else ""))
         out.tracks[src.recording.camera] = tr
     if len(out.tracks) >= 2:
-        gate_cameras(out, z_nom)
-    if len(out.tracks) >= 2:
-        vote = vote_across_cameras(out.tracks, {c: t.meta["calib"] for c, t in out.tracks.items()}, z_nom)
-        out.notes.append(f"cross-camera identity vote: {vote}")
+        gate_cameras(out, z_nom)          # also puts every kept camera on the anchor's robot labels
 
     # 2. hit candidates from the camera with the most clean frames
     if out.tracks:
-        ref = max(out.tracks.values(), key=lambda r: (~r.missing & ~r.merged).sum())
+        ref = reference_track(out)
         cal = ref.meta["calib"]
         xy = floor_xy(ref, cal, z_nom)
         good = ~ref.missing & ~ref.merged & np.isfinite(xy).all(2)
         cands = [c for c in hit_candidates(ref.t, xy, good, ROBOT_RADIUS_M[wc], dv_thresh=1.0) if 0 <= c["t"] <= dur]
-        # 3. physics per candidate, from every camera's coarse track (proxy timing: see notes)
+        # 3. physics per candidate, from every camera (4K windows when asked, else the coarse track)
+        fine_res: dict[str, dict] = {}
+        if fine and cands:
+            cams = [cam for cam in out.tracks
+                    if next(x for x in sources if x.recording.camera == cam).recording.url_original]
+            jobs = [(next(x for x in sources if x.recording.camera == cam), out.tracks[cam],
+                     [c["t"] for c in cands], wc, s.hit_window_s) for cam in cams]
+            for cam, res in zip(cams, run_parallel(_fine_job, jobs)):
+                if isinstance(res, Exception):
+                    out.notes.append(f"{cam}: 4K windows failed ({res}); used the proxy")
+                else:
+                    fine_res[cam] = res
         for c in cands:
             views = [[], []]
             for cam, r in out.tracks.items():
                 src = next(x for x in sources if x.recording.camera == cam)
-                fv = None
-                if fine and src.recording.url_original:
-                    try:
-                        fv = fine_views(src, src.recording.url_original, r, c["t"], wc, s.hit_window_s)
-                    except Exception as e:  # noqa: BLE001
-                        out.notes.append(f"{cam}: 4K window at {c['t']:.2f} s failed ({e}); used the proxy")
+                fv = fine_res.get(cam, {}).get(c["t"])
+                if isinstance(fv, Exception):
+                    out.notes.append(f"{cam}: 4K window at {c['t']:.2f} s failed ({fv}); used the proxy")
+                    fv = None
                 if fv is not None:
                     for sl in range(2):
                         views[sl].append(fv[sl])
@@ -295,11 +409,11 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     g = ~r.missing[w, sl] & ~r.merged[w, sl] & np.isfinite(r.uv[w, sl]).all(1)
                     views[sl].append(ViewTrack(cam, r.meta["calib"], r.t[w], r.uv[w, sl], g, sync_sd_s=src.sync_sd_s,
                                                px_sd=1.0, theta=r.theta[w, sl], elong=r.elong[w, sl]))
-            gap = contact_gap(views, c["t"])
+            gap = contact_gap(views, c["t"], prefer=out.anchor)
             if len(views[0]) > 1:
                 harmonize_identities(views, [gap[0], gap[1]], z=z_nom)
             hr = fit_hit(views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs=specs,
-                         n_draws=s.n_draws, rng=rng)
+                         n_draws=s.n_draws, rng=rng, prefer=out.anchor)
             out.hits.append(dict(t=c["t"], coarse_dv=c["dv"], result=hr))
         out.notes.append("hit physics from 4K windows (true timestamps)" if fine else
                          "hit physics from 720p proxies (constant-rate timestamps); run with --fine for 4K windows")
@@ -319,7 +433,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
     if out.tones:
         ev += events.audio_evidence(out.tones, dur)
     if out.tracks:
-        ref = max(out.tracks.values(), key=lambda r: (~r.missing & ~r.merged).sum())
+        ref = reference_track(out)
         cal = ref.meta["calib"]
         xy = floor_xy(ref, cal, z_nom)
         good = ~ref.missing & np.isfinite(xy).all(2)
@@ -342,7 +456,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         contact = contact.copy()
         contact[inside] |= house_active                # while the house bot moves, robot motion may be pushed
         ev += events.vision_evidence(ref.t[inside], xy[inside], good[inside], ref.fire_px[inside],
-                                     fire_slot[inside], contact[inside])
+                                     fire_slot[inside], contact[inside], floor_half_m=(floor_m[0] / 2, floor_m[1] / 2),
+                                     wall_band_m=ROBOT_RADIUS_M[wc] + 0.15)
         ev += hev
     out.events = events.combine(ev)
     flag_launches(out)

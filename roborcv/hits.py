@@ -133,16 +133,43 @@ def _robot_samples(weight_class: int, spec, n: int, rng: np.random.Generator):
     return m, h, k
 
 
+def consistent_views(per_view: dict, prefer: str | None = None, chi2_max: float = 13.8,
+                     floor_sd: float = 0.3) -> list[str]:
+    """The largest set of cameras whose velocity changes agree pairwise (chi-square, 2 dof, 99.9%).
+
+    A camera that disagrees with the others is more likely seeing something else (an occluded or
+    merged robot, a false target) than seeing the truth, so it is left out rather than allowed to
+    widen everyone's interval. Ties go to the set holding `prefer`, then to the smaller total chi-square.
+    floor_sd (m/s) keeps tiny statistical errors from rejecting cameras over timing details."""
+    from itertools import combinations
+    cams = list(per_view)
+    if len(cams) <= 1:
+        return cams
+    def chi2(a, b):
+        d = per_view[a]["dv"] - per_view[b]["dv"]
+        S = per_view[a]["cov"] + per_view[b]["cov"] + np.eye(2) * 2 * floor_sd ** 2
+        return float(d @ np.linalg.solve(S, d))
+    pair = {(a, b): chi2(a, b) for a, b in combinations(cams, 2)}
+    for r in range(len(cams), 0, -1):
+        ok = [sub for sub in combinations(cams, r)
+              if all(pair[(a, b)] < chi2_max for a, b in combinations(sub, 2))]
+        if ok:
+            return list(min(ok, key=lambda sub: (prefer not in sub if prefer else 0,
+                                                 sum(pair[(a, b)] for a, b in combinations(sub, 2)))))
+    return [prefer] if prefer in cams else cams[:1]
+
+
 def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float, float],
             weight_class: int, floor_m: tuple[float, float], floor_sd_m: float,
             specs: Sequence[Any] = (None, None), n_draws: int = 2000, t_pre: float = 0.20,
             t_post: float = 0.20, post_limits: Sequence[float] | None = None,
-            rng: np.random.Generator | None = None) -> HitResult:
+            rng: np.random.Generator | None = None, prefer: str | None = None) -> HitResult:
     """Fit one hit for both robots.
 
     views[slot] is the list of ViewTrack for that robot (one per camera).
     gap is (last clean frame before contact, first clean frame after), on the fight clock.
     post_limits[slot] cuts the post-hit segment (e.g. before the robot reaches a wall).
+    prefer names the camera to keep when cameras disagree and no majority settles it (the anchor).
     """
     rng = rng or np.random.default_rng()
     D = n_draws
@@ -192,13 +219,21 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
                 cov = np.eye(2) * (cov_b(fp) + cov_b(fq))
                 per_view[v.camera] = dict(dv=dv, cov=cov, n_pre=fp["n"], n_post=fq["n"])
             seg_pts.append((v, P, mpp, pre, post))
-        if per_view:
-            fr = fuse([d["dv"] for d in per_view.values()], [d["cov"] for d in per_view.values()])
+        keep = consistent_views(per_view, prefer)
+        dropped = sorted(set(per_view) - set(keep))
+        if dropped:
+            res.diagnostics.setdefault("dropped_views", {})[f"slot{slot}"] = dropped
+        # only views with their own before-and-after fit, agreeing with the rest, enter the Monte Carlo:
+        # a camera that sees the robot on one side of the hit only cannot be checked
+        seg_pts = [x for x in seg_pts if x[0].camera in keep]
+        vs = [v for v in vs if v.camera in keep]
+        if keep:
+            fr = fuse([per_view[c]["dv"] for c in keep], [per_view[c]["cov"] for c in keep])
             birge = fr.birge if np.isfinite(fr.birge) else 1.0
         else:
             fr, birge = None, 1.0
         stat_scale = max(1.0, birge)
-        res.per_view[f"slot{slot}"] = dict(views=per_view, birge=birge,
+        res.per_view[f"slot{slot}"] = dict(views=per_view, birge=birge, used=keep,
                                            fused_dv=None if fr is None else fr.mean.tolist())
 
         # ---------- Monte Carlo
@@ -459,23 +494,40 @@ def hit_candidates(t: np.ndarray, xy: np.ndarray, good: np.ndarray, robot_radius
     return sorted(kept, key=lambda c: c["t"])
 
 
-def contact_gap(views: Sequence[Sequence[ViewTrack]], t_center: float, search: float = 0.3) -> tuple[float, float]:
-    """Last clean frame before and first clean frame after the contact, across all views and both robots."""
-    last_pre, first_post = -np.inf, np.inf
-    for vs in views:
-        for v in vs:
-            bad = ~v.good & (np.abs(v.t - t_center) <= search)
-            if bad.any():
-                tb = v.t[bad]
-                b0, b1 = tb.min(), tb.max()
-            else:
-                b0 = b1 = t_center
-            pre = v.good & (v.t < b0)
-            post = v.good & (v.t > b1)
-            if pre.any():
-                last_pre = max(last_pre, v.t[pre].max())
-            if post.any():
-                first_post = min(first_post, v.t[post].min())
-    if not np.isfinite(last_pre) or not np.isfinite(first_post) or first_post <= last_pre:
+def contact_gap(views: Sequence[Sequence[ViewTrack]], t_center: float, search: float = 0.3,
+                prefer: str | None = None) -> tuple[float, float]:
+    """(last frame with both robots seen separately before the contact, first such frame after it).
+
+    Taken from one camera: the preferred one (the anchor) if present, else the one with the most clean
+    frames near the hit. Side views see the robots overlap far more often than the overhead view does,
+    so mixing cameras would stretch or scramble the contact. The contact is the run of not-clean frames
+    nearest the hit."""
+    cams = [v.camera for v in views[0]]
+    if not cams:
         return (t_center - 1 / 120, t_center + 1 / 120)
-    return (float(last_pre), float(first_post))
+
+    def pair(cam):
+        v0 = next(v for v in views[0] if v.camera == cam)
+        v1 = next(v for v in views[1] if v.camera == cam)
+        return v0.t, v0.good & v1.good
+
+    def n_clean(cam):
+        t, g = pair(cam)
+        return int((g & (np.abs(t - t_center) <= search)).sum())
+
+    cam = prefer if prefer in cams else max(cams, key=n_clean)
+    t, good = pair(cam)
+    bad = np.flatnonzero(~good & (np.abs(t - t_center) <= search))
+    if bad.size:
+        runs = np.split(bad, np.flatnonzero(np.diff(bad) > 1) + 1)
+        run = min(runs, key=lambda r: float(np.min(np.abs(t[r] - t_center))))
+        a, b = t[run[0]], t[run[-1]]
+    else:
+        a = b = t_center
+    before = good & (t < a)
+    after = good & (t > b)
+    lo = float(t[before].max()) if before.any() else float(a)
+    hi = float(t[after].min()) if after.any() else float(b)
+    if not hi > lo:
+        return (t_center - 1 / 120, t_center + 1 / 120)
+    return (lo, hi)
