@@ -299,7 +299,9 @@ def calibrate(camera: str, cage: str, width: int, height: int, floor_m: tuple[fl
               corners_px: np.ndarray, edge_points: Sequence[Sequence[np.ndarray]] = (),
               extra_points: Sequence[tuple[np.ndarray, np.ndarray]] = (),
               height_prior_m: tuple[float, float] | None = None,
-              click_sd_px: float = 1.5, reference_frame: str | None = None) -> Calibration:
+              click_sd_px: float = 1.5, reference_frame: str | None = None,
+              init_corners: np.ndarray | None = None,
+              focal_prior: tuple[float, float] | None = None) -> Calibration:
     """Fit camera parameters and their covariance from clicked floor features.
 
     corners_px: (4, 2) pixel positions of floor corners c0..c3 (c0 = red corner, CCW from above).
@@ -307,13 +309,16 @@ def calibrate(camera: str, cage: str, width: int, height: int, floor_m: tuple[fl
     extra_points: optional (pixel, world_xyz) pairs, e.g. wall-top corners at a known height.
     height_prior_m: (mean, sd) of the camera height above the floor. Needed for near-overhead
         views, where focal length and height are otherwise degenerate.
+    focal_prior: (focal length in px at this width, log sd). Needed when only three floor edges are
+        visible: the depth of the unseen edge trades against focal length.
     """
     import cv2
     L, W = floor_m
     cx, cy = (width - 1) / 2.0, (height - 1) / 2.0
     corners_all = np.asarray(corners_px, float).reshape(4, 2)
     vis = np.isfinite(corners_all).all(1)
-    corners_init = _complete_corners(corners_all, edge_points)
+    corners_init = (np.asarray(init_corners, float).reshape(4, 2) if init_corners is not None
+                    else _complete_corners(corners_all, edge_points))
     known_uv = [corners_all[vis]]
     known_X = [floor_corners(L, W)[vis]]
     for uv, X in extra_points:
@@ -343,6 +348,8 @@ def calibrate(camera: str, cage: str, width: int, height: int, floor_m: tuple[fl
     f_cands.append(scale * z0)
     f_cands.append(0.9 * width)
     f_cands.append(0.6 * width)
+    if focal_prior is not None:
+        f_cands.append(focal_prior[0])
 
     def unpack(p):
         return p[:N_THETA], p[N_THETA:]
@@ -357,6 +364,8 @@ def calibrate(camera: str, cage: str, width: int, height: int, floor_m: tuple[fl
             r.append((project(th, X, cx, cy) - line_uv).ravel() / sigma)
         if height_prior_m is not None:
             r.append(np.array([(camera_center(th)[2] - height_prior_m[0]) / height_prior_m[1]]))
+        if focal_prior is not None:
+            r.append(np.array([np.log(abs(th[0]) / focal_prior[0]) / focal_prior[1]]))
         # weak regularisers keep distortion and focal sane when barely constrained
         r.append(np.array([th[1] / 1.0, th[2] / 1.0, np.log(abs(th[0]) / width + 1e-9) / 3.0]))
         return np.concatenate(r)
@@ -499,11 +508,21 @@ def auto_floor_edges(img: np.ndarray, seed: tuple[int, int] | None = None) -> di
                 dup = True
         if not dup:
             keep.append(l)
-    keep = keep[:4]
+    # a real floor edge is a crisp straight intensity edge along its whole visible length; a boundary
+    # of the colour segmentation (shadow, logo, image border) is not
+    for l in keep:
+        l["snap_frac"] = len(snap_edge_points(img, l["p0"], l["p1"], n=14, search_px=6)) / 14.0
+    keep = [l for l in keep if l["snap_frac"] >= 0.5][:4]
     if len(keep) < 2:
         return dict(edges=[None] * 4, reason="fewer than 2 floor edges found")
     fc = np.argwhere(floor)[:, ::-1].mean(0)
     keep.sort(key=lambda l: np.arctan2(l["c"][1] - fc[1], l["c"][0] - fc[0]))   # around the floor, screen order
+    if len(keep) == 3:
+        # the missing edge sits in the widest angular gap: rotate it to between keep[2] and keep[0]
+        ang = np.array([np.arctan2(l["c"][1] - fc[1], l["c"][0] - fc[0]) for l in keep])
+        gaps = (np.roll(ang, -1) - ang) % (2 * np.pi)
+        j = int(np.argmax(gaps))
+        keep = keep[j + 1:] + keep[:j + 1]
 
     def inter(a, b):
         A = np.array([a["d"], -b["d"]]).T
@@ -520,11 +539,14 @@ def auto_floor_edges(img: np.ndarray, seed: tuple[int, int] | None = None) -> di
         corners.append(p)
     zones = {}
     dist_to_edge = cv2.distanceTransform(floor.astype(np.uint8), cv2.DIST_L2, 5)
+    diag = float(np.hypot(W, H))
     for key, zm in (("c0", pink), ("c2", cyan)):
         z = _corner_zone(zm, dist_to_edge)
-        if z is not None:
+        # a corner zone sits in a corner, against two floor edges; pink or cyan graphics elsewhere on
+        # the floor (logos, lettering) touch at most one
+        if z is not None and sum(_point_line_dist(z, l) < 0.12 * diag for l in keep) >= 2:
             zones[key] = z
-    return dict(lines=keep, corner_candidates=corners, zones=zones, floor_centroid=fc, n_lines=n)
+    return dict(lines=keep, corner_candidates=corners, zones=zones, floor_centroid=fc, n_lines=n, floor=floor)
 
 
 def _corner_zone(mask: np.ndarray, dist_to_edge: np.ndarray, min_area: int = 300) -> np.ndarray | None:
@@ -554,64 +576,215 @@ def plausible_camera(cal: "Calibration", floor_m: tuple[float, float], margin_m:
                 and 0.15 <= c[2] <= 6.0)
 
 
+# BrettZone fixed cage cameras: focal length / image width, from four-edge calibrations at four events
+# (0.37 to 0.45). Used as a prior only when an edge is out of view.
+FOCAL_FAMILY = 0.414
+
+
+def rotate_world(cal: "Calibration", quarter_turns: int) -> "Calibration":
+    """The same camera with the cage's corner names turned by quarter_turns x 90 degrees about the
+    vertical: the fix when a camera's corners were named starting from the wrong corner."""
+    import cv2
+    th = cal.theta.copy()
+    R, _ = cv2.Rodrigues(th[3:6])
+    a = quarter_turns * np.pi / 2
+    Rz = np.array([[np.cos(a), -np.sin(a), 0.0], [np.sin(a), np.cos(a), 0.0], [0.0, 0.0, 1.0]])
+    th[3:6] = cv2.Rodrigues(R @ Rz)[0].ravel()
+    return Calibration(cal.camera, cal.cage, cal.width, cal.height, th, cal.cov.copy(), cal.floor_m, cal.rms_px,
+                       cal.n_points, cal.reference_frame, cal.created,
+                       (cal.notes + f" | corner names turned {quarter_turns * 90} deg").strip(" |"))
+
+
+def _point_line_dist(p: np.ndarray, l: dict) -> float:
+    d = l["d"] / np.linalg.norm(l["d"])
+    v = np.asarray(p, float) - l["c"]
+    return float(abs(v[0] * d[1] - v[1] * d[0]))
+
+
+def _name_corners(K: list, lines: list, zones: dict, diag: float) -> int | None:
+    """Index a of the corner candidate that is c0 (K[i] = L[i] x L[i+1], clockwise on screen; None if
+    unknown). Each visible corner zone votes by its distance to the corner it implies; a zone whose
+    corner is off the detected chain is scored by its distance to the known edge through it, plus a
+    penalty, so known corners are preferred."""
+    best = None
+    for a in range(4):
+        score, n = 0.0, 0
+        for key, off in (("c0", 0), ("c2", 2)):
+            if key not in zones:
+                continue
+            z = zones[key]
+            i = (a - off) % 4
+            if K[i] is not None:
+                d = float(np.linalg.norm(z - K[i]))
+            else:
+                ds = [_point_line_dist(z, l) for l in (lines[i], lines[(i + 1) % 4]) if l is not None]
+                d = (min(ds) if ds else diag) + 0.25 * diag
+            score += d
+            n += 1
+        if n and (best is None or score < best[0]):
+            best = (score, a)
+    return None if best is None else best[1]
+
+
 def auto_calibrate(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float, float],
-                   height_prior_m: tuple[float, float] | None = (2.5, 1.0), max_rms_px: float = 3.0
-                   ) -> tuple[Calibration | None, dict]:
-    """Calibrate a camera from one frame with no clicks: needs all four floor edges visible (corners
-    may be off-screen) and both corner zones (pink = red corner c0, cyan = blue corner c2) in view."""
+                   height_prior_m: tuple[float, float] | None = None, max_rms_px: float = 3.0,
+                   min_iou: float = 0.6) -> tuple[Calibration | None, dict]:
+    """Calibrate a camera from one image with no clicks.
+
+    Needs three or four floor edges (corners may be off-screen) and at least one corner zone (pink =
+    red corner c0, cyan = blue corner c2) to name the corners. With three edges the fourth edge is out
+    of view; the fit is started from several guesses of where it lies and the best plausible one kept.
+    Accepted only if the fit is tight, the camera sits somewhere sensible, and the fitted floor covers
+    the floor region found in the image."""
+    import cv2
     det = auto_floor_edges(img)
-    info = {k: det.get(k) for k in ("n_lines", "reason")}
-    if det.get("n_lines", 0) != 4:
-        info["reason"] = info.get("reason") or f"need 4 floor edges, found {det.get('n_lines', 0)}"
+    n = det.get("n_lines", 0)
+    info = {"n_lines": n, "reason": det.get("reason")}
+    if n not in (3, 4):
+        info["reason"] = info.get("reason") or f"need 3 or 4 floor edges, found {n}"
         return None, info
     zones = det["zones"]
-    if "c0" not in zones or "c2" not in zones:
-        info["reason"] = "both corner zones (pink and cyan) must be visible to name the corners"
+    if not zones:
+        info["reason"] = "no corner zone (pink or cyan) visible to name the corners"
         return None, info
-    lines, K = det["lines"], det["corner_candidates"]
-    if any(k is None for k in K):
+    H, W = img.shape[:2]
+    diag = float(np.hypot(W, H))
+    lines = list(det["lines"]) + [None] * (4 - n)
+    K = [None if k is None else np.asarray(k, float) for k in list(det["corner_candidates"])[:4]]
+    K += [None] * (4 - len(K))
+    if n == 3:
+        K[2] = K[3] = None
+    if n == 4 and any(k is None for k in K):
         info["reason"] = "parallel edges in the image"
         return None, info
-    K = np.array(K)
-
-    def side(p, q0, q1):
-        d = q1 - q0
-        return float(np.sign(d[0] * (p[1] - q0[1]) - d[1] * (p[0] - q0[0])))
-
-    # the diagonal through the two neighbours of c0 separates c0's half of the floor (pink zone)
-    # from c2's half (cyan zone); zone centroids work even when a corner itself is off-screen
-    votes = []
-    for cand in range(4):
-        q0, q1 = K[(cand + 1) % 4], K[(cand + 3) % 4]
-        s_c0 = side(K[cand], q0, q1)
-        ok = side(zones["c0"], q0, q1) == s_c0 and side(zones["c2"], q0, q1) == -s_c0
-        if ok:
-            votes.append(cand)
-    # two candidates pass (c0 and its diagonal partner use the same diagonal); the one nearer the pink zone wins
-    if not votes:
-        info["reason"] = "corner zones do not sit on opposite sides of a diagonal: check the floor layout"
+    a = _name_corners(K, lines, zones, diag)
+    if a is None:
+        info["reason"] = "could not name the corners"
         return None, info
-    a = min(votes, key=lambda c: np.linalg.norm(K[c] - zones["c0"]) - np.linalg.norm(K[c] - zones["c2"]))
-    # lines are in clockwise screen order and K[i] = L[i] x L[i+1]; going counter-clockwise from c0
-    # (= K[a]) the edges c0->c1, c1->c2, c2->c3, c3->c0 are L[a], L[a-1], L[a-2], L[a-3]
+    # world edge i (c_i -> c_i+1) is screen line L[a - i]
     edge_pts = []
     for i in range(4):
         l = lines[(a - i) % 4]
-        edge_pts.append(snap_edge_points(img, l["p0"], l["p1"], n=14, search_px=6))
-    if min(len(e) for e in edge_pts) < 3:
+        edge_pts.append(snap_edge_points(img, l["p0"], l["p1"], n=14, search_px=6) if l is not None
+                        else np.zeros((0, 2)))
+    if sum(len(e) >= 3 for e in edge_pts) < n:
         info["reason"] = "too few snapped points on an edge"
         return None, info
-    corners = np.full((4, 2), np.nan)
+    if height_prior_m is None:
+        from .config import short_camera_name
+        high = short_camera_name(camera) in ("Ceiling-High", "Overhead-High", "Overhead")
+        height_prior_m = (2.5, 1.0) if high else (0.8, 0.6)
+    # initial corner guesses in world order c0..c3
+    inits = []
+    named = [K[(a - i) % 4] for i in range(4)]
+    if n == 4:
+        inits.append(np.array(named))
+    else:
+        # the two known corners share the middle edge; the unknown ones lie along the side edges, on
+        # the far side from that edge. Try several distances.
+        fc = det["floor_centroid"]
+        k_known = [i for i in range(4) if named[i] is not None]
+        span = float(np.linalg.norm(named[k_known[0]] - named[k_known[1]]))
+        for t in (0.7, 1.2, 2.0, 3.5, 6.0):
+            guess = [None if x is None else x.copy() for x in named]
+            for i in range(4):
+                if guess[i] is not None:
+                    continue
+                # neighbour of i that is known, and the screen line joining them
+                for j in ((i - 1) % 4, (i + 1) % 4):
+                    if named[j] is not None:
+                        e = i if j == (i + 1) % 4 else j            # world edge index between i and j
+                        l = lines[(a - e) % 4]
+                        d = l["d"] / np.linalg.norm(l["d"])
+                        if np.dot(fc - named[j], d) < 0:
+                            d = -d
+                        guess[i] = named[j] + t * span * d
+                        break
+            if all(g is not None for g in guess):
+                inits.append(np.array(guess))
+    corners = np.array([np.full(2, np.nan) if x is None else x for x in named])
+    if n == 4:
+        corners[:] = np.nan          # edges carry the four-edge fit, as before
+    best, last_err = None, None
+    for ci in inits:
+        try:
+            cal = calibrate(camera, cage, W, H, floor_m, corners, edge_pts, height_prior_m=height_prior_m,
+                            init_corners=ci, focal_prior=None if n == 4 else (FOCAL_FAMILY * W, 0.15))
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            continue
+        if not plausible_camera(cal, floor_m) or not np.isfinite(cal.rms_px):
+            continue
+        if best is None or cal.rms_px < best.rms_px:
+            best = cal
+    if best is None:
+        info["reason"] = f"fit failed ({last_err})" if last_err else "no plausible fit"
+        return None, info
+    info.update(rms_px=best.rms_px, center=best.center.tolist(), corner_named_from=sorted(zones))
+    poly = np.zeros((H, W), np.uint8)
+    pp = best.floor_polygon_px(0.0, 60)
+    if np.isfinite(pp).all():
+        cv2.fillPoly(poly, [pp.astype(np.int32)], 1)
+    fl = det["floor"].astype(bool)
+    iou = float((fl & poly.astype(bool)).sum() / max((fl | poly.astype(bool)).sum(), 1))
+    info["floor_iou"] = iou
+    if best.rms_px > max_rms_px or iou < min_iou:
+        info["reason"] = f"fit rejected (rms {best.rms_px:.2f} px, floor overlap {iou:.2f})"
+        return None, info
+    return best, info
+
+
+def calibrate_from_marks(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float, float],
+                         marks: dict, height_prior_m: tuple[float, float] | None = None,
+                         focal_sd: float = 0.25) -> tuple["Calibration | None", dict]:
+    """Calibrate from rough marks made by looking at the image (by an AI or a person).
+
+    marks = {"edges": [[p0, p1] or None, x4], "corners": [p or None, x4]}: edge i runs from corner c_i
+    to c_i+1 (c0 = red/pink corner, counter-clockwise seen from above); p0, p1 bound the visible stretch
+    of that floor edge. Corners may be rough guesses, even off-screen. Marks only need to be within
+    about 10 px: edge points are snapped to the real intensity edge, corners are used only where an
+    adjacent edge is out of view, and to start the fit."""
     H, W = img.shape[:2]
+    edge_pts, n_vis = [], 0
+    for i in range(4):
+        e = marks["edges"][i] if i < len(marks.get("edges", [])) else None
+        pts = np.zeros((0, 2))
+        if e is not None:
+            p0, p1 = np.asarray(e[0], float), np.asarray(e[1], float)
+            for search in (8, 14):
+                pts = snap_edge_points(img, p0, p1, n=16, search_px=search, margin=0.03)
+                if len(pts) >= 6:
+                    break
+        edge_pts.append(pts)
+        n_vis += len(pts) >= 3
+    info = dict(edge_points=[int(len(e)) for e in edge_pts])
+    if n_vis < 2:
+        info["reason"] = "fewer than two floor edges could be snapped"
+        return None, info
+    rough = [None if c is None else np.asarray(c, float) for c in marks.get("corners", [None] * 4)]
+    corners = np.full((4, 2), np.nan)
+    for i in range(4):
+        both = len(edge_pts[(i - 1) % 4]) >= 3 and len(edge_pts[i]) >= 3
+        if not both and rough[i] is not None and 0 <= rough[i][0] < W and 0 <= rough[i][1] < H:
+            corners[i] = rough[i]           # visible corner whose edges are not both seen
+    init = None
+    if all(r is not None for r in rough):
+        init = np.array(rough)
+    if height_prior_m is None:
+        from .config import short_camera_name
+        high = short_camera_name(camera) in ("Ceiling-High", "Overhead-High", "Overhead")
+        height_prior_m = (2.5, 1.0) if high else (0.8, 0.6)
     try:
-        cal = calibrate(camera, cage, W, H, floor_m, corners, edge_pts, height_prior_m=height_prior_m)
+        cal = calibrate(camera, cage, W, H, floor_m, corners, edge_pts, height_prior_m=height_prior_m,
+                        click_sd_px=1.0, init_corners=init,
+                        focal_prior=None if n_vis == 4 else (FOCAL_FAMILY * W, focal_sd))
     except Exception as e:  # noqa: BLE001
         info["reason"] = f"fit failed: {e}"
         return None, info
-    info.update(rms_px=cal.rms_px, center=cal.center.tolist())
-    C = cal.center
-    if cal.rms_px > max_rms_px or not (0.2 < C[2] < 6.0):
-        info["reason"] = f"fit rejected (rms {cal.rms_px:.2f} px, camera height {C[2]:.2f} m)"
+    cal.notes = (cal.notes + " | from marked edges, snapped").strip(" |")
+    info.update(rms_px=cal.rms_px, center=cal.center.round(3).tolist(), f=float(cal.theta[0]))
+    if not plausible_camera(cal, floor_m):
+        info["reason"] = f"implausible camera position {cal.center.round(2).tolist()}"
         return None, info
     return cal, info
 

@@ -104,6 +104,7 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
     cal_s = cal.scaled(w, h) if (cal.width, cal.height) != (w, h) else cal
     f0, f1 = t_start + src.offset_s, t_end + src.offset_s
     bgs = block_backgrounds(src.path, max(0.0, f0), f1, scale)
+    cal_s, bump = check_bump(cal_s, bgs)
     zp = config.league()["priors"]["centroid_height_m"][weight_class]
     z = 0.5 * (zp["low"] + zp["high"])
     tr = _SwitchingBackgroundTracker(bgs, cal_s, start_xy=start_xy, robot_area_m2=ROBOT_AREA_M2[weight_class],
@@ -137,8 +138,40 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
                       fire_px=col("fire_px", (), float, 0.0), smoke_px=col("smoke_px", (), float, 0.0),
                       fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=w, height=h,
                       app=col("app", (2, SIG_BINS), np.float32, 0.0), house_uv=col("house_uv", (2,)))
-    res.meta = dict(scale=scale, calib=cal_s, bgs=bgs)
+    res.meta = dict(scale=scale, calib=cal_s, bgs=bgs, bump=bump)
     return res
+
+
+def check_bump(cal: Calibration, bgs: list, max_rot_deg: float = 3.0) -> tuple[Calibration, dict]:
+    """The event calibration, re-fitted to this fight: the camera's rotation is re-estimated so the
+    floor boundary sits on the cage edges in the robot-free background. Each background block is also
+    checked against that, so a knock during the fight shows up as a note. Lens and position stay
+    fixed: a bump turns a camera, it does not move it."""
+    from .camera import refine_from_edges
+    med = np.median(np.stack([b for _, b in bgs]), axis=0).astype(np.uint8) if len(bgs) > 1 else bgs[0][1]
+    info: dict = {}
+    try:
+        new, inf = refine_from_edges(cal, med, max_rot_deg=max_rot_deg)
+    except Exception as e:  # noqa: BLE001
+        new, inf = None, {"reason": str(e)}
+    info["fight"] = {k: v for k, v in inf.items()
+                     if k in ("rotation_deg", "rms_before_px", "rms_after_px", "reason", "n_points")}
+    # only a clear improvement counts as a bump: re-fitting noise would add error, not remove it
+    if new is not None and not (inf["rms_after_px"] < 0.7 * inf["rms_before_px"] and inf["rms_after_px"] <= 2.5):
+        info["fight"]["reason"] = "no bump: the event calibration already fits this fight's cage edges"
+        new = None
+    out = new if new is not None else cal
+    moves = []
+    if len(bgs) > 2:
+        for t, b in bgs:
+            try:
+                nb, ib = refine_from_edges(out, b, max_rot_deg=max_rot_deg)
+            except Exception:  # noqa: BLE001
+                continue
+            if nb is not None and ib.get("rotation_deg", 0.0) > 0.5 and ib["rms_after_px"] < 0.7 * ib["rms_before_px"]:
+                moves.append((round(float(t), 1), round(float(ib["rotation_deg"]), 2)))
+    info["blocks_moved"] = moves
+    return out, info
 
 
 def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, weight_class: int,
@@ -287,9 +320,22 @@ def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inli
         if c == anchor:
             continue
         B = out.tracks[c]
+
+        def passes(inf):
+            return (inf.get("n", 0) >= 40 and inf.get("inlier_frac", 0) >= min_inlier_frac
+                    and inf.get("median_px_640", np.inf) <= max_px_640)
+
         cal, info, outl, chk, swp, paired = cross_check(A, cal_a, B, B.meta["calib"], z)
-        ok = (info.get("n", 0) >= 40 and info["inlier_frac"] >= min_inlier_frac
-              and info["median_px_640"] <= max_px_640)
+        ok = passes(info)
+        if not ok:
+            from .camera import rotate_world
+            for k in (1, 2, 3):          # corners named from the wrong corner?
+                r = cross_check(A, cal_a, B, rotate_world(B.meta["calib"], k), z)
+                if passes(r[1]):
+                    cal, info, outl, chk, swp, paired = r
+                    ok = True
+                    out.notes.append(f"{c}: corner names were off by {k * 90} deg; corrected from the robot tracks")
+                    break
         if not ok:
             why = info.get("reason") or (f"{info['inlier_frac']:.0%} of detections match the anchor, "
                                          f"median {info['median_px_640']:.1f} px")
@@ -366,6 +412,19 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             out.notes.append(f"{src.recording.camera}: tracking failed ({res})")
             continue
         tr, rep = res
+        b = tr.meta.get("bump", {})
+        bf = b.get("fight", {})
+        if bf.get("rotation_deg") is not None and not bf.get("reason"):
+            out.notes.append(f"{src.recording.camera}: re-fitted to this fight's cage edges (turned "
+                             f"{bf['rotation_deg']:.2f} deg, boundary rms {bf.get('rms_before_px', float('nan')):.1f} -> "
+                             f"{bf.get('rms_after_px', float('nan')):.1f} px)"
+                             + (f"; moved during the fight near {', '.join(f'{t:.0f} s' for t, _ in b['blocks_moved'])}"
+                                if b.get("blocks_moved") else ""))
+        elif bf.get("reason"):
+            out.notes.append(f"{src.recording.camera}: event calibration used as is ({bf['reason']})")
+            if b.get("blocks_moved"):
+                out.notes.append(f"{src.recording.camera}: camera may have moved near "
+                                 f"{', '.join(f'{t:.0f} s' for t, _ in b['blocks_moved'])}")
         out.notes.append(f"{src.recording.camera}: identity check {rep.get('swaps', 0)} segment swaps of "
                          f"{rep.get('segments', 0)}; colour separation {rep.get('appearance_separation', float('nan')):.2f}"
                          + (" (weak: robots look alike)" if rep.get('weak') else ""))

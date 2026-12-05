@@ -81,8 +81,9 @@ REPO_CALIB_DIR = Path(__file__).resolve().parents[1] / "calibrations"
 
 
 def find_calibration(s, key: str, camera: str) -> Path | None:
-    """Local calibrations win; otherwise use the ones shipped in the repo (shared through git)."""
-    for base in (s.calib_dir, REPO_CALIB_DIR):
+    """Calibrations shipped in the repo (checked, shared through git) win; otherwise a local one made
+    on this machine (calibrate-auto, or clicks)."""
+    for base in (REPO_CALIB_DIR, s.calib_dir):
         p = base / key / f"{camera}.yaml"
         if p.exists():
             return p
@@ -111,7 +112,7 @@ def pick_audio_source(rec, local_dir, t, g) -> str | None:
 
 def cmd_process(a, s):
     from .api import BrettZone
-    from .camera import Calibration
+    from .camera import Calibration, plausible_camera
     from .pipeline import CameraSource, process_fight
     from . import store, report
     bz = BrettZone(s)
@@ -124,6 +125,9 @@ def cmd_process(a, s):
             continue
         cp = find_calibration(s, key, r.camera)
         cal = Calibration.load(cp) if cp else None
+        if cal is not None and not plausible_camera(cal, tuple(config.cage_spec(rec.cage, rec.weight_class)["floor_m"])):
+            print(f"{r.camera}: ignoring implausible calibration {cp} (camera at {np.round(cal.center, 1).tolist()})")
+            cal = None
         path = _local(a.local_dir, a.tournament, a.game, r.camera) or (r.url_720 or r.url_original)
         sources.append(CameraSource(r, path, cal, offset_s=float(rec.fight_start_offset or 0.0)))
     audio_src = pick_audio_source(rec, a.local_dir, a.tournament, a.game)
@@ -279,6 +283,62 @@ def cmd_calibrate_auto(a, s):
     (out / f"calib_{key}.json").write_text(json.dumps(report, indent=1, default=float), encoding="utf-8")
 
 
+def cmd_frames(a, s):
+    """Export one robot-free image per fixed camera (median of the fight's keyframes) for marking."""
+    import cv2
+    from .api import BrettZone
+    from .media import median_image
+    bz = BrettZone(s)
+    rec = _record(bz, a.tournament, a.game)
+    key = event_key(a.tournament, rec.cage)
+    out = Path(a.out) if a.out else s.data_dir / "frames"
+    out.mkdir(parents=True, exist_ok=True)
+    off = float(rec.fight_start_offset or 0)
+    dur = (rec.stop_unix - rec.start_unix) if (rec.stop_unix and rec.start_unix) else (rec.timer_s or 120)
+    for r in rec.recordings:
+        if r.role != "fixed":
+            continue
+        src = _local(a.local_dir, a.tournament, a.game, r.camera) or (r.url_720 or r.url_original)
+        try:
+            img = median_image(src, off, off + dur)
+        except Exception as e:  # noqa: BLE001
+            print(r.camera, f"failed ({e})")
+            continue
+        if img is None:
+            print(r.camera, "too few frames")
+            continue
+        f = out / f"frame_{key}_{r.camera}.jpg"
+        cv2.imwrite(str(f), img, [cv2.IMWRITE_JPEG_QUALITY, 93])
+        print(r.camera, f.name, img.shape[1], "x", img.shape[0])
+
+
+def cmd_calibrate_marks(a, s):
+    """Calibrate one camera from a marks file (rough edges and corners) on an exported frame."""
+    import cv2
+    from .api import BrettZone
+    from .camera import calibrate_from_marks, floor_corners
+    rec = _record(BrettZone(s), a.tournament, a.game)
+    cage = config.cage_spec(rec.cage, rec.weight_class)
+    floor_m = tuple(cage["floor_m"])
+    img = cv2.imread(a.image)
+    marks = json.loads(Path(a.marks).read_text())
+    cal, info = calibrate_from_marks(img, a.camera, rec.cage, floor_m, marks)
+    print(json.dumps(info, default=float))
+    if cal is None:
+        return 1
+    key = event_key(a.tournament, rec.cage)
+    dest = Path(a.save) if a.save else s.calib_dir / key / f"{a.camera}.yaml"
+    cal.save(dest)
+    vis = img.copy()
+    cv2.polylines(vis, [cal.floor_polygon_px(0.0, 80).astype(np.int32)], False, (0, 255, 255), 2)
+    for k, c in enumerate(floor_corners(*floor_m)):
+        uv = cal.to_image(c[None])[0]
+        if np.isfinite(uv).all() and 0 < uv[0] < img.shape[1] and 0 < uv[1] < img.shape[0]:
+            cv2.putText(vis, f"c{k}", (int(uv[0]) + 6, int(uv[1]) - 6), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2)
+    cv2.imwrite(str(dest.with_suffix(".check.jpg")), vis, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    print(f"saved {dest}  rms {cal.rms_px:.2f} px  camera at {np.round(cal.center, 2)} m  f {cal.theta[0]:.0f} px")
+
+
 def cmd_worker(a, s):
     from .worker import main as worker_main
     worker_main(a.root, pull=a.pull, poll_s=a.poll)
@@ -327,6 +387,11 @@ def main(argv=None):
     q.add_argument("--export", help="also write results-only output to this folder")
     q.add_argument("--fine", action="store_true", help="measure hits on 4K windows of the originals (streamed)")
     q.set_defaults(fn=cmd_process)
+    q = sub.add_parser("frames"); q.add_argument("tournament"); q.add_argument("game")
+    q.add_argument("--local-dir"); q.add_argument("--out"); q.set_defaults(fn=cmd_frames)
+    q = sub.add_parser("calibrate-marks"); q.add_argument("tournament"); q.add_argument("game")
+    q.add_argument("--camera", required=True); q.add_argument("--image", required=True)
+    q.add_argument("--marks", required=True); q.add_argument("--save"); q.set_defaults(fn=cmd_calibrate_marks)
     q = sub.add_parser("calibrate-auto"); q.add_argument("tournament"); q.add_argument("game")
     q.add_argument("--local-dir"); q.add_argument("--at", type=float, default=1.0, help="fight seconds for the frame")
     q.add_argument("--export"); q.set_defaults(fn=cmd_calibrate_auto)
