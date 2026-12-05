@@ -305,6 +305,11 @@ class RobotTracker:
         self.t_moved = np.full(2, np.nan)            # seconds since that spot first changed (nan: not yet)
         self.t_unseen = np.zeros(2)                  # seconds since measured at all, merged or not
         self.light_changed = False                   # this frame's light differs from the background's
+        # unexplained robot-sized blobs followed over time: with one robot tracked, one that keeps moving
+        # is the other robot (process of elimination; parked house bots and debris do not drive about)
+        self.cands: list[dict] = []
+        self.clock = 0.0
+        self.house_seen: tuple | None = None         # (image position, radius px, clock) of the house bot
 
     def _split_merged(self, b: Blob, lab: np.ndarray, pred: np.ndarray) -> list[np.ndarray]:
         h0, h1 = self.hist
@@ -324,6 +329,7 @@ class RobotTracker:
         return split_blob(b, pred)
 
     def step(self, frame: np.ndarray, dt: float) -> dict:
+        self.clock += dt
         for k in self.kf:
             k.predict(dt, self.q)
         frame = self._match_lighting(frame)
@@ -371,6 +377,7 @@ class RobotTracker:
                     continue        # diffuse (smoke, a lighting change), not a solid machine
                 if house is None:
                     house = np.array([b.cx, b.cy])
+                    self.house_seen = (house, float(np.sqrt(b.area / np.pi)), self.clock)
                 keep[i] = False
             bl = [b for i, b in enumerate(bl) if keep[i]]
         lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB) if frame.ndim == 3 else np.dstack([frame] * 3)
@@ -495,6 +502,7 @@ class RobotTracker:
                         meas[s] = np.array([bl[j].cx, bl[j].cy])
                         pixsets[s] = bl[j].pixels
                         used.add(j)
+            self._eliminate(bl, used, meas, pixsets, merged, e, lab)
             # learn appearance only from clean, well-separated frames in the usual light
             if not any(merged) and not self.light_changed:
                 for s in range(2):
@@ -647,6 +655,59 @@ class RobotTracker:
                     continue
             self.kf[s].x[:2] = p
             self.kf[s].x[2:] = 0.0
+
+    def _eliminate(self, bl, used, meas, pixsets, merged, e, lab) -> None:
+        """Follow the blobs no robot track took. If one robot is tracked and the other has been lost for
+        a while, a robot-sized blob that has been driving about for the last second is the lost robot,
+        whatever its colours say (unless they surely say it is the tracked one)."""
+        free = [j for j in range(len(bl)) if j not in used]
+        xy = backproject(self.cal.theta, np.array([[bl[j].cx, bl[j].cy] for j in free]).reshape(-1, 2), self.z,
+                         self.cal.cx, self.cal.cy)[:, :2] if free else np.zeros((0, 2))
+        area = np.array([bl[j].area for j in free]) * self._m2_per_px2(
+            np.array([[bl[j].cx, bl[j].cy] for j in free]).reshape(-1, 2)) if free else np.zeros(0)
+        seen = []
+        for k, j in enumerate(free):
+            if not 0.3 * self.robot_area_m2 <= area[k] <= 3.0 * self.robot_area_m2:
+                continue
+            d = [np.linalg.norm(c["xy"][-1][1] - xy[k]) for c in self.cands]
+            if d and min(d) < 0.5 and int(np.argmin(d)) not in seen:
+                c = self.cands[int(np.argmin(d))]
+                seen.append(int(np.argmin(d)))
+            else:
+                c = dict(xy=[])
+                self.cands.append(c)
+                seen.append(len(self.cands) - 1)
+            c["xy"].append((self.clock, xy[k]))
+            c["xy"] = [q for q in c["xy"] if self.clock - q[0] <= 1.5]
+            c["blob"], c["area"], c["e"] = j, area[k], float(e[j]) if len(e) else 0.0
+        self.cands = [c for i, c in enumerate(self.cands) if i in seen]
+        lost = [s for s in range(2) if meas[s] is None and self.t_unseen[s] > 0.5]
+        if len(lost) != 1 or any(merged) or meas[1 - lost[0]] is None or self.light_changed:
+            return                           # in odd light the foreground itself is not to be trusted
+        s = lost[0]
+        movers = []
+        for c in self.cands:
+            pts = np.array([q[1] for q in c["xy"]])
+            if len(pts) < 10 or c["xy"][-1][0] - c["xy"][0][0] < 0.8:
+                continue
+            path = float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
+            disp = float(np.linalg.norm(pts[-1] - pts[0]))
+            if disp < 0.3 or path > 3.0 * disp + 0.3:
+                continue                     # jitter in place (a blinking light, a flickering shadow)
+            if self.house_seen is not None and self.clock - self.house_seen[2] < 2.0 and \
+                    np.linalg.norm(np.array([bl[c["blob"]].cx, bl[c["blob"]].cy]) - self.house_seen[0]) < 1.5 * self.house_seen[1]:
+                continue                     # part of the house bot
+            if self.area_ref[s] is not None and not 0.4 <= c["area"] / self.area_ref[s] <= 2.5:
+                continue
+            if self._llr_ready() and not self.light_changed and ((c["e"] > self.SURE) if s == 1 else (c["e"] < -self.SURE)):
+                continue                     # surely the tracked robot: something else is wrong
+            movers.append(c)
+        if len(movers) == 1:
+            b = bl[movers[0]["blob"]]
+            meas[s] = np.array([b.cx, b.cy])
+            pixsets[s] = b.pixels
+            used.add(movers[0]["blob"])
+            self.cands.remove(movers[0])
 
     def _radius_px(self, uv: np.ndarray, s: int) -> float:
         a = self.area_ref[s] or self.robot_area_m2
