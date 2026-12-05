@@ -609,7 +609,8 @@ def plausible_camera(cal: "Calibration", floor_m: tuple[float, float], margin_m:
 
 
 # BrettZone fixed cage cameras: focal length / image width, from four-edge calibrations at four events
-# (0.37 to 0.45). Used as a prior only when an edge is out of view.
+# (0.37 to 0.45). Used as a prior (sd 12%) for fits from marks: a low corner camera sees its own two
+# edges only briefly, and focal length then trades off against distance.
 FOCAL_FAMILY = 0.414
 
 
@@ -763,7 +764,7 @@ def auto_calibrate(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float
 
 def calibrate_from_marks(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float, float],
                          marks: dict, height_prior_m: tuple[float, float] | None = None,
-                         focal_sd: float = 0.25, refine: bool = True) -> tuple["Calibration | None", dict]:
+                         focal_sd: float = 0.12, refine: bool = True) -> tuple["Calibration | None", dict]:
     """Calibrate from rough marks made by looking at the image (by an AI or a person).
 
     marks = {"edges": [[p0, p1] or None, x4], "corners": [p or None, x4]}: edge i runs from corner c_i
@@ -804,7 +805,7 @@ def calibrate_from_marks(img: np.ndarray, camera: str, cage: str, floor_m: tuple
     try:
         cal = calibrate(camera, cage, W, H, floor_m, corners, edge_pts, height_prior_m=height_prior_m,
                         click_sd_px=1.0, init_corners=init,
-                        focal_prior=None if n_vis == 4 else (FOCAL_FAMILY * W, focal_sd))
+                        focal_prior=(FOCAL_FAMILY * W, focal_sd))
     except Exception as e:  # noqa: BLE001
         info["reason"] = f"fit failed: {e}"
         return None, info
@@ -859,7 +860,7 @@ def height_prior(camera: str, floor_m: tuple[float, float]) -> tuple[float, floa
 
 
 def resnap_fit(img: np.ndarray, cal: "Calibration", search_px: int = 10, n_per_edge: int = 28,
-               focal_sd: float = 0.25, iters: int = 3,
+               focal_sd: float = 0.12, iters: int = 3,
                height_prior_m: tuple[float, float] | None = None) -> tuple["Calibration", dict]:
     """Refine a calibration against the image: project each floor edge (with lens distortion), snap
     points along it to the real edge, and re-fit everything (focal length, distortion, pose). Makes
@@ -894,7 +895,7 @@ def resnap_fit(img: np.ndarray, cal: "Calibration", search_px: int = 10, n_per_e
         try:
             new = calibrate(best.camera, best.cage, W, H, (L, Wf), np.full((4, 2), np.nan), edge_pts,
                             height_prior_m=None if n_vis >= 3 else height_prior_m, click_sd_px=1.0, init_corners=init,
-                            focal_prior=None if n_vis == 4 else (FOCAL_FAMILY * W, focal_sd))
+                            focal_prior=(FOCAL_FAMILY * W, focal_sd))
         except Exception as e:  # noqa: BLE001
             info["error"] = str(e)
             break

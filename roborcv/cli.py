@@ -148,10 +148,12 @@ def cmd_process(a, s):
                                 f"{rec.names[0]} v {rec.names[1]}: weapon tones",
                                 [(e.t_start, f"{e.kind} ({rec.names[e.slot] if e.slot is not None else '?'})")
                                  for e in res.events if e.probability >= 0.5][:8])
-    anchor = next((x for x in sources if x.recording.camera == res.anchor), None)
-    if anchor is not None and res.anchor in res.tracks:
+    if res.tracks:
+        from .pipeline import reference_track
+        ref = reference_track(res)
+        src = next((x for x in sources if x.recording.camera == ref.camera), None)
         try:
-            report.identity_sheet(anchor.path, anchor.offset_s, res.tracks[res.anchor], rec.names,
+            report.identity_sheet(src.path, src.offset_s, ref, rec.names,
                                   s.data_dir / "figures" / f"{a.tournament}__{a.game}_identity.jpg")
         except Exception as e:  # noqa: BLE001
             print(f"identity sheet skipped: {e}")
