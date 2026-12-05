@@ -304,11 +304,12 @@ def pick_anchor(cams: list[str], calibs: dict) -> str:
     return max(cams, key=lambda c: calibs[c].center[2])
 
 
-def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inlier_frac: float = 0.25) -> None:
-    """Check every camera against the anchor using the robots themselves (crosscal.cross_check):
-    refine its pose, drop its false targets (wall rails, house bot, debris), align its robot labels to
-    the anchor's, and drop the whole camera if its geometry still disagrees. Accuracy first: one good
-    camera beats three inconsistent ones."""
+def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inlier_frac: float = 0.15) -> None:
+    """Check the cameras against each other using the robots themselves. Each camera is first lined up
+    with the anchor (crosscal.cross_check): its pose is refined, its robot labels follow the anchor's,
+    and it is dropped if its geometry still disagrees. Then every camera, the anchor included, keeps
+    only robot positions that another camera confirms (crosscal.consensus): wall rails, the house bot,
+    debris and bad merge splits are seen by one camera at a time, so they fall out."""
     from .crosscal import cross_check
     from .identity import contact_segments
     cams = list(out.tracks)
@@ -354,35 +355,22 @@ def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inli
                 outl[m] = outl[m][:, ::-1]
                 chk[m] = chk[m][:, ::-1]
                 nsw += 1
-        # false targets: drop checked outliers, and unchecked detections whose nearest checked
-        # neighbours (within 1 s, both sides) are not both good
-        bad = _propagate_bad(B, outl, chk)
-        B.missing |= bad
-        out.notes.append(f"{c}: matches anchor {anchor} to {info['median_px_640']:.1f} px (median, 640 px wide); "
-                         f"{info['inlier_frac']:.0%} of {info['checked']} checked detections agree; "
-                         f"{int(bad.sum())} dropped as false or unverifiable; {nsw} segments relabelled to the anchor -> kept")
+        out.notes.append(f"{c}: geometry matches {anchor} to {info['median_px_640']:.1f} px (median, 640 px wide); "
+                         f"{nsw} segments relabelled to match it -> kept")
+    # every camera, the anchor included, keeps only detections another camera confirms (plus short
+    # unchecked stretches between confirmed ones): no single camera is taken as truth
+    if len(out.tracks) >= 2:
+        from .crosscal import CONFIRMED, DISPUTED, consensus, keep_mask
+        st = consensus(out.tracks, {c: t.meta["calib"] for c, t in out.tracks.items()}, z)
+        for c, tr in out.tracks.items():
+            clean = ~tr.missing
+            keep = keep_mask(tr, st[c])
+            drop = clean & ~keep
+            tr.missing |= drop
+            n = max(int(clean.sum()), 1)
+            out.notes.append(f"{c}: {int((st[c] == CONFIRMED).sum()) / n:.0%} of detections confirmed by another camera, "
+                             f"{int((st[c] == DISPUTED).sum()) / n:.0%} disputed; {int(drop.sum())} dropped")
 
-
-def _propagate_bad(B: TrackResult, outl: np.ndarray, checked: np.ndarray, reach_s: float = 1.0) -> np.ndarray:
-    """(F, 2) detections to drop: checked ones that missed the anchor, plus unchecked ones not
-    bracketed (within reach_s on both sides) by checked good ones."""
-    bad = outl.copy()
-    t = B.t
-    clean = ~B.missing & ~B.merged & np.isfinite(B.uv).all(2)
-    for s_ in range(2):
-        chk = np.flatnonzero(checked[:, s_])
-        if not len(chk):
-            bad[:, s_] |= clean[:, s_]
-            continue
-        good_chk = ~outl[chk, s_]
-        unchk = np.flatnonzero(clean[:, s_] & ~checked[:, s_])
-        k = np.searchsorted(chk, unchk)
-        prev = np.clip(k - 1, 0, len(chk) - 1)
-        nxt = np.clip(k, 0, len(chk) - 1)
-        ok = ((k > 0) & (k < len(chk)) & (t[unchk] - t[chk[prev]] <= reach_s) & (t[chk[nxt]] - t[unchk] <= reach_s)
-              & good_chk[prev] & good_chk[nxt])
-        bad[unchk[~ok], s_] = True
-    return bad
 
 # ---------------------------------------------------------------- the fight
 

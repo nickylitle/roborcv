@@ -133,30 +133,63 @@ def _robot_samples(weight_class: int, spec, n: int, rng: np.random.Generator):
     return m, h, k
 
 
-def consistent_views(per_view: dict, prefer: str | None = None, chi2_max: float = 13.8,
-                     floor_sd: float = 0.3) -> list[str]:
-    """The largest set of cameras whose velocity changes agree pairwise (chi-square, 2 dof, 99.9%).
+def _combine_views(per: list, inflate: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+    """Combine per-camera Monte Carlo draws of (v_pre, v_post), each (D, 2), into one set of draws.
 
-    A camera that disagrees with the others is more likely seeing something else (an occluded or
-    merged robot, a false target) than seeing the truth, so it is left out rather than allowed to
-    widen everyone's interval. Ties go to the set holding `prefer`, then to the smaller total chi-square.
+    Weights are the inverse covariance of each camera's own draws (so they include its calibration,
+    sync and shutter uncertainty), applied to the velocity change and to the pre-hit velocity alike.
+    Draws a camera could not fit are filled from its own valid draws, keeping the draw count."""
+    D = per[0][0].shape[0]
+    rng = np.random.default_rng(0)
+    pres, posts, W = [], [], []
+    for a_pre, a_post in per:
+        ok = np.isfinite(a_pre).all(1) & np.isfinite(a_post).all(1)
+        idx = np.flatnonzero(ok)
+        fill = np.where(ok, np.arange(D), rng.choice(idx, D))
+        a_pre, a_post = a_pre[fill], a_post[fill]
+        dv = a_post - a_pre
+        W.append(np.linalg.inv(np.cov(dv.T) + np.eye(2) * 1e-6))
+        pres.append(a_pre)
+        posts.append(a_post)
+    Wsum = np.sum(W, axis=0)
+    Winv = np.linalg.inv(Wsum)
+    vpre = sum(np.einsum("ij,dj->di", Winv @ w, x) for w, x in zip(W, pres))
+    vpost = sum(np.einsum("ij,dj->di", Winv @ w, x) for w, x in zip(W, posts))
+    if inflate > 1.0:                                     # cameras disagree more than their errors allow
+        m_pre, m_post = vpre.mean(0), vpost.mean(0)
+        vpre = m_pre + (vpre - m_pre) * inflate
+        vpost = m_post + (vpost - m_post) * inflate
+    return vpre, vpost
+
+
+def consistent_views(per_view: dict, prefer: str | None = None, chi2_max: float = 13.8,
+                     floor_sd: float = 0.3, max_sd_ratio: float = 3.0) -> list[str]:
+    """Cameras to fuse for one robot in one hit: the most informative set whose velocity changes agree
+    pairwise (chi-square, 2 dof, 99.9%).
+
+    A camera far less precise than the best one adds little and risks a lot (a low camera's errors are
+    large and its scale shaky), so views more than max_sd_ratio times less precise than the best are
+    left out. Among agreeing sets the one carrying the most information (sum of inverse variances) wins,
+    not the largest one: two vague cameras agreeing with each other must not outvote one sharp camera.
     floor_sd (m/s) keeps tiny statistical errors from rejecting cameras over timing details."""
     from itertools import combinations
     cams = list(per_view)
     if len(cams) <= 1:
         return cams
+    sd = {c: float(np.sqrt(np.trace(per_view[c]["cov"]) / 2) + 1e-9) for c in cams}
+    best_sd = min(sd.values())
+    cams = [c for c in cams if sd[c] <= max(max_sd_ratio * best_sd, 1.0)]
+    info = {c: float(np.trace(np.linalg.inv(per_view[c]["cov"] + np.eye(2) * floor_sd ** 2))) for c in cams}
+
     def chi2(a, b):
         d = per_view[a]["dv"] - per_view[b]["dv"]
         S = per_view[a]["cov"] + per_view[b]["cov"] + np.eye(2) * 2 * floor_sd ** 2
         return float(d @ np.linalg.solve(S, d))
     pair = {(a, b): chi2(a, b) for a, b in combinations(cams, 2)}
-    for r in range(len(cams), 0, -1):
-        ok = [sub for sub in combinations(cams, r)
-              if all(pair[(a, b)] < chi2_max for a, b in combinations(sub, 2))]
-        if ok:
-            return list(min(ok, key=lambda sub: (prefer not in sub if prefer else 0,
-                                                 sum(pair[(a, b)] for a, b in combinations(sub, 2)))))
-    return [prefer] if prefer in cams else cams[:1]
+    subsets = [sub for r in range(1, len(cams) + 1) for sub in combinations(cams, r)
+               if all(pair[(a, b)] < chi2_max for a, b in combinations(sub, 2))]
+    best = max(subsets, key=lambda sub: (sum(info[c] for c in sub), prefer in sub if prefer else 0))
+    return list(best)
 
 
 def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float, float],
@@ -253,31 +286,30 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             Pd *= scale[:, None, None]
             td = v.t[None, :] + cd["dt"][:, None] + (v.uv[None, :, 1] / v.calib.height) * cd["ro"][:, None]
             proj[v.camera] = (Pd, td, v.px_sd * mpp, v)
-        for d in range(D):
-            th_d = t_hit_draws[d]
-            taus_pre, P_pre, s_pre, taus_post, P_post, s_post, c_pre, c_post = [], [], [], [], [], [], [], []
-            for ci_, (cam, (Pd, td, sig, v)) in enumerate(proj.items()):
+        # each camera gets its own Monte Carlo (its calibration, sync and shutter draws), then the
+        # cameras are combined draw by draw, weighted by the spread of their own draws. A camera whose
+        # scale is shaky therefore counts for little, instead of dragging a shared fit around.
+        per = []
+        for cam, (Pd, td, sig, v) in proj.items():
+            a_pre = np.full((D, 2), np.nan)
+            a_post = np.full((D, 2), np.nan)
+            for d in range(D):
+                th_d = t_hit_draws[d]
                 t = td[d]
                 pre = v.good & (v.t < lo + 1e-9) & (t >= th_d - t_pre)
                 post = v.good & (v.t > hi - 1e-9) & (t <= min(lim, th_d + t_post))
-                taus_pre.append(t[pre] - th_d)
-                P_pre.append(Pd[d][pre])
-                s_pre.append(sig[pre])
-                c_pre.append(np.full(pre.sum(), ci_))
-                taus_post.append(t[post] - th_d)
-                P_post.append(Pd[d][post])
-                s_post.append(sig[post])
-                c_post.append(np.full(post.sum(), ci_))
-            fp = _segment_fit(np.concatenate(taus_pre), np.vstack(P_pre), np.concatenate(s_pre),
-                              cam=np.concatenate(c_pre))
-            fq = _segment_fit(np.concatenate(taus_post), np.vstack(P_post), np.concatenate(s_post),
-                              cam=np.concatenate(c_post))
-            if fp is None or fq is None:
-                continue
-            for f, dst in ((fp, vpre), (fq, vpost)):
-                red = max(1.0, f["chi2"] / max(f["dof"], 1))
-                cb = f["cov_unit"][1, 1] * red
-                dst[d] = f["coef"][1] + rng.normal(0.0, np.sqrt(cb), 2) * stat_scale
+                fp = _segment_fit(t[pre] - th_d, Pd[d][pre], sig[pre])
+                fq = _segment_fit(t[post] - th_d, Pd[d][post], sig[post])
+                if fp is None or fq is None:
+                    continue
+                for f, dst in ((fp, a_pre), (fq, a_post)):
+                    red = max(1.0, f["chi2"] / max(f["dof"], 1))
+                    cb = f["cov_unit"][1, 1] * red
+                    dst[d] = f["coef"][1] + rng.normal(0.0, np.sqrt(cb), 2)
+            if np.isfinite(a_pre).all(1).sum() >= 20 and np.isfinite(a_post).all(1).sum() >= 20:
+                per.append((a_pre, a_post))
+        if per:
+            vpre, vpost = _combine_views(per, stat_scale)
         vel[slot] = dict(vpre=vpre, vpost=vpost, wpre=wpre, wpost=wpost)
 
         # ---------- yaw rate from orientation tracks (overhead-like views with elongated blobs)

@@ -129,3 +129,93 @@ def cross_check(anchor: TrackResult, cal_a: Calibration, other: TrackResult, cal
                 median_px_640=float(np.median(e[tight]) / scale) if tight.any() else float("nan"),
                 swapped_frac=float(swp[paired].mean()), refined=cal is not cal_o, center=cal.center.round(2).tolist())
     return cal, info, outliers, checked, paired & swp, paired
+
+
+# ---------------------------------------------------------------- symmetric consensus over cameras
+
+def floor_with_sigma(tr: TrackResult, cal: Calibration, z: float, px_sd_640: float = 2.0,
+                     dz_m: float = 0.04, body_m: float = 0.05) -> tuple[np.ndarray, np.ndarray]:
+    """Each detection's floor position (F, 2, 2) and a 1-sigma position error (F, 2) in metres: pixel
+    noise through the local scale, the robot's unknown centroid height (which slides the floor point
+    along the viewing ray: far worse for low, grazing views), and the part of the robot each camera
+    happens to see."""
+    from .hits import _metres_per_px
+    ok = ~tr.missing & np.isfinite(tr.uv).all(2)
+    X = np.full(tr.uv.shape[:2] + (2,), np.nan)
+    S = np.full(tr.uv.shape[:2], np.nan)
+    C = cal.center
+    for s in range(2):
+        m = ok[:, s]
+        if not m.any():
+            continue
+        P = backproject(cal.theta, tr.uv[m, s], z, cal.cx, cal.cy)[:, :2]
+        mpp = _metres_per_px(cal, tr.uv[m, s], z)
+        dh = np.linalg.norm(P - C[:2], axis=1)
+        H = max(C[2] - z, 0.05)
+        px = px_sd_640 * tr.width / 640.0
+        X[m, s] = P
+        S[m, s] = np.sqrt((px * mpp) ** 2 + (dz_m * dh / H) ** 2 + body_m ** 2)
+    return X, S
+
+
+def _at_times(t_src: np.ndarray, X: np.ndarray, S: np.ndarray, t: np.ndarray, max_gap_s: float = 0.04):
+    """Positions and sigmas of another camera at times t, linearly interpolated (nan across gaps)."""
+    i = np.clip(np.searchsorted(t_src, t), 1, len(t_src) - 1)
+    t0, t1 = t_src[i - 1], t_src[i]
+    w = np.clip((t - t0) / np.maximum(t1 - t0, 1e-9), 0.0, 1.0)
+    Xo = X[i - 1] * (1 - w)[:, None, None] + X[i] * w[:, None, None]
+    So = np.maximum(S[i - 1], S[i])
+    bad = (t1 - t0 > max_gap_s) | (t < t_src[0]) | (t > t_src[-1])
+    Xo[bad] = np.nan
+    So[bad] = np.nan
+    return Xo, So
+
+
+CONFIRMED, UNCHECKED, DISPUTED = 1, 0, -1
+
+
+def consensus(tracks: dict, calibs: dict, z: float, k_sigma: float = 3.0, floor_m: float = 0.15) -> dict:
+    """For every camera's detections: confirmed (another camera sees a robot there), disputed (other
+    cameras saw both robots at that moment and none there) or unchecked. Every camera is checked the
+    same way; none is taken as truth. Returns {camera: (F, 2) int8 status}."""
+    fl = {c: floor_with_sigma(tracks[c], calibs[c], z) for c in tracks}
+    out = {}
+    for c, tr in tracks.items():
+        Xc, Sc = fl[c]
+        clean = ~tr.missing & np.isfinite(Xc).all(2)
+        conf = np.zeros(clean.shape, bool)
+        disp = np.zeros(clean.shape, bool)
+        for d, tr_d in tracks.items():
+            if d == c:
+                continue
+            Xd, Sd = _at_times(tr_d.t, *fl[d], tr.t)
+            both = np.isfinite(Xd).all((1, 2))
+            for k in range(2):
+                dist = np.linalg.norm(Xc[:, k, None, :] - Xd, axis=2)          # (F, 2 slots of d)
+                tol = np.maximum(k_sigma * np.sqrt(Sc[:, k, None] ** 2 + Sd ** 2), floor_m)
+                hit = (dist < tol) & np.isfinite(dist)
+                conf[:, k] |= clean[:, k] & hit.any(1)
+                disp[:, k] |= clean[:, k] & both & ~hit.any(1)
+        st = np.zeros(clean.shape, np.int8)
+        st[disp] = DISPUTED
+        st[conf] = CONFIRMED                     # any confirming camera outweighs disputes
+        out[c] = st
+    return out
+
+
+def keep_mask(tr: TrackResult, status: np.ndarray, reach_s: float = 0.5) -> np.ndarray:
+    """(F, 2) detections to keep: confirmed ones, plus unchecked ones bracketed on both sides (within
+    reach_s) by confirmed ones of the same robot. Disputed detections are dropped."""
+    keep = status == CONFIRMED
+    t = tr.t
+    for s in range(2):
+        cf = np.flatnonzero(status[:, s] == CONFIRMED)
+        un = np.flatnonzero(status[:, s] == UNCHECKED)
+        if not len(cf) or not len(un):
+            continue
+        j = np.searchsorted(cf, un)
+        ok = (j > 0) & (j < len(cf))
+        jj = np.clip(j, 1, len(cf) - 1)
+        ok &= (t[un] - t[cf[jj - 1]] <= reach_s) & (t[cf[jj]] - t[un] <= reach_s)
+        keep[un[ok], s] = True
+    return keep

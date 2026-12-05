@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import re
 import logging
 import sys
 from pathlib import Path
@@ -90,7 +91,7 @@ def find_calibration(s, key: str, camera: str) -> Path | None:
     return None
 
 
-def pick_audio_source(rec, local_dir, t, g) -> str | None:
+def pick_audio_source(rec, local_dir, t, g, small: bool = False) -> str | None:
     """First fixed camera (preferred ones first) whose audio track is not silent. Some cameras record
     a silent track; the program feed has commentary over the arena sound, so it is never used here."""
     from .media import read_audio
@@ -100,7 +101,8 @@ def pick_audio_source(rec, local_dir, t, g) -> str | None:
               if config.short_camera_name(r.camera).lower() in pref else len(pref))
     off = float(rec.fight_start_offset or 0.0)
     for r in recs:
-        path = _local(local_dir, t, g, r.camera) or (r.url_720 or r.url_original)
+        path = _local(local_dir, t, g, r.camera) or ((r.url_360 or r.url_720) if small else None) \
+            or (r.url_720 or r.url_original)
         try:
             sr, x, _ = read_audio(path, off, off + 20.0)
         except Exception:  # noqa: BLE001
@@ -339,6 +341,40 @@ def cmd_calibrate_marks(a, s):
     print(f"saved {dest}  rms {cal.rms_px:.2f} px  camera at {np.round(cal.center, 2)} m  f {cal.theta[0]:.0f} px")
 
 
+def cmd_rpm(a, s):
+    """Weapon speed of one robot across its BrettZone fights, from the audio only."""
+    from .api import BrettZone
+    from .ask import FightTones, find_robot_fights, fight_weapon_tones, rpm_answer
+    bz = BrettZone(s)
+    robot = a.robot.replace("_", " ")
+    fights = find_robot_fights(bz, robot, a.weight_class, a.max_fights)
+    print(f"{len(fights)} fights found for {robot}")
+    per = []
+    for f in fights:
+        try:
+            rec = _record(bz, f["tournament"], f["game"])
+            dur = (rec.stop_unix - rec.start_unix) if (rec.stop_unix and rec.start_unix) else (rec.timer_s or 180)
+            path = pick_audio_source(rec, a.local_dir, f["tournament"], f["game"], small=True)
+            if path is None:
+                print(f"  {f['tournament']}/{f['game']}: no usable audio")
+                continue
+            fams = fight_weapon_tones(rec, path, float(rec.fight_start_offset or 0), float(dur))
+        except Exception as e:  # noqa: BLE001
+            print(f"  {f['tournament']}/{f['game']}: failed ({e})")
+            continue
+        per.append(FightTones(f["tournament"], f["game"], f["opponent"], fams))
+        print(f"  {f['tournament']}/{f['game']} v {f['opponent']}: "
+              + (", ".join(f"{x['full_hz'] * 60:.0f} rpm-equivalent ({x['seconds_on']:.0f} s)" for x in fams) or "no tone"))
+    ans = rpm_answer(robot, per)
+    print(ans["answer"])
+    if "assumption" in ans:
+        print("note:", ans["assumption"])
+    if a.out:
+        out = Path(a.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / f"rpm_{re.sub(r'[^A-Za-z0-9]+', '_', robot)}.json").write_text(json.dumps(ans, indent=1, default=float))
+
+
 def cmd_worker(a, s):
     from .worker import main as worker_main
     worker_main(a.root, pull=a.pull, poll_s=a.poll)
@@ -387,6 +423,9 @@ def main(argv=None):
     q.add_argument("--export", help="also write results-only output to this folder")
     q.add_argument("--fine", action="store_true", help="measure hits on 4K windows of the originals (streamed)")
     q.set_defaults(fn=cmd_process)
+    q = sub.add_parser("rpm"); q.add_argument("robot", help="robot name (underscores for spaces)")
+    q.add_argument("--weight-class", type=int); q.add_argument("--max-fights", type=int, default=12)
+    q.add_argument("--local-dir"); q.add_argument("--out"); q.set_defaults(fn=cmd_rpm)
     q = sub.add_parser("frames"); q.add_argument("tournament"); q.add_argument("game")
     q.add_argument("--local-dir"); q.add_argument("--out"); q.set_defaults(fn=cmd_frames)
     q = sub.add_parser("calibrate-marks"); q.add_argument("tournament"); q.add_argument("game")
