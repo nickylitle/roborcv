@@ -427,7 +427,8 @@ def check_bump(cal: Calibration, bgs: list, max_rot_deg: float = 3.0) -> tuple[C
 
 
 def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, weight_class: int,
-               window: float = 0.4, scale: float = 0.5, z: float = 0.045, grab: bool = False):
+               window: float = 0.4, scale: float = 0.5, z: float = 0.045, grab: bool = False,
+               start_fallback: np.ndarray | None = None):
     """Track both robots in a short window of the full-resolution original, with its true timestamps.
 
     Background: the coarse block background nearest the hit, upsampled; frame and background are both
@@ -451,6 +452,13 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
         if ok.any():
             j = np.nonzero(ok)[0][np.argmin(np.abs(coarse.t[ok] - coarse.t[i0]))]
             start[s_] = backproject(cal_c.theta, coarse.uv[j, s_][None], z, cal_c.cx, cal_c.cy)[0, :2]
+    if start_fallback is not None:        # a robot this camera had lost there: start where the anchor saw it,
+        fb = np.asarray(start_fallback, float)        # unless that is where this camera has the other robot
+        for s_ in range(2):
+            o = start[1 - s_]
+            if not np.isfinite(start[s_]).all() and np.isfinite(fb[s_]).all() and not (
+                    np.isfinite(o).all() and np.linalg.norm(fb[s_] - o) < 2 * ROBOT_RADIUS_M[weight_class]):
+                start[s_] = fb[s_]
     if not np.isfinite(start).all():
         return None
     tr = RobotTracker(cal_f, bg, start, ROBOT_AREA_M2[weight_class], centroid_z=z, blur_sigma=1.5 / scale)
@@ -826,12 +834,13 @@ def _witness_job(src: "CameraSource", wc: int, t0: float, t1: float, scale: floa
 
 
 def _fine_job(src: "CameraSource", coarse: TrackResult, times: list[float], wc: int, window: float,
-              grab: bool = False) -> dict:
+              grab: bool = False, starts: dict | None = None) -> dict:
     """All 4K hit windows of one camera, in one process (the container and background are reused)."""
     out = {}
     for t in times:
         try:
-            out[t] = fine_views(src, src.recording.url_original, coarse, t, wc, window, grab=grab)
+            out[t] = fine_views(src, src.recording.url_original, coarse, t, wc, window, grab=grab,
+                                start_fallback=(starts or {}).get(t))
         except Exception as e:  # noqa: BLE001
             out[t] = e
     return out
@@ -1155,8 +1164,16 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         if fine and cands:
             cams = [cam for cam in out.tracks
                     if next(x for x in sources if x.recording.camera == cam).recording.url_original]
+            starts = {}                       # where the anchor saw each robot as each window starts
+            for c in cands:
+                t0, st = c["t"] - s.hit_window_s, np.full((2, 2), np.nan)
+                for s_ in range(2):
+                    ok = np.isfinite(xy[:, s_]).all(1) & (np.abs(ref.t - t0) < 0.5)
+                    if ok.any():
+                        st[s_] = xy[np.flatnonzero(ok)[np.argmin(np.abs(ref.t[ok] - t0))], s_]
+                starts[c["t"]] = st
             jobs = [(next(x for x in sources if x.recording.camera == cam), out.tracks[cam],
-                     [c["t"] for c in cands], wc, s.hit_window_s, contact) for cam in cams]
+                     [c["t"] for c in cands], wc, s.hit_window_s, contact, starts) for cam in cams]
             for cam, res in zip(cams, run_parallel(_fine_job, jobs)):
                 if isinstance(res, Exception):
                     out.notes.append(f"{cam}: 4K windows failed ({res}); used the proxy")
