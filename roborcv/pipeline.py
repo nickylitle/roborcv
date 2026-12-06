@@ -1034,10 +1034,19 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         fire_slot = np.full(len(ref.t), -1)
         okf = np.isfinite(ref.fire_xy).all(1)
         if okf.any():
+            # a burning robot is often lost (flames change its look): measure from where each robot was
+            # last seen (up to 10 s), and give the fire to neither when it is not on or by a robot
+            seen = good & np.isfinite(xy).all(2)
+            last = np.full_like(xy, np.nan)
+            for s_ in range(2):
+                k = np.maximum.accumulate(np.where(seen[:, s_], np.arange(len(ref.t)), -1))
+                fresh = (k >= 0) & (ref.t - ref.t[np.maximum(k, 0)] <= 10.0)
+                last[fresh, s_] = xy[k[fresh], s_]
             fxy = backproject(cal.theta, ref.fire_xy[okf], 0.05, cal.cx, cal.cy)[:, :2]
-            d0 = np.linalg.norm(fxy - np.nan_to_num(xy[okf, 0]), axis=1)
-            d1 = np.linalg.norm(fxy - np.nan_to_num(xy[okf, 1]), axis=1)
-            fire_slot[okf] = np.where(d0 < d1, 0, 1)
+            d = np.stack([np.linalg.norm(fxy - last[okf, s_], axis=1) for s_ in range(2)], 1)
+            d = np.where(np.isfinite(d), d, np.inf)
+            near = d.min(1) <= 2 * ROBOT_RADIUS_M[wc] + 0.3
+            fire_slot[np.flatnonzero(okf)[near]] = d[near].argmin(1)
         hxy = np.full((len(ref.t), 2), np.nan)
         if ref.house_uv is not None:
             okh = np.isfinite(ref.house_uv).all(1)
