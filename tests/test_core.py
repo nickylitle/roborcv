@@ -301,6 +301,35 @@ def test_low_camera_height_gauge():
         assert abs(z_top - (z0 + Hb)) < 0.05 and abs(z_bot - z0) < 0.05, (z0, z_top, z_bot)
 
 
+def test_low_camera_synced_from_where_the_robots_are_found():
+    """A low camera whose floor motion cannot be matched is put on the anchor's clock by trying every lag
+    and keeping the one that finds both robots where the high cameras put them."""
+    import cv2
+    from roborcv.camera import Calibration
+    from roborcv.synth import look_at_camera
+    from roborcv.witness import scan_lag
+    W, H = 640, 360
+    sc = look_at_camera("low", [-2.5, -2.4, 0.55], [0.0, 0.0, 0.1], 420.0, -0.05, 0.0, W, H)
+    cal = Calibration("low", "test", W, H, sc.theta, np.eye(9) * 1e-8, (4.8768, 4.8768), 0.5, 20)
+    rng = np.random.default_rng(2)
+    bg = np.clip(120 + rng.normal(0, 4, (H, W, 3)), 0, 255).astype(np.uint8)
+    path = lambda ta: np.array([[0.9 * np.sin(ta / 1.3), 0.8 * np.cos(ta / 1.9)],
+                                [-0.8 * np.cos(ta / 1.7), 0.9 * np.sin(ta / 2.3)]])
+    t_f = np.arange(0, 60, 1 / 60)
+    fused = (t_f, np.stack([path(ta) for ta in t_f]), np.ones((len(t_f), 2), bool))
+    lag, offset = 0.93, 10.0
+    samples = []
+    for tf in offset + np.arange(1.0, 58.0, 1.0):
+        img = bg.copy()
+        for p in path(tf - offset - lag):        # this camera shows each moment lag seconds late
+            c = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * 0.15 + p
+            uv = cal.to_image(np.r_[np.c_[c, np.zeros(4)], np.c_[c, np.full(4, 0.12)]])
+            cv2.fillConvexPoly(img, cv2.convexHull(np.round(uv).astype(np.int32)), (40, 60, 200))
+        samples.append((tf, img))
+    found, q = scan_lag(samples, cal, [(offset + 30.0, bg)], fused, 0.21, 0.14, offset)
+    assert abs(found - lag) < 0.05 and q >= 1.5, (found, q)
+
+
 @pytest.mark.parametrize("lit_from_start", [True, False])
 def test_lost_robot_never_settles_on_the_parked_house_bot(lit_from_start):
     """A house bot is parked all fight, so it is part of the background; only a light on it shows up as

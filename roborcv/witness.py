@@ -144,6 +144,65 @@ def measure(fg: np.ndarray, cal: Calibration, rays: np.ndarray, p: np.ndarray, r
     return float(np.percentile(z, 97)), float(np.percentile(z, 3)), xs, ys
 
 
+def _foreground(fr: np.ndarray, bg: np.ndarray, floor: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Robot pixels against the background after a gain per colour channel from the floor (so a light
+    change of the whole cage is not a robot), and that gain."""
+    g = np.median(fr.reshape(-1, 3)[floor], 0) / np.maximum(np.median(bg.reshape(-1, 3)[floor], 0), 1.0)
+    return np.abs(fr.astype(np.int16) - np.clip(bg * g, 0, 255).astype(np.int16)).max(2) > FG_DIFF, g
+
+
+def _fill(fg: np.ndarray, cal: Calibration, p: np.ndarray, r: float, h: float) -> float:
+    """Share of a robot body's outline (upright cylinder at floor point p) that is foreground; nan when
+    the body is not wholly in view."""
+    body = column(cal, p, r, 0.0, h)
+    if body is None:
+        return float("nan")
+    x, y, w, hh = cv2.boundingRect(body)
+    if x < 0 or y < 0 or x + w > fg.shape[1] or y + hh > fg.shape[0] or w * hh == 0:
+        return float("nan")
+    m = np.zeros((hh, w), np.uint8)
+    cv2.fillConvexPoly(m, np.round(body[:, 0] - [x, y]).astype(np.int32), 1)
+    a = int(m.sum())
+    return float((fg[y:y + hh, x:x + w] & m.astype(bool)).sum() / a) if a else float("nan")
+
+
+def scan_lag(samples: list, cal: Calibration, bgs: list, fused, robot_r: float, robot_h: float,
+             offset_s: float, max_lag_s: float = 2.5) -> tuple[float, float]:
+    """The camera's video lag behind the anchor, from where the robots actually are: in sparse frames
+    (file time, frame), try every lag and score how much of each robot's body outline, placed where the
+    high cameras put it at that moment, is foreground. For a camera whose floor motion does not line up
+    with the anchor's. Returns (lag, best score over the best score half a second or more away); nan if
+    the best lag does not stand out."""
+    t_f, xy_f, ok_f = fused
+    H, W = bgs[0][1].shape[:2]
+    floor = np.flatnonzero(cal.floor_mask(H, W, 0.0))[::7]
+    c = np.array([b[0] for b in bgs])
+    fgs = [(tf, _foreground(fr, bgs[int(np.argmin(np.abs(c - tf)))][1], floor)[0]) for tf, fr in samples]
+
+    def score(L):
+        f = []
+        for tf, fg in fgs:
+            ta = tf - offset_s - L
+            k = int(np.clip(np.searchsorted(t_f, ta), 1, len(t_f) - 1))
+            k = k - 1 if abs(t_f[k - 1] - ta) < abs(t_f[k] - ta) else k
+            if abs(t_f[k] - ta) <= 1 / 30:
+                f += [_fill(fg, cal, xy_f[k, s], robot_r, robot_h) for s in range(2) if ok_f[k, s]]
+        f = np.array(f, float)
+        return float(np.nanmean(f)) if np.isfinite(f).sum() >= 30 else float("nan")
+
+    coarse = np.arange(-max_lag_s, max_lag_s + 1e-9, 0.1)
+    sc = np.array([score(L) for L in coarse])
+    if not np.isfinite(sc).any():
+        return float("nan"), 0.0
+    best = coarse[int(np.nanargmax(sc))]
+    fine = np.arange(best - 0.1, best + 0.1 + 1e-9, 1 / 30)
+    sf = np.array([score(L) for L in fine])
+    lag = float(fine[int(np.nanargmax(sf))])
+    far = sc[np.abs(coarse - lag) >= 0.5]
+    q = float(np.nanmax(sf) / max(np.nanmax(far), 1e-6)) if np.isfinite(far).any() else 0.0
+    return (lag, q) if q >= 1.25 else (float("nan"), q)
+
+
 def watch(frames, cal: Calibration, bgs: list, fused, robot_r: float, robot_h: float, camera: str,
           lag_s: float, offset_s: float) -> Witness:
     """Measure both robots in every frame of a low camera. frames yields (file time, BGR frame);
@@ -159,10 +218,7 @@ def watch(frames, cal: Calibration, bgs: list, fused, robot_r: float, robot_h: f
         ta = tf - offset_s - lag_s
         while bi + 1 < len(bgs) and abs(bgs[bi + 1][0] - tf) <= abs(bgs[bi][0] - tf):
             bi += 1
-        bg = bgs[bi][1]
-        # a gain per colour channel from the floor, so a light change of the whole cage is not a robot
-        g = np.median(fr.reshape(-1, 3)[floor], 0) / np.maximum(np.median(bg.reshape(-1, 3)[floor], 0), 1.0)
-        fg = np.abs(fr.astype(np.int16) - np.clip(bg * g, 0, 255).astype(np.int16)).max(2) > FG_DIFF
+        fg, g = _foreground(fr, bgs[bi][1], floor)
         normal = bool(np.all(np.abs(g - 1.0) < 0.12))
         lab = cv2.cvtColor(fr, cv2.COLOR_BGR2LAB) if normal else None
         k = int(np.clip(np.searchsorted(t_f, ta), 1, len(t_f) - 1))

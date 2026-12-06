@@ -592,7 +592,7 @@ def _witness_job(src: "CameraSource", wc: int, t0: float, t1: float, scale: floa
     the floor motion both cameras see, then measure both robots in every frame."""
     from types import SimpleNamespace
     from .crosscal import video_lag
-    from .witness import watch
+    from .witness import scan_lag, watch
     info = video_info(src.path)
     w, h = int(round(info.width * scale)), int(round(info.height * scale))
     cal = src.calib.scaled(w, h) if (src.calib.width, src.calib.height) != (w, h) else src.calib
@@ -616,8 +616,14 @@ def _witness_job(src: "CameraSource", wc: int, t0: float, t1: float, scale: floa
     cam = src.recording.camera
     lag, _ = video_lag(SimpleNamespace(t=anchor_t, motion=anchor_motion),
                        SimpleNamespace(t=np.array(tm), motion=np.array(mo)))
-    note = f"video runs {lag:+.2f} s against the anchor" if np.isfinite(lag) else \
-        "video sync with the high cameras not measurable, clocks taken as given"
+    note = f"video runs {lag:+.2f} s against the anchor"
+    if not np.isfinite(lag):
+        # the floor motion does not line up: try every lag on the keyframes and keep the one that finds
+        # the robots where the high cameras put them
+        lag, _ = scan_lag(samples, cal, bgs, fused, ROBOT_RADIUS_M[wc], robot_h, src.offset_s)
+        note = (f"video runs {lag:+.2f} s against the anchor (from where the robots are found; the floor "
+                f"motion does not line up)") if np.isfinite(lag) else \
+            "video sync with the high cameras not measurable, clocks taken as given"
     wit = watch(((tf, warp(tf, fr)) for tf, fr in iter_frames(src.path, f0, f1, scale=scale)), cal, bgs, fused,
                 ROBOT_RADIUS_M[wc], robot_h, cam,
                 lag if np.isfinite(lag) else 0.0, src.offset_s)
