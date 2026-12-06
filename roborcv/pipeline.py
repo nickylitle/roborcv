@@ -583,13 +583,18 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
     def why(reason: str) -> None:            # the hit keeps its old gap; the note says what stopped this
         out.notes.append(f"contact {gap[0]:.2f}-{gap[1]:.2f} s not measured through: {reason}")
 
+    # where both robots were last seen apart before the windows start, or else the time nearest that
+    # inside them (small cages: the robots are near each other for the whole window). The resolver starts
+    # from one time, so both robots' places come from the same frame where they can
+    both = views[0][i_ref].good & views[1][i_ref].good
     priors = []
     for s in range(2):
         v = views[s][i_ref]
-        before = v.good & (v.t < t_first)
-        if not before.any():
-            return why(f"{ref.camera} has no clean frame of robot {s} before the contact windows start")
-        j = np.flatnonzero(before)[-1]
+        g = both if both.any() else v.good
+        if not g.any():
+            return why(f"{ref.camera} has no clean frame of robot {s} near the contact")
+        before = np.flatnonzero(g & (v.t < t_first))
+        j = before[-1] if before.size else int(np.flatnonzero(g)[np.argmin(np.abs(v.t[g] - t_first))])
         xy0 = backproject(v.calib.theta, v.uv[j][None], z, v.calib.cx, v.calib.cy)[0, :2]
         L, W = ROBOT_SIZE_M[wc][:2]
         if tr_ref is not None:
