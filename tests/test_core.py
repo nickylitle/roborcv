@@ -448,3 +448,29 @@ def test_witness_column_near_a_low_camera_stays_in_bounds():
     for s_ in np.linspace(-1.5, 1.5, 3001):
         hull = column(cal, C[:2] + s_ * along, 0.26, -0.05, COLUMN_TOP_M)
         assert hull is None or np.abs(hull).max() <= 4 * 640
+
+
+def test_two_high_cameras_find_a_launch():
+    """A robot thrown 0.4 m up: the two cameras' rays meet above the floor, and only during the flight."""
+    from roborcv.camera import Calibration, project
+    from roborcv.pipeline import FightResult, high_lifts
+    from roborcv.track import TrackResult
+    cams = synth.standard_cameras(FLOOR, 640, 360, np.random.default_rng(4))
+    t = np.arange(0, 6, 1 / 60)
+    F = len(t)
+    fly = (t > 2.0) & (t < 2.0 + 2 * np.sqrt(2 * 0.4 / 9.81))                   # 0.4 m apex
+    z0 = 0.03 + np.where(fly, 0.4 - 0.5 * 9.81 * (t - 2.0 - np.sqrt(2 * 0.4 / 9.81)) ** 2, 0.0)
+    P = [np.c_[0.3 * np.sin(t), 0.2 * t - 0.6, z0], np.c_[-0.5 + 0 * t, 0.4 + 0 * t, 0.03 + 0 * t]]
+    out = FightResult(record=None)
+    for cam in (cams[0], cams[1]):
+        cal = Calibration(cam.name, "sim", 640, 360, cam.theta.copy(), np.eye(9) * 1e-6, FLOOR, 1.0, 20)
+        uv = np.stack([project(cam.theta, P[s], cam.cx, cam.cy) for s in range(2)], 1)
+        z2, z = np.zeros((F, 2)), np.zeros(F)
+        tr = TrackResult(cam.name, t, uv, z2 + 400, z2.astype(bool), z2.astype(bool), z2, z2 + 1, np.zeros((F, 2, 2)), z2,
+                         z, z, np.zeros((F, 2)), z, 640, 360)
+        tr.meta["calib"] = cal
+        out.tracks[cam.name] = tr
+    out.anchor = cams[0].name
+    lifts = high_lifts(out)
+    assert len(lifts) == 1 and lifts[0][2] == 0 and abs(lifts[0][3] - 0.4) < 0.03, lifts
+    assert 2.0 < lifts[0][0] < lifts[0][1] < 2.0 + 2 * np.sqrt(2 * 0.4 / 9.81)

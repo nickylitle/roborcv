@@ -458,6 +458,55 @@ def floor_xy(res: TrackResult, cal: Calibration, z: float) -> np.ndarray:
     return out
 
 
+def _rays(cal: Calibration, uv: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    from .camera import undistort_normalized
+    xu, yu = undistort_normalized(cal.theta, uv, cal.cx, cal.cy)
+    d = np.stack([xu, yu, np.ones_like(xu)], 1) @ rodrigues(cal.theta[3:6])
+    return cal.center, d / np.linalg.norm(d, axis=1, keepdims=True)
+
+
+def triangulate(A: TrackResult, B: TrackResult, s: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Robot s seen cleanly by two cameras on one clock: (times, 3D centroid where the two rays pass
+    closest, how far apart the rays pass). A robot in the air is off the floor plane that a single camera
+    has to assume; two cameras find its height."""
+    j = np.clip(np.searchsorted(B.t, A.t), 1, len(B.t) - 1)
+    j = np.where(np.abs(B.t[j - 1] - A.t) < np.abs(B.t[j] - A.t), j - 1, j)
+    clean = lambda T, i: ~T.missing[i, s] & ~T.merged[i, s] & np.isfinite(T.uv[i, s]).all(1)
+    ok = clean(A, slice(None)) & clean(B, j) & (np.abs(B.t[j] - A.t) < 0.6 / 60)
+    if not ok.any():
+        return np.zeros(0), np.zeros((0, 3)), np.zeros(0)
+    C1, d1 = _rays(A.meta["calib"], A.uv[ok, s])
+    C2, d2 = _rays(B.meta["calib"], B.uv[j[ok], s])
+    w0 = C1 - C2
+    b, dd, e = (d1 * d2).sum(1), (d1 * w0).sum(1), (d2 * w0).sum(1)
+    den = np.maximum(1.0 - b * b, 1e-9)
+    P1 = C1 + ((b * e - dd) / den)[:, None] * d1
+    P2 = C2 + ((e - b * dd) / den)[:, None] * d2
+    return A.t[ok], 0.5 * (P1 + P2), np.linalg.norm(P1 - P2, axis=1)
+
+
+def high_lifts(out: "FightResult", min_rise_m: float = 0.10, max_miss_m: float = 0.05) -> list[tuple]:
+    """Lifts seen by the anchor and another high camera together: each robot's centroid rises more than
+    min_rise_m above where it usually rides while the two cameras' rays still meet (pass within
+    max_miss_m). Same form as witness.launches: (t_start, t_end, slot, peak rise, cameras)."""
+    if out.anchor not in out.tracks:
+        return []
+    A, res = out.tracks[out.anchor], []
+    for cam, B in out.tracks.items():
+        if cam == out.anchor or len(B.t) < 2:
+            continue
+        for s_ in range(2):
+            t, X, miss = triangulate(A, B, s_)
+            if len(t) < 30:
+                continue
+            rise = X[:, 2] - np.median(X[:, 2])
+            idx = np.nonzero((rise > min_rise_m) & (miss < max_miss_m))[0]
+            for g in np.split(idx, np.nonzero(np.diff(t[idx]) > 0.1)[0] + 1) if len(idx) else []:
+                if len(g) >= 3:
+                    res.append((float(t[g[0]]), float(t[g[-1]]), s_, float(rise[g].max()), [out.anchor, cam]))
+    return res
+
+
 def start_positions(floor_m: tuple[float, float], weight_class: int) -> np.ndarray:
     """Slot 0 starts in the red corner (c0), slot 1 in the blue corner (c2), about one robot length in."""
     L, W = floor_m
@@ -892,7 +941,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     out.notes.append(f"{cam}: 4K windows failed ({res}); used the proxy")
                 else:
                     fine_res[cam] = res
-        lifted = launches(list(out.witnesses.values()), out.heights) if out.witnesses else []
+        lifted = (launches(list(out.witnesses.values()), out.heights) if out.witnesses else []) + high_lifts(out)
         for c in cands:
             views = [[], []]
             for cam, r in out.tracks.items():
@@ -944,6 +993,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         ev += events.audio_evidence(out.tones, dur)
     if out.witnesses:
         ev += launch_evidence(list(out.witnesses.values()), out.heights)
+    ev += [events.Evidence("vision", "launch", a_, s_, 0.8, f"{cams[0]} and {cams[1]}: centroid up {peak:.2f} m for "
+                           f"{b_ - a_:.2f} s (their rays agree)") for a_, b_, s_, peak, cams in high_lifts(out)]
     if out.tracks:
         ref = reference_track(out)
         cal = ref.meta["calib"]
