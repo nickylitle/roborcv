@@ -138,7 +138,7 @@ def cmd_process(a, s):
     if not any(x.calib for x in sources):
         print(f"no calibrated cameras for {key}; run `roborcv calibrate` first. Events from audio and BrettZone only.")
     res = process_fight(rec, sources, s, audio_source=audio_src,
-                        specs=(specs.get(rec.clean[0]), specs.get(rec.clean[1])), fine=a.fine)
+                        specs=(specs.get(rec.clean[0]), specs.get(rec.clean[1])), fine=a.fine, contact=a.contact)
     con = store.connect(s.db_path)
     store.save_fight(con, res)
     for f in s.tracks_dir.glob(f"{a.tournament}__{a.game}__*.npz"):
@@ -518,6 +518,8 @@ def main(argv=None):
     q.add_argument("--local-dir"); q.add_argument("--cameras", nargs="*"); q.add_argument("--robots", default=None)
     q.add_argument("--export", help="also write results-only output to this folder")
     q.add_argument("--fine", action="store_true", help="measure hits on 4K windows of the originals (streamed)")
+    q.add_argument("--contact", action="store_true",
+                   help="resolve both robots through each contact from every camera's hit window (needs --fine)")
     q.set_defaults(fn=cmd_process)
     q = sub.add_parser("rpm"); q.add_argument("robot", help="robot name (underscores for spaces)")
     q.add_argument("--weight-class", type=int); q.add_argument("--max-fights", type=int, default=12)

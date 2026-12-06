@@ -19,7 +19,7 @@ from . import audio as audio_mod
 from . import config, events
 from .api import FightRecord, Recording
 from .camera import Calibration, backproject, rodrigues, rotation_to_rvec
-from .hits import ViewTrack, contact_gap, fit_hit, harmonize_identities, hit_candidates
+from .hits import ViewTrack, _metres_per_px, contact_gap, fit_hit, harmonize_identities, hit_candidates
 from .identity import contact_segments, label_runs, reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
 from .track import run_tracker as _run_tracker  # noqa: F401
@@ -30,6 +30,7 @@ log = logging.getLogger("roborcv")
 
 ROBOT_AREA_M2 = {3: 0.04, 12: 0.10, 30: 0.22}
 ROBOT_RADIUS_M = {3: 0.13, 12: 0.21, 30: 0.30}
+ROBOT_SIZE_M = {3: (0.22, 0.18), 12: (0.38, 0.30), 30: (0.55, 0.45)}      # typical footprint (L, W)
 # blobs bigger than this are the house bot (Fluffy / Flo footprint ~0.32 m2). The 3 lb house bot (the
 # "BRETT" box) is a tall box: from the low 3 lb overhead its blob reads 0.36 to 0.53 m2 of floor while it
 # drives, against 0.05 to 0.07 m2 for a beetle and about 0.15 m2 for two in contact
@@ -535,6 +536,87 @@ class ContactGrab:
         return out
 
 
+def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], out: "FightResult", wc: int,
+                    z: float) -> tuple[float, float] | None:
+    """Both robots' floor positions through the contact, from every camera's hit window at once
+    (contact.py), added to the hit as one more view per robot. With them the impact is where the robots'
+    boxes first touch, not where they part again: returns that gap, or None to keep the old one."""
+    from .contact import RobotPrior, ViewWindow, resolve_contact
+    flips = {}
+    for cam, seg in swaps:                 # a camera whose labels the cross-camera check swapped
+        flips.setdefault(cam, set()).add(seg)
+    vws = []
+    for w in wins:
+        f = flips.get(w["camera"], set())
+        llr = w["llr"]
+        if llr is not None and f:
+            # swapped on both sides of the contact: its colours count the other way; on one side only, they
+            # cannot be trusted
+            llr = [-x for x in llr] if {0, 2} <= f else None
+        vws.append(ViewWindow(w["calib"], np.asarray(w["t"]), w["masks"], w["offsets"], llr))
+    ref = next((v for v in views[0] if v.camera == out.anchor), views[0][0])
+    i_ref = [v.camera for v in views[0]].index(ref.camera)
+    tr_ref = out.tracks.get(ref.camera)
+    t_first = min(float(np.min(w["t"])) for w in wins)
+    priors = []
+    for s in range(2):
+        v = views[s][i_ref]
+        before = v.good & (v.t < t_first)
+        if not before.any():
+            return None
+        j = np.flatnonzero(before)[-1]
+        xy0 = backproject(v.calib.theta, v.uv[j][None], z, v.calib.cx, v.calib.cy)[0, :2]
+        L, W = ROBOT_SIZE_M[wc][:2]
+        if tr_ref is not None:
+            fp = tr_ref.footprint[:, s][~tr_ref.missing[:, s] & ~tr_ref.merged[:, s]]
+            fp = fp[np.isfinite(fp).all(1)]
+            if len(fp) >= 30:
+                L, W = np.median(fp, 0)
+        h = out.heights[s] if np.isfinite(out.heights[s]) else 2 * z
+        priors.append(RobotPrior(float(L), float(W), float(h), xy0=xy0, t0=float(v.t[j])))
+    R = resolve_contact(vws, tuple(priors))
+    t = np.asarray(R["t"])
+    if len(t) < 4:
+        return None
+    for s in range(2):
+        r = R["robots"][s]
+        xy, ok = np.asarray(r["xy"]), np.asarray(r["ok"]) & np.isfinite(np.asarray(r["xy"])).all(1)
+        uv = ref.calib.to_image(np.c_[xy, np.full(len(xy), z)])
+        sd = np.sqrt(np.maximum(np.trace(np.asarray(r["xy_cov"]), axis1=1, axis2=2) / 2, 1e-8))
+        mpp = _metres_per_px(ref.calib, uv, z)
+        views[s].append(ViewTrack("contact", ref.calib, t, uv, ok, sync_sd_s=0.004, readout_max_s=0.0,
+                                  px_sd=sd / mpp, theta=np.asarray(r["yaw"])))
+    # the impact: the first time the two boxes touch after a time they were apart
+    sizes = np.asarray(R["sizes"])
+    ok = np.asarray(R["robots"][0]["ok"]) & np.asarray(R["robots"][1]["ok"])
+    sep = np.array([_box_gap(R["robots"][0]["xy"][k], R["robots"][0]["yaw"][k], sizes[0],
+                             R["robots"][1]["xy"][k], R["robots"][1]["yaw"][k], sizes[1]) if ok[k] else np.nan
+                    for k in range(len(t))])
+    touch = np.flatnonzero(ok & (sep < 0.02))
+    if not touch.size:
+        return None
+    k = touch[0]
+    apart = np.flatnonzero(ok[:k] & (sep[:k] >= 0.02))
+    lo = float(t[apart[-1]]) if apart.size else gap[0]
+    if lo > float(t[k]) or (t[ok & (t > t[k])] <= t[k] + 0.1).all():
+        return None                        # no positions after the touch to measure from
+    return (lo, float(t[k]))
+
+
+def _box_gap(p0, yaw0, s0, p1, yaw1, s1) -> float:
+    """Distance between two robots' floor footprints (oriented rectangles), negative when they overlap."""
+    def corners(p, yaw, sz):
+        c, s_ = np.cos(yaw), np.sin(yaw)
+        x, y = np.array([1, 1, -1, -1]) * sz[0] / 2, np.array([1, -1, -1, 1]) * sz[1] / 2
+        return np.c_[p[0] + c * x - s_ * y, p[1] + s_ * x + c * y].astype(np.float32)
+    A, B = corners(p0, yaw0, s0), corners(p1, yaw1, s1)
+    def edge_pts(P):
+        return np.concatenate([P[i] + np.linspace(0, 1, 12)[:, None] * (P[(i + 1) % 4] - P[i]) for i in range(4)])
+    d = [cv2.pointPolygonTest(B, (float(x), float(y)), True) for x, y in edge_pts(A)] + \
+        [cv2.pointPolygonTest(A, (float(x), float(y)), True) for x, y in edge_pts(B)]
+    return float(-max(d))      # pointPolygonTest is positive inside: any point inside means overlap
+
+
 def _disc_pixels(mask: np.ndarray, c: np.ndarray, r: float) -> np.ndarray:
     """(x, y) of the set pixels of mask within r of c."""
     H, W = mask.shape
@@ -934,7 +1016,7 @@ def witness_confirms(out: "FightResult", fused: tuple, z: float, near_m: float =
 
 def process_fight(rec: FightRecord, sources: list[CameraSource], settings: config.Settings | None = None,
                   audio_source: str | None = None, specs=(None, None), scale: float = 0.5,
-                  post_s: float = 20.0, fine: bool = False) -> FightResult:
+                  post_s: float = 20.0, fine: bool = False, contact: bool = False) -> FightResult:
     s = settings or config.Settings()
     rng = np.random.default_rng(s.seed)
     wc = rec.weight_class
@@ -1056,6 +1138,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         lifted = (launches(list(out.witnesses.values()), out.heights) if out.witnesses else []) + out.lifts
         for c in cands:
             views = [[], []]
+            wins = []
             for cam, r in out.tracks.items():
                 src = next(x for x in sources if x.recording.camera == cam)
                 fv = fine_res.get(cam, {}).get(c["t"])
@@ -1064,6 +1147,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     fv = None
                 if fv is not None:
                     fv, win = fv
+                    if win is not None:
+                        wins.append(win)
                     for sl in range(2):
                         views[sl].append(fv[sl])
                     continue
@@ -1073,8 +1158,12 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     views[sl].append(ViewTrack(cam, r.meta["calib"], r.t[w], r.uv[w, sl], g, sync_sd_s=src.sync_sd_s,
                                                px_sd=1.0, theta=r.theta[w, sl]))
             gap = contact_gap(views, c["t"], prefer=out.anchor)
-            if len(views[0]) > 1:
-                harmonize_identities(views, [gap[0], gap[1]], z=z_nom)
+            swaps = harmonize_identities(views, [gap[0], gap[1]], z=z_nom) if len(views[0]) > 1 else []
+            if contact and wins:
+                try:
+                    gap = through_contact(views, wins, swaps, gap, out, wc, z_nom) or gap
+                except Exception as e:  # noqa: BLE001
+                    out.notes.append(f"contact at {c['t']:.2f} s not resolved ({e})")
             launch = [np.nan, np.nan]
             for a_, b_, sl_, peak_, _ in lifted:      # lift right after the hit, seen by two low cameras
                 if c["t"] - 0.3 <= a_ <= c["t"] + 0.8:
