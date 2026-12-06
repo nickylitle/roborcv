@@ -383,7 +383,12 @@ def cmd_overlay(a, s):
     out = Path(a.out) if a.out else s.data_dir / "figures"
     out.mkdir(parents=True, exist_ok=True)
     dst = out / f"{a.tournament}__{a.game}__{config.short_camera_name(r.camera)}__{a.start:.1f}-{t1:.1f}s.mp4"
-    info = overlay.render_overlay(src, float(rec.fight_start_offset or 0), tr, Calibration.load(calp).scaled(tr.width, tr.height),
+    cal = Calibration.load(calp).scaled(tr.width, tr.height)
+    if not np.isfinite(tr.meta["heading_front_rad"]).any():   # a track saved before fronts were learned
+        from .pipeline import forward_heading
+        tr.meta["calib"] = cal
+        forward_heading(tr, 0.5 * (pri["low"] + pri["high"]))
+    info = overlay.render_overlay(src, float(rec.fight_start_offset or 0), tr, cal,
                                   rec.names, 0.5 * (pri["low"] + pri["high"]), ROBOT_RADIUS_M[wc], a.start, t1, dst,
                                   overlay.stored_hits(con, fid, rec.names), overlay.stored_events(con, fid),
                                   tuple(a.show) if a.show else overlay.SHOW)
