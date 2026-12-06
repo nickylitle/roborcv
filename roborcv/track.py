@@ -1147,8 +1147,9 @@ def _activity(g1: np.ndarray, g0: np.ndarray, c1: np.ndarray, c0: np.ndarray, ha
 
 
 def run_tracker(frames: Iterable[tuple[float, np.ndarray]], tracker: RobotTracker, camera: str,
-                keep_fg_every: int = 0) -> TrackResult:
-    """Run a tracker over (timestamp, frame) pairs and collect the per-frame arrays."""
+                on_frame=None) -> TrackResult:
+    """Run a tracker over (timestamp, frame) pairs and collect the per-frame arrays. on_frame(t, out,
+    frame), if given, sees each step's output (foreground mask included) before the pixels are dropped."""
     rows = []
     t_prev = None
     W = H = 0
@@ -1157,6 +1158,8 @@ def run_tracker(frames: Iterable[tuple[float, np.ndarray]], tracker: RobotTracke
         dt = (t - t_prev) if t_prev is not None else 1 / 60
         t_prev = t
         o = tracker.step(fr, max(dt, 1e-4))
+        if on_frame is not None:
+            on_frame(t, o, fr)
         o.pop("fg", None)
         rows.append((t, o))
     F = len(rows)

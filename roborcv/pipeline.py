@@ -455,14 +455,95 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     tr = RobotTracker(cal_f, bg, start, ROBOT_AREA_M2[weight_class], centroid_z=z, blur_sigma=1.5 / scale)
     frames = ((t - src.offset_s, stab.warp(t, f) if stab is not None else f)
               for t, f in iter_frames(url, t_hit - window + src.offset_s, t_hit + window + src.offset_s, scale=scale))
-    res = run_tracker(frames, tr, src.recording.camera)
+    grab = ContactGrab(tr)
+    res = run_tracker(frames, tr, src.recording.camera, on_frame=grab)
     reidentify(res, ref_window=(res.t[0], res.t[0] + 0.15)) if len(res.t) > 10 else None
     views = []
     for s_ in range(2):
         g = ~res.missing[:, s_] & ~res.merged[:, s_] & np.isfinite(res.uv[:, s_]).all(1) & steady(coarse, res.t)
         views.append(ViewTrack(src.recording.camera, cal_f, res.t, res.uv[:, s_], g, sync_sd_s=src.sync_sd_s,
                                px_sd=1.0, theta=res.theta[:, s_]))
-    return views
+    return views, grab.window(cal_f, src.recording.camera, res)
+
+
+class ContactGrab:
+    """What the contact resolver needs from one camera's hit window, kept small enough to send back from
+    the camera's process: the foreground around the two robots in each frame where they touch or nearly
+    do, and each robot's colours from frames where they are well apart (which tell their pixels apart
+    inside a shared blob). Kept at half the window's resolution."""
+
+    def __init__(self, tracker: RobotTracker, ds: int = 2):
+        self.tr, self.ds = tracker, ds
+        self.clean: list = []
+        self.rows: list = []
+        self.last = np.full((2, 2), np.nan)
+        self.shape = (0, 0)
+
+    def __call__(self, t: float, o: dict, frame: np.ndarray) -> None:
+        from .track import lab_hist
+        self.shape = frame.shape[:2]
+        uv = np.where(o["missing"][:, None], np.nan, o["uv"])
+        seen = np.isfinite(uv).all(1)
+        self.last[seen] = uv[seen]
+        if not np.isfinite(self.last).all():
+            return
+        r = max(self.tr._radius_px(self.last[s], s) for s in range(2))
+        sep = float(np.linalg.norm(self.last[0] - self.last[1]))
+        fg = o["fg"]
+        if seen.all() and not o["merged"].any() and sep > 3.0 * r:
+            lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+            pix = [_disc_pixels(fg, uv[s], 0.9 * r) for s in range(2)]
+            if min(len(p) for p in pix) > 20:
+                self.clean.append((t, uv.copy(), [lab_hist(lab, p) for p in pix]))
+        elif sep < 3.0 * r or o["merged"].any():
+            H, W = fg.shape
+            x0, y0 = (max(0, int(self.last[:, k].min() - 1.6 * r)) for k in (0, 1))
+            x1, y1 = min(W, int(self.last[:, 0].max() + 1.6 * r) + 1), min(H, int(self.last[:, 1].max() + 1.6 * r) + 1)
+            x0, y0 = x0 // self.ds * self.ds, y0 // self.ds * self.ds
+            if x1 - x0 >= 2 * self.ds and y1 - y0 >= 2 * self.ds:
+                self.rows.append((t, x0, y0, fg[y0:y1, x0:x1].copy(), cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2LAB)))
+
+    def window(self, calib: Calibration, camera: str, res: TrackResult) -> dict | None:
+        """The frames kept, with a colour log-likelihood ratio map (robot 0 over robot 1) per frame when
+        both robots' colours were seen apart. The colours go to the slots the window's tracks end up in
+        (the whole-window relabelling may have swapped the tracker's)."""
+        if not self.rows:
+            return None
+        h, n = [np.zeros(512), np.zeros(512)], 0
+        for t, uv, hs in self.clean:
+            i = int(np.argmin(np.abs(res.t - t)))
+            sw = np.allclose(res.uv[i, 0], uv[1]) and np.allclose(res.uv[i, 1], uv[0])
+            h[0] += hs[1 if sw else 0]
+            h[1] += hs[0 if sw else 1]
+            n += 1
+        known = n >= 3
+        h = [x / max(n, 1) for x in h]
+        H, W = self.shape
+        out = dict(camera=camera, calib=calib.scaled(W // self.ds, H // self.ds), t=[], masks=[], offsets=[],
+                   llr=[] if known else None)
+        for t, x0, y0, m, lab in self.rows:
+            w, hh = m.shape[1] // self.ds, m.shape[0] // self.ds
+            out["t"].append(t)
+            out["masks"].append(cv2.resize(m.astype(np.uint8), (w, hh), interpolation=cv2.INTER_AREA) > 0)
+            out["offsets"].append((x0 // self.ds, y0 // self.ds))
+            if known:
+                v = lab.astype(int) * 8 // 256
+                idx = (v[..., 0] * 8 + v[..., 1]) * 8 + v[..., 2]
+                llr = (np.log(h[0][idx]) - np.log(h[1][idx])).astype(np.float32)
+                out["llr"].append(cv2.resize(llr, (w, hh), interpolation=cv2.INTER_AREA).astype(np.float16))
+        out["t"] = np.array(out["t"])
+        return out
+
+
+def _disc_pixels(mask: np.ndarray, c: np.ndarray, r: float) -> np.ndarray:
+    """(x, y) of the set pixels of mask within r of c."""
+    H, W = mask.shape
+    x0, x1 = max(0, int(c[0] - r)), min(W, int(c[0] + r) + 1)
+    y0, y1 = max(0, int(c[1] - r)), min(H, int(c[1] + r) + 1)
+    yy, xx = np.nonzero(mask[y0:y1, x0:x1])
+    xx, yy = xx + x0, yy + y0
+    near = (xx - c[0]) ** 2 + (yy - c[1]) ** 2 <= r * r
+    return np.c_[xx[near], yy[near]].astype(float)
 
 
 def floor_xy(res: TrackResult, cal: Calibration, z: float) -> np.ndarray:
@@ -982,6 +1063,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     out.notes.append(f"{cam}: 4K window at {c['t']:.2f} s failed ({fv}); used the proxy")
                     fv = None
                 if fv is not None:
+                    fv, win = fv
                     for sl in range(2):
                         views[sl].append(fv[sl])
                     continue
