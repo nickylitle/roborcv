@@ -24,9 +24,27 @@ N_THETA = 9
 
 # ---------------------------------------------------------------- geometry kernels (batched)
 
+_ROT_CACHE: dict = {}
+
+
 def rodrigues(r: np.ndarray) -> np.ndarray:
-    """Rotation vectors (..., 3) to matrices (..., 3, 3)."""
+    """Rotation vectors (..., 3) to matrices (..., 3, 3). A single rotation (one camera's, asked for
+    every frame) is cached; the returned matrix is then read-only."""
     r = np.asarray(r, dtype=float)
+    if r.size == 3:
+        key = (r.shape, r.tobytes())
+        R = _ROT_CACHE.get(key)
+        if R is None:
+            if len(_ROT_CACHE) > 512:
+                _ROT_CACHE.clear()
+            R = _rodrigues(r)
+            R.flags.writeable = False
+            _ROT_CACHE[key] = R
+        return R
+    return _rodrigues(r)
+
+
+def _rodrigues(r: np.ndarray) -> np.ndarray:
     th = np.linalg.norm(r, axis=-1, keepdims=True)
     small = th < 1e-12
     k = np.where(small, 0.0, r / np.where(small, 1.0, th))

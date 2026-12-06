@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import itertools
 import os
 import re
 import shutil
@@ -44,9 +45,35 @@ class VideoInfo:
     audio_rate: int | None
 
 
-def _open(src: str | os.PathLike):
+_HW = {"device": None, "resolved": False}
+DECODER = {"used": "software"}           # what this process's last full decode ran on (for the log)
+
+
+def _hw_device() -> str | None:
+    """The hardware video decoder to use (NVIDIA first, then Windows' generic D3D11, Intel, Apple,
+    Linux VAAPI), or None for software. ROBORCV_HWDEC=0 turns it off. Decided once per process."""
+    if not _HW["resolved"]:
+        _HW["resolved"] = True
+        if os.environ.get("ROBORCV_HWDEC", "1") != "0":
+            try:
+                from av.codec.hwaccel import hwdevices_available
+                avail = set(hwdevices_available())
+                _HW["device"] = next((d for d in ("cuda", "d3d11va", "qsv", "videotoolbox", "vaapi") if d in avail), None)
+            except Exception:  # noqa: BLE001 (old PyAV without hardware decoding)
+                _HW["device"] = None
+    return _HW["device"]
+
+
+def _open(src: str | os.PathLike, hw: bool = False):
     import av
     opts = {"timeout": "15000000", "reconnect": "1", "reconnect_streamed": "1"} if str(src).startswith("http") else {}
+    dev = _hw_device() if hw else None
+    if dev:
+        try:
+            from av.codec.hwaccel import HWAccel
+            return av.open(str(src), options=opts, hwaccel=HWAccel(device_type=dev, allow_software_fallback=True))
+        except Exception:  # noqa: BLE001 (no usable device here: software from now on)
+            _HW["device"] = None
     return av.open(str(src), options=opts)
 
 
@@ -69,7 +96,8 @@ def iter_frames(src: str | os.PathLike, t_start: float | None = None, t_end: flo
     the keyframes (every 0.5 s in BrettZone proxies): enough for background models, ~30x faster.
     """
     import cv2
-    c = _open(src)
+    hw = _hw_device() is not None and not keyframes_only
+    c = _open(src, hw=hw)
     try:
         v = c.streams.video[0]
         v.thread_type = "AUTO"
@@ -78,7 +106,21 @@ def iter_frames(src: str | os.PathLike, t_start: float | None = None, t_end: flo
         if t_start is not None and t_start > 0:
             c.seek(int(t_start / v.time_base), stream=v, backward=True, any_frame=False)
         k = 0
-        for fr in c.decode(v):
+        frames = c.decode(v)
+        if hw:
+            # a hardware decoder that opens but cannot decode this stream: start again in software
+            try:
+                first = next(frames)
+            except StopIteration:
+                return
+            except Exception:  # noqa: BLE001
+                c.close()
+                _HW["device"] = None
+                yield from iter_frames(src, t_start, t_end, scale, step, roi, keyframes_only)
+                return
+            DECODER["used"] = _HW["device"] if v.codec_context.is_hwaccel else "software"
+            frames = itertools.chain([first], frames)
+        for fr in frames:
             if fr.pts is None:
                 continue
             t = float(fr.pts * v.time_base)

@@ -154,7 +154,8 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
                       fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=w, height=h,
                       app=col("app", (2, SIG_BINS), np.float32, 0.0), house_uv=col("house_uv", (2,)),
                       motion=col("motion", (), float, np.nan))
-    res.meta = dict(scale=scale, calib=cal_s, bgs=bgs, bump=bump)
+    from . import media
+    res.meta = dict(scale=scale, calib=cal_s, bgs=bgs, bump=bump, decoder=media.DECODER["used"])
     return res
 
 
@@ -538,6 +539,14 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
     out = FightResult(rec)
     start_xy = start_positions(floor_m, wc)
     z_nom = float(np.mean([v for k, v in config.league()["priors"]["centroid_height_m"][wc].items() if k in ("low", "high")]))
+    import time
+    clock = [time.perf_counter()]
+    spent: dict[str, float] = {}
+
+    def lap(stage: str) -> None:              # wall time per stage, for the log
+        now = time.perf_counter()
+        spent[stage] = spent.get(stage, 0.0) + now - clock[0]
+        clock[0] = now
 
     # 1. coarse tracking per calibrated fixed camera, one process per camera. Low cameras (side on)
     # cannot follow the robots on their own: when a high camera is there, they witness instead (1b)
@@ -579,6 +588,11 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             if tr_ is not None:
                 src.offset_s += float(tr_.meta.get("video_lag_s", 0.0))
 
+    lap("tracking + camera checks")
+    if out.tracks:
+        out.notes.append("video decoding: " + ", ".join(sorted({str(t.meta.get("decoder", "software"))
+                                                                for t in out.tracks.values()})))
+
     # 1b. low cameras witness: they look for each robot where the high cameras put it, read its height
     # and whether it is off the floor, and vote by its look on whether the labels are the right way round
     if out.tracks:
@@ -606,6 +620,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         settle_labels(out)
         if len(out.tracks) >= 2:
             confirm_detections(out, z_nom, extra)
+
+    lap("low cameras")
 
     # 2. hit candidates from the camera with the most clean frames
     if out.tracks:
@@ -658,6 +674,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         out.notes.append("hit physics from 4K windows (true timestamps)" if fine else
                          "hit physics from 720p proxies (constant-rate timestamps); run with --fine for 4K windows")
 
+    lap("hits" + (" (4K windows)" if fine else ""))
+
     # 4. audio weapon tones
     if audio_source is not None:
         src = next((x for x in sources if x.path == audio_source), None)
@@ -665,6 +683,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         sr, x, ta = read_audio(audio_source)
         spec, tones = audio_mod.weapon_tones(x, sr, ta - off)
         out.spectrogram, out.tones = spec, tones
+
+    lap("audio")
 
     # 5. events
     ev = events.transcript_evidence([l for l in rec.transcript if -2 <= l.get("t0", 0) <= dur + post_s], rec.names)
@@ -703,6 +723,9 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         ev += hev
     out.events = events.combine(ev)
     flag_launches(out)
+    lap("events")
+    out.notes.append("time: " + ", ".join(f"{k} {v:.0f} s" for k, v in spent.items())
+                     + f"; total {sum(spent.values()):.0f} s")
     return out
 
 

@@ -15,6 +15,7 @@ from typing import Iterable
 
 import cv2
 import numpy as np
+from scipy.ndimage import map_coordinates
 
 from .camera import Calibration, backproject
 
@@ -73,14 +74,35 @@ def foreground(frame: np.ndarray, bg: np.ndarray, mask: np.ndarray | None, k_sig
     vals = d[mask] if mask is not None else d.ravel()
     if vals.size > 200000:
         vals = vals[:: vals.size // 200000]
-    mad = np.median(np.abs(vals - np.median(vals))) * 1.4826 + 1e-6
-    thr = max(min_thresh, float(np.median(vals) + k_sigma * mad))
+    med, mad = _median_mad_u8(vals) if vals.dtype == np.uint8 else (np.median(vals), None)
+    if mad is None:
+        mad = np.median(np.abs(vals - med))
+    mad = mad * 1.4826 + 1e-6
+    thr = max(min_thresh, float(med + k_sigma * mad))
     fg = (d > thr).astype(np.uint8)
     if mask is not None:
         fg &= mask.astype(np.uint8)
     fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
     return fg.astype(bool), thr
+
+
+def _median_mad_u8(v: np.ndarray) -> tuple[float, float]:
+    """np.median(v) and np.median(|v - median|) of 8-bit values, exactly, from a 256-bin histogram."""
+    h = np.bincount(v, minlength=256).astype(np.int64)
+    n = int(h.sum())
+    if n == 0:
+        return float("nan"), float("nan")
+
+    def wmedian(x, w):
+        c = np.cumsum(w)
+        return 0.5 * (x[np.searchsorted(c, (n - 1) // 2 + 1)] + x[np.searchsorted(c, n // 2 + 1)])
+
+    x = np.arange(256, dtype=float)
+    med = wmedian(x, h)
+    dev = np.abs(x - med)
+    o = np.argsort(dev, kind="stable")
+    return float(med), float(wmedian(dev[o], h[o]))
 
 
 def blobs(fg: np.ndarray, min_area: float, max_pixels: int = 1500, offset=(0, 0)) -> list[Blob]:
@@ -253,19 +275,26 @@ def headings(patch: np.ndarray, n_ang: int = 72, max_shift: int = 5, min_conf: f
         M[:, 2] += shift
         return cv2.warpAffine(g, M, (n, n))
 
-    def match(g, T):
+    def match(g, T, chunk=32):
+        import scipy.fft as sfft
         B = np.stack([turn(T, -360.0 * a / n_ang) for a in range(n_ang)])
-        B = np.conj(np.fft.rfft2(B / (np.linalg.norm(B, axis=(1, 2), keepdims=True) + 1e-9)))
+        B = np.conj(sfft.rfft2((B / (np.linalg.norm(B, axis=(1, 2), keepdims=True) + 1e-9)).astype(np.float32),
+                               workers=-1))
+        Gf = sfft.rfft2(np.asarray(g, np.float32), workers=-1)
         th, cf, sc, sh = np.zeros(len(g)), np.zeros(len(g)), np.zeros(len(g)), np.zeros((len(g), 2))
-        for i in range(len(g)):
-            cc = np.fft.irfft2(np.fft.rfft2(g[i])[None] * B, s=(n, n))[:, win][:, :, win].reshape(n_ang, -1)
-            s = cc.max(1)
-            j = int(s.argmax())
-            a0, a1, a2 = s[j - 1], s[j], s[(j + 1) % n_ang]
-            th[i] = (j + 0.5 * (a0 - a2) / (a0 - 2 * a1 + a2 - 1e-12)) * 2 * np.pi / n_ang
-            sc[i], cf[i] = a1, a1 - s[rival[j]].max()
-            k = int(cc[j].argmax())
-            sh[i] = lag[k % len(win)], lag[k // len(win)]
+        for i0 in range(0, len(g), chunk):
+            cc = sfft.irfft2(Gf[i0:i0 + chunk, None] * B[None], s=(n, n), workers=-1)
+            cc = cc[:, :, win][:, :, :, win].reshape(len(cc), n_ang, -1).astype(float)
+            s = cc.max(2)
+            j = s.argmax(1)
+            r = np.arange(len(s))
+            a0, a1, a2 = s[r, j - 1], s[r, j], s[r, (j + 1) % n_ang]
+            sl = slice(i0, i0 + len(s))
+            th[sl] = (j + 0.5 * (a0 - a2) / (a0 - 2 * a1 + a2 - 1e-12)) * 2 * np.pi / n_ang
+            sc[sl] = a1
+            cf[sl] = a1 - np.where(rival[j], s, -np.inf).max(1)
+            k = cc[r, j].argmax(1)
+            sh[sl] = np.c_[lag[k % len(win)], lag[k // len(win)]]
         return th % (2 * np.pi), cf, sc, sh
 
     # template: start from the frame that the others resemble most, then average the better half of a
@@ -704,7 +733,10 @@ class RobotTracker:
             out["fire_px"] = int(len(xs))
             out["fire_xy"] = np.array([xs.mean(), ys.mean()]) if len(xs) else np.full(2, np.nan)
             sat, val = hsv[..., 1], hsv[..., 2]
-            bgv = cv2.cvtColor(self.bg, cv2.COLOR_BGR2HSV)[..., 2] if self.bg.ndim == 3 else self.bg
+            if getattr(self, "_bgv_of", None) is not self.bg:       # the background changes per block only
+                self._bgv = cv2.cvtColor(self.bg, cv2.COLOR_BGR2HSV)[..., 2] if self.bg.ndim == 3 else self.bg
+                self._bgv_of = self.bg
+            bgv = self._bgv
             smoke = (sat < 40) & (val.astype(int) > bgv.astype(int) + 25) & self.mask
             out["smoke_px"] = int(smoke.sum())
         else:
@@ -948,11 +980,25 @@ class RobotTracker:
         return hist_dist(*look) > 0.3 and float(app_b.min()) < 0.3 and float(app_b.max()) > 0.45
 
     def _m2_per_px2(self, uv: np.ndarray) -> np.ndarray:
-        P0 = backproject(self.cal.theta, uv, 0.0, self.cal.cx, self.cal.cy)
-        P1 = backproject(self.cal.theta, uv + [1.0, 0.0], 0.0, self.cal.cx, self.cal.cy)
-        P2 = backproject(self.cal.theta, uv + [0.0, 1.0], 0.0, self.cal.cx, self.cal.cy)
-        a, b = (P1 - P0)[:, :2], (P2 - P0)[:, :2]
-        return np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0])
+        """Floor area (m2) per pixel at each image point: exact on a 2 px grid (computed once per
+        calibration), bilinear in between; it changes smoothly, so the difference is negligible."""
+        key = self.cal.theta.tobytes()
+        if getattr(self, "_area_key", None) != key:
+            H, W = self.bg.shape[:2]
+            gy, gx = np.mgrid[0:H + 2:2, 0:W + 2:2]
+            self._area_grid = _floor_px_area(self.cal, np.c_[gx.ravel(), gy.ravel()].astype(float)).reshape(gy.shape)
+            self._area_key = key
+        uv = np.asarray(uv, float).reshape(-1, 2)
+        return map_coordinates(self._area_grid, [uv[:, 1] / 2.0, uv[:, 0] / 2.0], order=1, mode="nearest")
+
+
+def _floor_px_area(cal: Calibration, uv: np.ndarray) -> np.ndarray:
+    """Floor area (m2) covered by one pixel at each image point."""
+    P0 = backproject(cal.theta, uv, 0.0, cal.cx, cal.cy)
+    P1 = backproject(cal.theta, uv + [1.0, 0.0], 0.0, cal.cx, cal.cy)
+    P2 = backproject(cal.theta, uv + [0.0, 1.0], 0.0, cal.cx, cal.cy)
+    a, b = (P1 - P0)[:, :2], (P2 - P0)[:, :2]
+    return np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0])
 
 
 def _activity(g1: np.ndarray, g0: np.ndarray, c1: np.ndarray, c0: np.ndarray, half: int) -> float:
