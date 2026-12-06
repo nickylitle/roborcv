@@ -598,6 +598,8 @@ def _witness_job(src: "CameraSource", wc: int, t0: float, t1: float, scale: floa
     cal = src.calib.scaled(w, h) if (src.calib.width, src.calib.height) != (w, h) else src.calib
     f0, f1 = max(0.0, t0 + src.offset_s), t1 + src.offset_s
     samples = keyframe_samples(src.path, f0, f1, scale)
+    if all(float(f.std()) <= 4.0 for _, f in samples):
+        raise RuntimeError("no picture: the video is black or one flat grey all fight")
     stab, stab_notes = stabilize(samples, cal, video=(src.path, scale))
     unseen = None
     if stab is not None:
