@@ -613,6 +613,9 @@ class RobotTracker:
                 else:
                     cost = pos / self.gate
                     ok = pos < self.gate * (4 if recent else 1)
+                # a lost track is not gated by its prediction, which has coasted on for as long as it has
+                # been lost: where it may pick its robot back up is judged from where it vanished (below)
+                ok[[self.pin[s_] is not None for s_ in range(2)]] = True
                 # a blob far bigger than a robot is not one robot (house bot, robot + house bot, debris pile)
                 barea = np.array([b.area for b in bl]) * self._m2_per_px2(np.array([[b.cx, b.cy] for b in bl]))
                 ok &= (barea <= 2.5 * self.robot_area_m2)[None, :]

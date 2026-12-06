@@ -112,6 +112,9 @@ class Stabilizer:
     def cal(self) -> Calibration:
         return self.cals[self.ref]
 
+    def __getstate__(self) -> dict:
+        return {k: v for k, v in self.__dict__.items() if k != "_maps"} | {"_maps": {}}   # rebuilt on use
+
     def stretch(self, t: float) -> int:
         return int(np.searchsorted(self.cuts, t, side="right"))
 

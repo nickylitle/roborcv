@@ -154,8 +154,11 @@ def identity_sheet(video: str, offset_s: float, track, names: tuple[str, str], p
             times += [float(t[e]) + 0.5 for _, e in longest]
     times = sorted(x for x in times if lo <= x <= hi)
     cols = [tuple(int(SLOT[k][i:i + 2], 16) for i in (5, 3, 1)) for k in range(2)]     # BGR
+    stab = (getattr(track, "meta", None) or {}).get("stab")     # a knocked camera: tracked in its reference view
     tiles = []
     for tt, img in sample_frames(video, [x + offset_s for x in times]):
+        if stab is not None:
+            img = stab.warp(tt, img)
         i = int(np.argmin(np.abs(t - (tt - offset_s))))
         k = img.shape[1] / max(track.width, 1)
         for s in range(2):
@@ -169,9 +172,12 @@ def identity_sheet(video: str, offset_s: float, track, names: tuple[str, str], p
             uv = track.uv[j, s]
             p = (int(uv[0] * k), int(uv[1] * k))
             lost = j != i
-            cv2.circle(img, p, int(34 * k / 2), cols[s], 2 if (lost or track.merged[i, s]) else 6)
-            cv2.putText(img, names[s] + ("?" if lost else ""), (p[0] + int(36 * k / 2), p[1] - 10 - 34 * s),
-                        cv2.FONT_HERSHEY_SIMPLEX, 1.3, cols[s], 3)
+            # black under-strokes keep a red ring readable on a red robot
+            w = 2 if (lost or track.merged[i, s]) else 6
+            for col, extra in (((0, 0, 0), 5), (cols[s], 0)):
+                cv2.circle(img, p, int(34 * k / 2), col, w + extra)
+                cv2.putText(img, names[s] + ("?" if lost else ""), (p[0] + int(36 * k / 2), p[1] - 10 - 34 * s),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.3, col, 3 + extra)
         cv2.putText(img, f"{tt - offset_s:.1f} s", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 1.8, (255, 255, 255), 4)
         tiles.append(cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA))
     if not tiles:
