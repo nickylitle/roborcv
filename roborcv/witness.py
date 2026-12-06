@@ -167,7 +167,7 @@ def _fill(fg: np.ndarray, cal: Calibration, p: np.ndarray, r: float, h: float) -
 
 
 def scan_lag(samples: list, cal: Calibration, bgs: list, fused, robot_r: float, robot_h: float,
-             offset_s: float, max_lag_s: float = 2.5) -> tuple[float, float]:
+             offset_s: float, max_lag_s: float = 4.0) -> tuple[float, float]:
     """The camera's video lag behind the anchor, from where the robots actually are: in sparse frames
     (file time, frame), try every lag and score how much of each robot's body outline, placed where the
     high cameras put it at that moment, is foreground. For a camera whose floor motion does not line up
@@ -200,7 +200,9 @@ def scan_lag(samples: list, cal: Calibration, bgs: list, fused, robot_r: float, 
     lag = float(fine[int(np.nanargmax(sf))])
     far = sc[np.abs(coarse - lag) >= 0.5]
     q = float(np.nanmax(sf) / max(np.nanmax(far), 1e-6)) if np.isfinite(far).any() else 0.0
-    return (lag, q) if q >= 1.25 else (float("nan"), q)
+    # a best lag at the end of the range may only be where a longer one was cut off (Torrent's Red-High
+    # came out at +2.60 s against a 2.5 s range, the other low cameras at +1.0 to +1.1 s)
+    return (lag, q) if q >= 1.25 and abs(lag) < max_lag_s - 0.15 else (float("nan"), q)
 
 
 def watch(frames, cal: Calibration, bgs: list, fused, robot_r: float, robot_h: float, camera: str,
