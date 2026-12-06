@@ -116,6 +116,8 @@ def render_overlay(video: str, offset_s: float, track, calib: Calibration, names
                         cv2.polylines(img, [P], True, (0, 0, 0), 2 if lost else 7, cv2.LINE_AA)
                         cv2.polylines(img, [P], True, col, 1 if lost else 4, cv2.LINE_AA)
                 th = track.theta[i, s] if track.theta is not None else np.nan
+                if not np.isfinite(track.meta.get("heading_front_rad", np.full(2, np.nan))[s]):
+                    th = np.nan                        # only a turn from an arbitrary zero: no arrow to draw
                 if "heading" in show and not lost and np.isfinite(th):
                     row[f"{names[s]}_heading_deg"] = round(float(np.degrees(th)) % 360, 1)
                     conf = float(track.theta_conf[i, s]) if track.theta_conf is not None else 1.0

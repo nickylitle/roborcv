@@ -663,6 +663,54 @@ def _disc_pixels(mask: np.ndarray, c: np.ndarray, r: float) -> np.ndarray:
     return np.c_[xx[near], yy[near]].astype(float)
 
 
+def forward_heading(tr: TrackResult, z: float, min_speed: float = 0.8, span_s: float = 0.1) -> list[dict]:
+    """Turn each robot's heading from its look template's arbitrary zero to the robot's front, in place.
+
+    A robot drives along its heading, so over a fight the direction it travels at speed fixes the axis
+    to within a half turn, and the end it drives at the other robot with is its front. A robot whose
+    travel does not line up with its look (a spinning shell, a shuffler, too little driving) keeps the
+    template's zero: its heading still gives turns and spin rates, not where it points."""
+    out = [dict(ok=False, n=0) for _ in range(2)]
+    tr.meta["heading_front_rad"] = np.full(2, np.nan)
+    if tr.theta is None or len(tr.t) < 10:
+        return out
+    xy = floor_xy(tr, tr.meta["calib"], z)
+    t = tr.t
+    dt = float(np.median(np.diff(t)))
+    clean = ~tr.missing & ~tr.merged & np.isfinite(xy).all(2)
+    k = max(1, int(round(span_s / dt)))
+    i = np.arange(k, len(t) - k)
+    a, b = i - k, i + k
+    for s in range(2):
+        v = (xy[b, s] - xy[a, s]) / (t[b] - t[a])[:, None]
+        sp = np.linalg.norm(v, axis=1)
+        chord = sp * (t[b] - t[a])
+        straight = np.linalg.norm(xy[i, s] - 0.5 * (xy[a, s] + xy[b, s]), axis=1) < 0.25 * chord + 0.02
+        use = (clean[a, s] & clean[b, s] & clean[i, s] & np.isfinite(tr.theta[i, s]) & (t[b] - t[a] < 3 * k * dt)
+               & (sp > min_speed) & straight)
+        if use.sum() < 30:
+            out[s] = dict(ok=False, n=int(use.sum()))
+            continue
+        psi, th = np.arctan2(v[use, 1], v[use, 0]), tr.theta[i[use], s]
+        m = np.exp(2j * (psi - th)).mean()          # the axis: travel and heading agree up to a half turn
+        R, phi = float(abs(m)), float(np.angle(m) / 2)
+        if R < 0.5:
+            out[s] = dict(ok=False, n=int(use.sum()), R=R)
+            continue
+        fwd = np.cos(psi - th - phi) > 0
+        d = xy[i[use], 1 - s] - xy[i[use], s]
+        dist = np.linalg.norm(d, axis=1)
+        attack = np.isfinite(dist) & (dist < 1.5) & ((v[use] * d).sum(1) > 0.7 * sp[use] * dist)
+        basis = attack if attack.sum() >= 10 else np.ones(len(fwd), bool)
+        frac = float(fwd[basis].mean())
+        turn = phi + (0.0 if frac >= 0.5 else np.pi)
+        tr.theta[:, s] += turn
+        tr.meta["heading_front_rad"][s] = turn
+        out[s] = dict(ok=True, n=int(use.sum()), R=R, turn_deg=float(np.degrees(turn)), front=max(frac, 1 - frac),
+                      front_from="driving at the other robot" if attack.sum() >= 10 else "driving")
+    return out
+
+
 def floor_xy(res: TrackResult, cal: Calibration, z: float) -> np.ndarray:
     out = np.full(res.uv.shape, np.nan)
     for s in range(2):
@@ -1171,6 +1219,15 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             confirm_detections(out, z_nom, extra)
 
     lap("low cameras")
+
+    for cam, tr_ in out.tracks.items():          # headings from each look template's own zero to the front
+        hf = forward_heading(tr_, z_nom)
+        out.notes.append(f"{cam}: heading front " + "; ".join(
+            f"{rec.names[s_]} from {h['front_from']} ({h['n']} frames, axis agreement {h['R']:.2f}, "
+            f"{100 * h['front']:.0f}% one way)" if h["ok"] else
+            f"{rec.names[s_]} not found ({h['n']} frames of straight driving"
+            + (f", axis agreement {h['R']:.2f}" if "R" in h else "") + "): heading relative only"
+            for s_, h in enumerate(hf)))
 
     # 2. hit candidates from the camera with the most clean frames
     if out.tracks:

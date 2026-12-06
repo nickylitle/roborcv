@@ -764,3 +764,31 @@ def test_push_hit_is_measured_at_first_touch():
     assert r["valid"] and -0.04 < r["gap"][0] <= r["gap"][1] < 0.04
     for q in ("slot0.dv", "slot1.dv"):
         assert abs(r[q]["p50"] - r[q]["truth"]) < 0.25 * r[q]["truth"]
+
+
+def test_heading_turned_to_the_front_learned_from_driving():
+    """The look template's zero is arbitrary: the robot's front comes from how it drives (along its heading,
+    mostly forwards), so the heading drawn is where the robot points, not 60 degrees off it."""
+    from roborcv.camera import Calibration
+    from roborcv.pipeline import forward_heading
+    from roborcv.track import TrackResult
+    cam = synth.standard_cameras(FLOOR, 640, 360, np.random.default_rng(3))[0]
+    cal = Calibration("Overhead", "sim", 640, 360, cam.theta.copy(), np.eye(9) * 1e-6, FLOOR, 1.0, 20)
+    t = np.arange(0, 20, 1 / 30)
+    F = len(t)
+    back = (t % 5) > 4                                        # a second of every five in reverse
+    ang = np.cumsum(np.where(back, -1.2, 1.2) / 30)           # 1.2 m/s round a 1 m circle
+    p0 = np.c_[np.cos(ang), np.sin(ang)]
+    heading = ang + np.pi / 2                                 # the front: along the forward travel
+    xy = np.stack([p0, np.zeros((F, 2))], 1)
+    uv = np.stack([cal.to_image(np.c_[xy[:, s], np.full(F, 0.05)]) for s in range(2)], 1)
+    rng = np.random.default_rng(4)
+    theta = np.stack([heading + 1.0 + rng.normal(0, 0.1, F), np.zeros(F)], 1)   # template zero 1 rad off
+    z2, z = np.zeros((F, 2)), np.zeros(F)
+    tr = TrackResult("cam", t, uv, z2 + 400, np.zeros((F, 2), bool), np.zeros((F, 2), bool), theta, z2 + 1,
+                     np.zeros((F, 2, 2)), z2, z, z, np.zeros((F, 2)), z, 640, 360)
+    tr.meta["calib"] = cal
+    hf = forward_heading(tr, 0.05)
+    assert hf[0]["ok"] and not hf[1]["ok"]                    # the parked robot never drove: no front
+    err = np.angle(np.exp(1j * (tr.theta[:, 0] - heading)))
+    assert abs(np.median(err)) < 0.05

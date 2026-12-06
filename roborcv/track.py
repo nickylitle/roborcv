@@ -208,7 +208,9 @@ class TrackResult:
                             theta_conf=(self.theta_conf if self.theta_conf is not None else np.zeros((len(self.t), 2))).astype(np.float32),
                             held=(self.held if self.held is not None else np.zeros((len(self.t), 2), bool)),
                             # t is on the anchor camera's clock: how far this camera's own video runs behind it
-                            video_lag_s=float(self.meta.get("video_lag_s", np.nan)))
+                            video_lag_s=float(self.meta.get("video_lag_s", np.nan)),
+                            # the turn that put each robot's heading on its front (nan: heading relative only)
+                            heading_front=np.asarray(self.meta.get("heading_front_rad", [np.nan, np.nan]), float))
 
     @classmethod
     def load(cls, path) -> "TrackResult":
@@ -222,6 +224,7 @@ class TrackResult:
                  z["held"] if "held" in z else None)
         if "video_lag_s" in z and np.isfinite(float(z["video_lag_s"])):
             tr.meta["video_lag_s"] = float(z["video_lag_s"])
+        tr.meta["heading_front_rad"] = z["heading_front"] if "heading_front" in z else np.full(2, np.nan)
         return tr
 
     def swap_slots(self, mask: np.ndarray) -> None:
