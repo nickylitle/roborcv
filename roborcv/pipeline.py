@@ -30,9 +30,10 @@ log = logging.getLogger("roborcv")
 
 ROBOT_AREA_M2 = {3: 0.04, 12: 0.10, 30: 0.22}
 ROBOT_RADIUS_M = {3: 0.13, 12: 0.21, 30: 0.30}
-# blobs bigger than this are the house bot (Fluffy / Flo footprint ~0.32 m2); the 3 lb bricks are not
-# much bigger than a beetle, so no size split is attempted there
-HOUSE_AREA_M2 = {12: 0.24, 30: 0.40}
+# blobs bigger than this are the house bot (Fluffy / Flo footprint ~0.32 m2). The 3 lb house bot (the
+# "BRETT" box) is a tall box: from the low 3 lb overhead its blob reads 0.36 to 0.53 m2 of floor while it
+# drives, against 0.05 to 0.07 m2 for a beetle and about 0.15 m2 for two in contact
+HOUSE_AREA_M2 = {3: 0.20, 12: 0.24, 30: 0.40}
 
 
 @dataclass
