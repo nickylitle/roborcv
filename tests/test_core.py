@@ -248,3 +248,29 @@ def test_video_sync_through_light_rhythm():
     lags, _ = sync_offsets(tracks, "A", fps=fps)
     for k, lag in truth.items():
         assert abs(lags[k] - lag) < 1.5 / fps, (k, lags[k], lag)
+
+
+def test_low_camera_height_gauge():
+    """A low camera finds a robot where the high cameras put it and reads its top and bottom heights,
+    on the floor and in the air."""
+    import cv2
+    from roborcv.camera import Calibration
+    from roborcv.synth import look_at_camera
+    from roborcv.witness import is_low, measure, pixel_rays
+    W, H = 640, 360
+    sc = look_at_camera("low", [-2.5, -2.4, 0.55], [0.0, 0.0, 0.1], 420.0, -0.05, 0.0, W, H)
+    cal = Calibration("low", "test", W, H, sc.theta, np.eye(9) * 1e-8, (4.8768, 4.8768), 0.5, 20)
+    assert is_low(cal)
+    rays = pixel_rays(cal, H, W)
+    rng = np.random.default_rng(1)
+    bg = np.clip(120 + rng.normal(0, 4, (H, W, 3)), 0, 255).astype(np.uint8)
+    p, L, Hb = np.array([0.4, 0.3]), 0.30, 0.12
+    for z0 in (0.0, 0.35):
+        img = bg.copy()
+        c = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * L / 2 + p
+        X = np.r_[np.c_[c, np.full(4, z0)], np.c_[c, np.full(4, z0 + Hb)]]
+        uv = cal.to_image(X)
+        cv2.fillConvexPoly(img, cv2.convexHull(np.round(uv).astype(np.int32)), (40, 60, 200))
+        fg = np.abs(img.astype(np.int16) - bg.astype(np.int16)).max(2) > 30
+        z_top, z_bot, xs, ys = measure(fg, cal, rays, p, 0.21, 0.14)
+        assert abs(z_top - (z0 + Hb)) < 0.05 and abs(z_bot - z0) < 0.05, (z0, z_top, z_bot)

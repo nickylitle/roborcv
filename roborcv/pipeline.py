@@ -20,10 +20,11 @@ from . import config, events
 from .api import FightRecord, Recording
 from .camera import Calibration, backproject
 from .hits import ViewTrack, contact_gap, fit_hit, harmonize_identities, hit_candidates
-from .identity import reidentify
+from .identity import contact_segments, reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
 from .track import run_tracker as _run_tracker  # noqa: F401
 from .track import SIG_BINS, RobotTracker, TrackResult, foreground, median_background, run_tracker
+from .witness import fused_floor, identity_votes, is_low, launch_evidence, standing_heights
 
 log = logging.getLogger("roborcv")
 
@@ -54,6 +55,9 @@ class FightResult:
     notes: list[str] = field(default_factory=list)
     anchor: str | None = None                         # reference camera for the multi-camera checks
     dropped: dict[str, TrackResult] = field(default_factory=dict)   # cameras that failed the checks
+    witnesses: dict[str, Any] = field(default_factory=dict)         # low cameras (witness.Witness)
+    votes: dict[tuple[float, float], list[int]] = field(default_factory=dict)  # per anchor segment: +1 kept, -1 swapped
+    heights: Any = None                               # (2,) each robot's height (m) from the low cameras
 
 
 # ---------------------------------------------------------------- backgrounds
@@ -281,6 +285,38 @@ def _track_job(src: "CameraSource", wc: int, t0: float, t1: float, start_xy: np.
     return tr, reidentify(tr)
 
 
+def _witness_job(src: "CameraSource", wc: int, t0: float, t1: float, scale: float, anchor_t: np.ndarray,
+                 anchor_motion: np.ndarray, fused: tuple, robot_h: float):
+    """One low camera as a witness (witness.py), in its own process: put it on the anchor's clock from
+    the floor motion both cameras see, then measure both robots in every frame."""
+    from types import SimpleNamespace
+    from .crosscal import video_lag
+    from .witness import watch
+    info = video_info(src.path)
+    w, h = int(round(info.width * scale)), int(round(info.height * scale))
+    cal = src.calib.scaled(w, h) if (src.calib.width, src.calib.height) != (w, h) else src.calib
+    f0, f1 = max(0.0, t0 + src.offset_s), t1 + src.offset_s
+    bgs = block_backgrounds(src.path, f0, f1, scale)
+    cal, _ = check_bump(cal, bgs)
+    floor = cal.floor_mask(h, w, -0.10)
+    tm, mo, prev = [], [], None
+    for tf, fr in iter_frames(src.path, f0, f1, scale=scale):
+        g = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY)
+        mo.append(float((cv2.absdiff(g, prev)[floor] > 12).mean()) if prev is not None else np.nan)
+        tm.append(tf - src.offset_s)
+        prev = g
+    cam = src.recording.camera
+    lag, _ = video_lag(SimpleNamespace(t=anchor_t, motion=anchor_motion),
+                       SimpleNamespace(t=np.array(tm), motion=np.array(mo)))
+    note = f"video runs {lag:+.2f} s against the anchor" if np.isfinite(lag) else \
+        "video sync with the high cameras not measurable, clocks taken as given"
+    wit = watch(iter_frames(src.path, f0, f1, scale=scale), cal, bgs, fused, ROBOT_RADIUS_M[wc], robot_h, cam,
+                lag if np.isfinite(lag) else 0.0, src.offset_s)
+    wit.notes.append(f"{cam}: low camera, witness only; {note}; each robot measured in "
+                     f"{wit.seen[:, 0].mean():.0%} / {wit.seen[:, 1].mean():.0%} of frames")
+    return wit
+
+
 def _fine_job(src: "CameraSource", coarse: TrackResult, times: list[float], wc: int, window: float) -> dict:
     """All 4K hit windows of one camera, in one process (the container and background are reused)."""
     out = {}
@@ -305,6 +341,21 @@ def reference_track(out: "FightResult") -> TrackResult:
     return max(out.tracks.values(), key=lambda r: (~r.missing & ~r.merged).sum())
 
 
+def settle_labels(out: "FightResult") -> None:
+    """Swap the robot labels of every camera over an anchor segment where at least two cameras, and more
+    than say otherwise (the anchor counts as one), see the robots the other way round."""
+    n = 0
+    for (ta, tb), v in out.votes.items():
+        v = np.asarray(v)
+        if (v < 0).sum() >= 2 and (v < 0).sum() > (v > 0).sum():
+            for x in list(out.tracks.values()) + list(out.witnesses.values()):
+                m = (x.t >= ta - 1e-6) & (x.t <= tb + 1e-6)
+                x.swap_slots(m) if hasattr(x, "swap_slots") else x.swap(m)
+            n += 1
+    if n:
+        out.notes.append(f"{n} segments relabelled in every camera because most cameras saw the robots the other way round")
+
+
 def pick_anchor(cams: list[str], calibs: dict, tracks: dict | None = None) -> str:
     """The reference camera for the multi-camera checks: among calibrations that were checked by eye
     (shipped in the repo) if there are any, one of the known high views (auto-calibrated low cameras can
@@ -325,7 +376,6 @@ def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inli
     only robot positions that another camera confirms (crosscal.consensus): wall rails, the house bot,
     debris and bad merge splits are seen by one camera at a time, so they fall out."""
     from .crosscal import cross_check, sync_offsets
-    from .identity import contact_segments
     cams = list(out.tracks)
     anchor = pick_anchor(cams, {c: out.tracks[c].meta["calib"] for c in cams}, out.tracks)
     out.anchor = anchor
@@ -375,26 +425,18 @@ def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inli
             continue
         B.meta["calib"] = cal
         checks[c] = (info, outl, chk, swp, paired)
-    # the anchor can swap the robots too (after a contact): where most other cameras say its labels are
-    # the wrong way round, it is the odd one out and is corrected first (one other camera is no majority)
-    n_fix = 0
+    # the anchor can swap the robots too (after a contact): every other camera votes, per anchor
+    # segment, whether the anchor has them the wrong way round; settle_labels decides (with the low
+    # cameras' votes, when there are any)
+    out.votes = {}
     for i0_, i1_ in contact_segments(A, min_len=3):
-        say = []
+        seg = (float(A.t[i0_]), float(A.t[i1_ - 1]))
+        out.votes[seg] = [1]                              # the anchor's own: as labelled
         for c, (info, outl, chk, swp, paired) in checks.items():
             B = out.tracks[c]
-            w = (B.t >= A.t[i0_]) & (B.t < A.t[i1_ - 1] + 1e-6) & paired & ~outl.any(1)
+            w = (B.t >= seg[0] - 1e-6) & (B.t <= seg[1] + 1e-6) & paired & ~outl.any(1)
             if w.sum() >= 5:
-                say.append(bool(swp[w].mean() > 0.5))
-        if len(say) >= 2 and sum(say) > len(say) / 2:
-            m = np.zeros(len(A.t), bool)
-            m[i0_:i1_] = True
-            A.swap_slots(m)
-            n_fix += 1
-            for c, (info, outl, chk, swp, paired) in checks.items():
-                B = out.tracks[c]
-                swp[(B.t >= A.t[i0_]) & (B.t < A.t[i1_ - 1] + 1e-6)] ^= True
-    if n_fix:
-        out.notes.append(f"{anchor}: {n_fix} segments relabelled because most other cameras disagreed")
+                out.votes[seg].append(-1 if swp[w].mean() > 0.5 else 1)
     for c, (info, outl, chk, swp, paired) in checks.items():
         B = out.tracks[c]
         # labels: each of this camera's clean segments follows the anchor's labelling by majority
@@ -440,13 +482,16 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
     start_xy = start_positions(floor_m, wc)
     z_nom = float(np.mean([v for k, v in config.league()["priors"]["centroid_height_m"][wc].items() if k in ("low", "high")]))
 
-    # 1. coarse tracking per calibrated fixed camera, one process per camera
-    todo = []
+    # 1. coarse tracking per calibrated fixed camera, one process per camera. Low cameras (side on)
+    # cannot follow the robots on their own: when a high camera is there, they witness instead (1b)
+    todo, low = [], []
     for src in sources:
         if src.calib is None or src.recording.role != "fixed":
             out.notes.append(f"{src.recording.camera}: skipped (no calibration or not a fixed camera)")
             continue
-        todo.append(src)
+        (low if is_low(src.calib) else todo).append(src)
+    if not todo:
+        todo, low = low, []
     log.info("tracking %d cameras in %d processes", len(todo), pool_size(len(todo)))
     for src, res in zip(todo, run_parallel(_track_job, [(x, wc, -1.0, dur + post_s, start_xy, scale) for x in todo])):
         if isinstance(res, Exception):
@@ -476,6 +521,30 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             tr_ = out.tracks.get(src.recording.camera)
             if tr_ is not None:
                 src.offset_s += float(tr_.meta.get("video_lag_s", 0.0))
+
+    # 1b. low cameras witness: they look for each robot where the high cameras put it, read its height
+    # and whether it is off the floor, and vote by its look on whether the labels are the right way round
+    if out.tracks:
+        ref = reference_track(out)
+        for i0_, i1_ in contact_segments(ref, min_len=3):
+            out.votes.setdefault((float(ref.t[i0_]), float(ref.t[i1_ - 1])), [1])
+        if low:
+            fused = fused_floor(out.tracks, ref.camera, z_nom)
+            jobs = [(x, wc, -1.0, dur + post_s, scale, ref.t, ref.motion, fused, 2 * z_nom) for x in low]
+            for src, res in zip(low, run_parallel(_witness_job, jobs)):
+                if isinstance(res, Exception):
+                    out.notes.append(f"{src.recording.camera}: witness failed ({res})")
+                    continue
+                out.witnesses[src.recording.camera] = res
+                out.notes += res.notes
+                for seg, v in identity_votes(res, list(out.votes)).items():
+                    if v:
+                        out.votes[seg].append(v)
+            out.heights = standing_heights(list(out.witnesses.values()))
+            if np.isfinite(out.heights).any():
+                out.notes.append("robot heights from the low cameras: " + ", ".join(
+                    f"{rec.names[s_]} {out.heights[s_]:.2f} m" for s_ in range(2) if np.isfinite(out.heights[s_])))
+        settle_labels(out)
 
     # 2. hit candidates from the camera with the most clean frames
     if out.tracks:
@@ -536,6 +605,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
     ev += events.stats_evidence(rec.win_method, rec.winner_slot, dur)
     if out.tones:
         ev += events.audio_evidence(out.tones, dur)
+    if out.witnesses:
+        ev += launch_evidence(list(out.witnesses.values()), out.heights)
     if out.tracks:
         ref = reference_track(out)
         cal = ref.meta["calib"]

@@ -143,6 +143,9 @@ def cmd_process(a, s):
     store.save_fight(con, res)
     for cam, tr in res.tracks.items():
         tr.save(s.tracks_dir / f"{a.tournament}__{a.game}__{cam}.npz")
+    for cam, w in res.witnesses.items():          # low cameras: heights per frame (no video kept)
+        np.savez_compressed(s.tracks_dir / f"{a.tournament}__{a.game}__{cam}_witness.npz", t=w.t, seen=w.seen,
+                            z_top=w.z_top, z_bot=w.z_bot, lag_s=w.lag_s)
     if res.spectrogram is not None:
         report.plot_spectrogram(res.spectrogram, res.tones, s.data_dir / "figures" / f"{a.tournament}__{a.game}_tones.png",
                                 f"{rec.names[0]} v {rec.names[1]}: weapon tones",

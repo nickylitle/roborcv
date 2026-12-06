@@ -1,0 +1,283 @@
+"""Low cameras as witnesses.
+
+A camera a few tens of centimetres above the floor sees the robots side on. They hide each other, their
+sides smear over metres of floor, and every light flicker on the floor logos looks like motion, so such a
+camera cannot follow the robots on its own. It does see each robot large and clear, and it sees height.
+So it follows the high cameras: where they put each robot on the floor, it looks for that robot, measures
+how high its top and its bottom are (a robot thrown into the air leaves the floor), and says by its look
+whether the high cameras have the two robots the right way round.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+from .camera import Calibration, backproject, rodrigues
+from .events import Evidence
+from .track import SIG_BINS, TrackResult, color_signature, hist_dist
+
+LOW_ANGLE_DEG = 65.0    # view angle from vertical at the floor centre beyond which a camera is low
+FG_DIFF = 30            # colour difference from the background (0-255) that marks a robot pixel
+COLUMN_TOP_M = 1.5      # how high above a robot to look (launches)
+
+
+def is_low(cal: Calibration) -> bool:
+    """Whether the camera sees the floor centre side on (more than 65 degrees off vertical)."""
+    C = cal.center
+    return bool(np.degrees(np.arctan2(np.hypot(C[0], C[1]), C[2])) > LOW_ANGLE_DEG)
+
+
+@dataclass
+class Witness:
+    camera: str
+    t: np.ndarray            # (F,) frame times on the anchor's clock
+    seen: np.ndarray         # (F, 2) found where the high cameras put it, not hidden by the other robot
+    z_top: np.ndarray        # (F, 2) height of the robot's highest point above the floor (m)
+    z_bot: np.ndarray        # (F, 2) height of its lowest point (m); about 0 on the floor
+    sig: np.ndarray          # (F, 2, SIG_BINS) colour signature under normal light, zeros otherwise
+    wall_m: np.ndarray       # (F, 2) distance from the nearest wall (m); near a wall the rails can hide
+                             # the robot's bottom and the crowd shows through the wall behind it
+    lag_s: float = 0.0
+    notes: list[str] = field(default_factory=list)
+
+    def swap(self, mask: np.ndarray) -> None:
+        for a in (self.seen, self.z_top, self.z_bot, self.sig, self.wall_m):
+            a[mask] = a[mask][:, ::-1].copy()
+
+
+def fused_floor(tracks: dict[str, TrackResult], anchor: str, z: float, max_dt: float = 1 / 30):
+    """Each robot's floor position at the anchor's frame times, where a high camera sees it apart from
+    the other robot: the anchor's own, else the mean of the other cameras'. Returns (t, xy, ok)."""
+    t = tracks[anchor].t
+
+    def at(tr):
+        cal = tr.meta["calib"]
+        good = ~tr.missing & ~tr.merged & np.isfinite(tr.uv).all(2)
+        j = np.clip(np.searchsorted(tr.t, t), 1, len(tr.t) - 1)
+        j = np.where(np.abs(tr.t[j - 1] - t) < np.abs(tr.t[j] - t), j - 1, j)
+        xy = np.full((len(t), 2, 2), np.nan)
+        for s in range(2):
+            m = (np.abs(tr.t[j] - t) <= max_dt) & good[j, s]
+            if m.any():
+                xy[m, s] = backproject(cal.theta, tr.uv[j[m], s], z, cal.cx, cal.cy)[:, :2]
+        return xy
+
+    xy = at(tracks[anchor])
+    others = [at(tr) for c, tr in tracks.items() if c != anchor]
+    if others:
+        o = np.stack(others)
+        n = np.isfinite(o).sum(0)
+        mean = np.where(n > 0, np.nansum(o, 0) / np.maximum(n, 1), np.nan)
+        xy = np.where(np.isfinite(xy), xy, mean)
+    return t, xy, np.isfinite(xy).all(2)
+
+
+def pixel_rays(cal: Calibration, H: int, W: int) -> np.ndarray:
+    """Unit direction (H, W, 3) of the ray through every pixel centre, pointing away from the camera."""
+    ys, xs = np.mgrid[0:H, 0:W]
+    d = backproject(cal.theta, np.c_[xs.ravel() + 0.5, ys.ravel() + 0.5], 0.0, cal.cx, cal.cy) - cal.center
+    d *= np.sign(d @ rodrigues(cal.theta[3:6])[2])[:, None]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return (d / np.linalg.norm(d, axis=1, keepdims=True)).reshape(H, W, 3)
+
+
+def ray_heights(rays: np.ndarray, C: np.ndarray, p: np.ndarray) -> np.ndarray:
+    """Height above the floor at which each ray crosses the upright plane through floor point p that
+    faces the camera."""
+    n = (p - C[:2]) / np.linalg.norm(p - C[:2])
+    nd = rays[..., 0] * n[0] + rays[..., 1] * n[1]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return C[2] + float(n @ (p - C[:2])) / np.where(nd > 1e-6, nd, np.nan) * rays[..., 2]
+
+
+def column(cal: Calibration, p: np.ndarray, r: float, z0: float, z1: float) -> np.ndarray | None:
+    """Image outline (convex, float32) of an upright cylinder of radius r from height z0 to z1 at p."""
+    a = np.linspace(0.0, 2 * np.pi, 12, endpoint=False)
+    ring = p + r * np.c_[np.cos(a), np.sin(a)]
+    uv = cal.to_image(np.r_[np.c_[ring, np.full(12, z0)], np.c_[ring, np.full(12, z1)]])
+    return cv2.convexHull(uv.astype(np.float32)) if np.isfinite(uv).all() else None
+
+
+def measure(fg: np.ndarray, cal: Calibration, rays: np.ndarray, p: np.ndarray, r: float, h: float):
+    """Find the robot standing at floor point p (radius r, height h) in a foreground mask and return
+    (z_top, z_bot, pixel x, pixel y), or None if it is not there or not wholly in view."""
+    H, W = fg.shape
+    out = column(cal, p, 1.3 * r, -0.05, COLUMN_TOP_M)
+    body = column(cal, p, r, 0.0, h)
+    if out is None or body is None:
+        return None
+    x0, y0, w, hh = cv2.boundingRect(out)
+    X0, Y0, X1, Y1 = max(x0, 0), max(y0, 0), min(x0 + w, W), min(y0 + hh, H)
+    bx, by, bw, bh = cv2.boundingRect(body)
+    if X1 <= X0 or Y1 <= Y0 or bx < 0 or by < 0 or bx + bw > W or by + bh > H:
+        return None                                     # the robot's body is not wholly in view
+    roi = np.zeros((Y1 - Y0, X1 - X0), np.uint8)
+    cv2.fillConvexPoly(roi, np.round(out[:, 0] - [X0, Y0]).astype(np.int32), 1)
+    core = np.zeros_like(roi)
+    cv2.fillConvexPoly(core, np.round(body[:, 0] - [X0, Y0]).astype(np.int32), 1)
+    m = (fg[Y0:Y1, X0:X1] & roi.astype(bool)).astype(np.uint8)
+    n, lab = cv2.connectedComponents(m, connectivity=8)
+    if n <= 1:
+        return None
+    # the robot is the piece of foreground that fills most of where its body should be (debris and
+    # people behind the cage wall are other pieces); in the air it has left that place: the largest piece
+    in_core = np.bincount(lab[core.astype(bool)], minlength=n)
+    cnt = np.bincount(lab.ravel(), minlength=n)
+    in_core[0] = cnt[0] = 0
+    k = int(np.argmax(in_core)) if in_core.max() > 0 else int(np.argmax(cnt))
+    if cnt[k] < 0.25 * cv2.contourArea(body):
+        return None
+    ys, xs = np.nonzero(lab == k)
+    xs, ys = xs + X0, ys + Y0
+    z = ray_heights(rays[ys, xs], cal.center, p)
+    z = z[np.isfinite(z)]
+    if len(z) < 10:
+        return None
+    return float(np.percentile(z, 97)), float(np.percentile(z, 3)), xs, ys
+
+
+def watch(frames, cal: Calibration, bgs: list, fused, robot_r: float, robot_h: float, camera: str,
+          lag_s: float, offset_s: float) -> Witness:
+    """Measure both robots in every frame of a low camera. frames yields (file time, BGR frame);
+    bgs are (file time, background) blocks; fused is (t, xy, ok) from fused_floor."""
+    t_f, xy_f, ok_f = fused
+    H, W = bgs[0][1].shape[:2]
+    rays = pixel_rays(cal, H, W)
+    floor = np.flatnonzero(cal.floor_mask(H, W, 0.0))[::7]     # a sample of floor pixels for light levels
+    T, seen, zt, zb, sig, wall = [], [], [], [], [], []
+    half = np.asarray(cal.floor_m, float) / 2
+    bi = 0
+    for tf, fr in frames:
+        ta = tf - offset_s - lag_s
+        while bi + 1 < len(bgs) and abs(bgs[bi + 1][0] - tf) <= abs(bgs[bi][0] - tf):
+            bi += 1
+        bg = bgs[bi][1]
+        # a gain per colour channel from the floor, so a light change of the whole cage is not a robot
+        g = np.median(fr.reshape(-1, 3)[floor], 0) / np.maximum(np.median(bg.reshape(-1, 3)[floor], 0), 1.0)
+        fg = np.abs(fr.astype(np.int16) - np.clip(bg * g, 0, 255).astype(np.int16)).max(2) > FG_DIFF
+        normal = bool(np.all(np.abs(g - 1.0) < 0.12))
+        lab = cv2.cvtColor(fr, cv2.COLOR_BGR2LAB) if normal else None
+        k = int(np.clip(np.searchsorted(t_f, ta), 1, len(t_f) - 1))
+        k = k - 1 if abs(t_f[k - 1] - ta) < abs(t_f[k] - ta) else k
+        ok, sg, res = np.zeros(2, bool), np.zeros((2, SIG_BINS), np.float32), [None, None]
+        if abs(t_f[k] - ta) <= 1 / 30:
+            cols = [column(cal, xy_f[k, s], 1.3 * robot_r, -0.05, COLUMN_TOP_M) if ok_f[k, s] else None
+                    for s in range(2)]
+            hidden = False
+            if cols[0] is not None and cols[1] is not None:
+                inter = cv2.intersectConvexConvex(cols[0], cols[1])[0]
+                hidden = inter > 0.05 * min(cv2.contourArea(cols[0]), cv2.contourArea(cols[1]))
+            if not hidden:
+                res = [measure(fg, cal, rays, xy_f[k, s], robot_r, robot_h) if cols[s] is not None else None
+                       for s in range(2)]
+        z_top, z_bot = np.full(2, np.nan), np.full(2, np.nan)
+        for s, r_ in enumerate(res):
+            if r_ is None:
+                continue
+            z_top[s], z_bot[s] = r_[0], r_[1]
+            ok[s] = True
+            if lab is not None:
+                sg[s] = color_signature(lab, np.c_[r_[2], r_[3]])
+        T.append(ta)
+        wall.append(np.min(half - np.abs(xy_f[k]), 1) if abs(t_f[k] - ta) <= 1 / 30 else np.full(2, np.nan))
+        seen.append(ok)
+        zt.append(z_top)
+        zb.append(z_bot)
+        sig.append(sg)
+    return Witness(camera, np.array(T), np.array(seen).reshape(-1, 2), np.array(zt).reshape(-1, 2),
+                   np.array(zb).reshape(-1, 2), np.array(sig, np.float32).reshape(-1, 2, SIG_BINS),
+                   np.array(wall).reshape(-1, 2), lag_s)
+
+
+def ref_looks(w: Witness, t_ref: float = 3.0, min_frames: int = 5) -> list:
+    """Each robot's look to this camera in the first seconds, when the robots are still near their
+    starting corners and so certainly the right way round (None if not seen enough)."""
+    has = w.sig.sum(2) > 0.5
+    return [w.sig[(w.t <= t_ref) & has[:, s], s].mean(0) if ((w.t <= t_ref) & has[:, s]).sum() >= min_frames
+            else None for s in range(2)]
+
+
+def identity_votes(w: Witness, segments: list[tuple[float, float]], min_frames: int = 5) -> dict[tuple[float, float], int]:
+    """Per segment: +1 if this camera sees each robot where it is labelled, -1 if the other way round,
+    0 if it cannot tell."""
+    has = w.sig.sum(2) > 0.5
+    ref = ref_looks(w)
+    out = {seg: 0 for seg in segments}
+    if ref[0] is None or ref[1] is None:
+        return out
+    d_ref = hist_dist(ref[0], ref[1])
+    if d_ref < 0.25:                    # the two robots look alike to this camera
+        return out
+    for seg in segments:
+        m = (w.t >= seg[0] - 1e-6) & (w.t <= seg[1] + 1e-6)
+        a = [w.sig[m & has[:, s], s] for s in range(2)]
+        if min(len(a[0]), len(a[1])) < min_frames:
+            continue
+        a0, a1 = a[0].mean(0), a[1].mean(0)
+        keep = hist_dist(a0, ref[0]) + hist_dist(a1, ref[1])
+        swap = hist_dist(a0, ref[1]) + hist_dist(a1, ref[0])
+        out[seg] = 1 if keep < swap - 0.3 * d_ref else (-1 if swap < keep - 0.3 * d_ref else 0)
+    return out
+
+
+def standing_heights(ws: list[Witness], clear_m: float = 0.4) -> np.ndarray:
+    """Each robot's height (m) from all low cameras: the median top above the median bottom, over
+    frames away from the walls."""
+    out = np.full(2, np.nan)
+    for s in range(2):
+        v = []
+        for w in ws:
+            m = w.seen[:, s] & (np.nan_to_num(w.wall_m[:, s]) >= clear_m)
+            if m.sum() >= 20:
+                v.append(w.z_top[m, s] - np.median(w.z_bot[m, s]))
+        if v:
+            out[s] = float(np.median(np.concatenate(v)))
+    return out
+
+
+def lifts(w: Witness, s: int, heights: np.ndarray, clear_m: float = 0.4, min_frames: int = 4) -> list[tuple]:
+    """Runs of frames in which this camera sees robot s off the floor: its bottom and its top both
+    higher than usual by a clear margin, away from the walls (there the rails can hide a robot's
+    bottom). Returns (t_start, t_end, peak bottom height)."""
+    m = w.seen[:, s] & (np.nan_to_num(w.wall_m[:, s]) >= clear_m)
+    if m.sum() < 20:
+        return []
+    b0, t0 = float(np.median(w.z_bot[m, s])), float(np.median(w.z_top[m, s]))
+    lift = max(0.06, 0.4 * heights[s]) if np.isfinite(heights[s]) else 0.06
+    up = m & (w.z_bot[:, s] - b0 > lift) & (w.z_top[:, s] - t0 > 0.7 * lift)
+    ref = ref_looks(w)
+    runs, i = [], 0
+    while i < len(up):
+        if up[i]:
+            j = i
+            while j + 1 < len(up) and up[j + 1]:
+                j += 1
+            # what went up must look like the robot: a robot that died sinks into the background, and
+            # then the smoke rising off it is all that moves there
+            sg = w.sig[i:j + 1, s][w.sig[i:j + 1, s].sum(1) > 0.5]
+            looks = (len(sg) and ref[s] is not None and ref[1 - s] is not None
+                     and hist_dist(sg.mean(0), ref[s]) < min(0.45, hist_dist(sg.mean(0), ref[1 - s])))
+            if j + 1 - i >= min_frames and looks:
+                runs.append((float(w.t[i]), float(w.t[j]), float(np.max(w.z_bot[i:j + 1, s]) - b0)))
+            i = j
+        i += 1
+    return runs
+
+
+def launch_evidence(ws: list[Witness], heights: np.ndarray, tol_s: float = 0.1) -> list[Evidence]:
+    """A robot thrown into the air: at least two low cameras see it off the floor at the same time.
+    One piece of evidence per camera that agrees."""
+    ev = []
+    for s in range(2):
+        runs = {w.camera: lifts(w, s, heights) for w in ws}
+        for cam, rs in runs.items():
+            for a, b, peak in rs:
+                others = [c for c, ro in runs.items() if c != cam and
+                          any(a2 <= b + tol_s and b2 >= a - tol_s for a2, b2, _ in ro)]
+                if others:
+                    ev.append(Evidence("vision", "launch", a, s, 0.8,
+                                       f"{cam}: off the floor for {b - a:.2f} s, bottom up to {peak:.2f} m "
+                                       f"(also seen by {', '.join(others)})"))
+    return ev
