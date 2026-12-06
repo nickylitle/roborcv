@@ -903,7 +903,7 @@ class RobotTracker:
             meas[s] = np.array([b.cx, b.cy])
             pixsets[s] = b.pixels
             used.add(movers[0]["blob"])
-            self.cands.remove(movers[0])
+            self.cands = [c for c in self.cands if c is not movers[0]]     # by identity: they hold arrays
 
     def _patch(self, full: np.ndarray, fg: np.ndarray, xy: np.ndarray) -> np.ndarray:
         """Top-down grey view of the robot at floor position xy for headings(): its own blob only, 0
