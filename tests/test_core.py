@@ -242,9 +242,10 @@ def test_stopped_robot_keeps_its_track(whole_fight_bg, same_look):
                 tr.parked = cv2.dilate(foreground(bg_a, bg, tr.mask)[0].astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
         o = tr.step(fr, 1 / cam.fps)
         if t > 1.8:
-            rows.append((t, o["uv"].copy()))
-    n_seen = 0
-    for t, uv in rows:
+            rows.append((t, o["uv"].copy(), bool(o["held"][0])))
+    n_seen = n_held = 0
+    for t, uv, held in rows:
+        n_held += held
         tru = np.array([r.state(t)[0][0] for r in robots])
         for s in range(2):
             if np.isfinite(uv[s]).all():
@@ -253,6 +254,7 @@ def test_stopped_robot_keeps_its_track(whole_fight_bg, same_look):
                 n_seen += s == 0
     if whole_fight_bg:
         assert n_seen > 0.8 * len(rows)       # and found again against the whole-fight background
+    assert n_seen + n_held > 0.8 * len(rows)  # seen, or known to be still where it stopped
 
 
 def test_video_sync_through_light_rhythm():

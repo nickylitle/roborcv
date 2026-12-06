@@ -359,7 +359,7 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
                       fire_px=col("fire_px", (), float, 0.0), smoke_px=col("smoke_px", (), float, 0.0),
                       fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=w, height=h,
                       app=col("app", (2, SIG_BINS), np.float32, 0.0), house_uv=col("house_uv", (2,)),
-                      motion=col("motion", (), float, np.nan))
+                      motion=col("motion", (), float, np.nan), held=col("held", (2,), bool, False))
     from . import media
     res.meta = dict(scale=scale, calib=cal_s, bgs=bgs, bump=bump, decoder=media.DECODER["used"], stab=stab,
                     stab_notes=stab_notes, own_bgs=own,
@@ -1018,7 +1018,18 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         hev, house_active = events.house_bot_evidence(ref.t[inside], hxy[inside])
         contact = contact.copy()
         contact[inside] |= house_active                # while the house bot moves, robot motion may be pushed
-        ev += events.vision_evidence(ref.t[inside], xy[inside], good[inside], ref.fire_px[inside],
+        # a robot held where it vanished (nothing has moved there since: a dead robot sunk into the
+        # background) is still there and still: it counts as seen, at its last place, for immobility
+        xy_e, good_e = xy.copy(), good.copy()
+        if ref.held is not None:
+            for s_ in range(2):
+                hold = ref.held[:, s_] & ~good[:, s_]
+                if hold.any() and good[:, s_].any():
+                    last = np.maximum.accumulate(np.where(good[:, s_], np.arange(len(ref.t)), -1))
+                    use = hold & (last >= 0)
+                    xy_e[use, s_] = xy[last[use], s_]
+                    good_e[use, s_] = True
+        ev += events.vision_evidence(ref.t[inside], xy_e[inside], good_e[inside], ref.fire_px[inside],
                                      fire_slot[inside], contact[inside], floor_half_m=(floor_m[0] / 2, floor_m[1] / 2),
                                      wall_band_m=ROBOT_RADIUS_M[wc] + 0.15)
         ev += hev

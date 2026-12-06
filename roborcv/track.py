@@ -194,6 +194,7 @@ class TrackResult:
     house_uv: np.ndarray | None = None  # (F, 2) house-bot blob centroid when it is moving, nan otherwise
     motion: np.ndarray | None = None    # (F,) share of the floor changing since the last frame (camera sync)
     theta_conf: np.ndarray | None = None  # (F, 2) heading confidence from headings(), 0 where there was no view
+    held: np.ndarray | None = None        # (F, 2) lost, but nothing has moved where it vanished: still there
     meta: dict = field(default_factory=dict)
 
     def save(self, path) -> None:
@@ -204,7 +205,8 @@ class TrackResult:
                             app=(self.app if self.app is not None else np.zeros((len(self.t), 2, SIG_BINS))).astype(np.float16),
                             house_uv=(self.house_uv if self.house_uv is not None else np.full((len(self.t), 2), np.nan)),
                             motion=(self.motion if self.motion is not None else np.full(len(self.t), np.nan)).astype(np.float32),
-                            theta_conf=(self.theta_conf if self.theta_conf is not None else np.zeros((len(self.t), 2))).astype(np.float32))
+                            theta_conf=(self.theta_conf if self.theta_conf is not None else np.zeros((len(self.t), 2))).astype(np.float32),
+                            held=(self.held if self.held is not None else np.zeros((len(self.t), 2), bool)))
 
     @classmethod
     def load(cls, path) -> "TrackResult":
@@ -214,11 +216,13 @@ class TrackResult:
                    int(z["width"]), int(z["height"]), z["app"].astype(np.float32) if "app" in z else None,
                    z["house_uv"] if "house_uv" in z else None,
                    z["motion"].astype(float) if "motion" in z else None,
-                   z["theta_conf"].astype(float) if "theta_conf" in z else None)
+                   z["theta_conf"].astype(float) if "theta_conf" in z else None,
+                   z["held"] if "held" in z else None)
 
     def swap_slots(self, mask: np.ndarray) -> None:
         """Exchange slot 0 and slot 1 data on the frames in mask (identity correction)."""
-        for name in ("uv", "area", "merged", "missing", "theta", "theta_conf", "elong", "footprint", "activity", "app"):
+        for name in ("uv", "area", "merged", "missing", "theta", "theta_conf", "elong", "footprint", "activity", "app",
+                     "held"):
             a = getattr(self, name)
             if a is None:
                 continue
@@ -774,6 +778,8 @@ class RobotTracker:
         else:
             out["fire_px"], out["fire_xy"], out["smoke_px"] = 0, np.full(2, np.nan), 0
         out["n_other"] = int(len(bl) - len(used))
+        out["held"] = np.array([out["missing"][s] and self.pin[s] is not None and np.isnan(self.t_moved[s])
+                                for s in range(2)])
         out["motion"] = sync
         out["house_uv"] = house if house is not None else np.full(2, np.nan)
         out["fg"] = fg
@@ -1128,7 +1134,8 @@ def run_tracker(frames: Iterable[tuple[float, np.ndarray]], tracker: RobotTracke
         fire_px=col("fire_px", (), float, 0.0), smoke_px=col("smoke_px", (), float, 0.0),
         fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=W, height=H,
         motion=col("motion", (), float, np.nan),
-        app=col("app", (2, SIG_BINS), np.float32, 0.0), house_uv=col("house_uv", (2,)))
+        app=col("app", (2, SIG_BINS), np.float32, 0.0), house_uv=col("house_uv", (2,)),
+        held=col("held", (2,), bool, False))
 
 
 def heading_tracks(rows: list) -> tuple[np.ndarray, np.ndarray]:
