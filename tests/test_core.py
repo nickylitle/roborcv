@@ -392,6 +392,41 @@ def test_lost_robot_never_settles_on_the_parked_house_bot(lit_from_start):
     assert np.mean(good) > 0.9 and not [t for t in on_box if t > back + 2.0], (np.mean(good), on_box)
 
 
+def test_colours_learned_for_a_robot_that_waits_in_its_corner():
+    """Robot 0 sits in its corner until the robots meet, so its colours cannot be learned before the first
+    contact (the only time both identities are certain from the start corners alone). Once they part,
+    robot 1's colours, learned in time, say which track robot 1 is, so robot 0's colours are learned by
+    elimination: colour identity is on for the rest of the fight, and the tracks never swap."""
+    from roborcv.camera import backproject
+    from roborcv.track import RobotTracker
+    rng = np.random.default_rng(3)
+    cam = synth.standard_cameras(FLOOR, 960, 540, rng)[0]
+    cam.fps = 30.0
+    corners, edges = synth.simulated_clicks(cam, FLOOR, rng)
+    cal = calibrate(cam.name, "sim", cam.width, cam.height, FLOOR, corners, edges, height_prior_m=(1.3, 0.15))
+    bg = synth.render_background(cam, FLOOR)
+    a = synth.SynthPathRobot(0.22, 0.18, 0.06, 1.33, (40, 40, 210), (30, 30, 120),
+                             np.array([[0.0, -0.8, -0.8, 0.8], [1.6, -0.8, -0.8, 0.8], [2.2, -0.07, 0.0, 0.0],
+                                       [2.5, -0.07, 0.0, 0.0], [3.3, -0.7, 0.6, 2.0], [5.0, 0.6, -0.6, 1.0],
+                                       [7.0, -0.5, -0.2, 3.0]]))
+    b = synth.SynthPathRobot(0.22, 0.18, 0.06, 1.33, (210, 160, 40), (120, 90, 30),
+                             np.array([[0.0, 0.8, 0.8, 3.9], [0.8, 0.2, 0.6, 3.0], [1.6, 0.5, -0.3, 3.5],
+                                       [2.2, 0.07, 0.0, 3.1], [2.5, 0.07, 0.0, 3.1], [3.3, 0.7, -0.6, 0.0],
+                                       [5.0, -0.6, 0.6, 2.0], [7.0, 0.5, 0.3, 1.0]]))
+    tr = RobotTracker(cal, bg, np.array([r.state(0.0)[0][0] for r in (a, b)]), 0.04, centroid_z=0.03)
+    swapped, met = [], False
+    for ts, fr in synth.render_frames(cam, bg, [a, b], 0.0, 0.0, 7.0, rng):
+        t = ts - cam.clock_offset
+        o = tr.step(fr, 1 / cam.fps)
+        met |= tr.since_merge < 999
+        for s, r in ((0, a), (1, b)):
+            if np.isfinite(o["uv"][s]).all() and not o["merged"][s]:
+                xy = backproject(cal.theta, o["uv"][s][None], 0.03, cal.cx, cal.cy)[0, :2]
+                if np.linalg.norm(xy - r.state(t)[0][0]) > 0.3:
+                    swapped.append((round(t, 2), s))
+    assert met and tr._llr_ready() and not swapped, (met, tr.ref_n, swapped)
+
+
 def test_lost_robot_does_not_take_a_light_streak():
     """The stage light turns red, which one gain cannot undo, so colours say nothing, and a light streak on
     the rail shows as a robot-sized blob that stays put. Robot 1 is out of sight when the streak appears:

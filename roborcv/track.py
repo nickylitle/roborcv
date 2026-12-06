@@ -706,6 +706,7 @@ class RobotTracker:
             self._learn_clutter(bl, used, meas, dt)
             # learn appearance only from clean, well-separated frames in the usual light
             if not any(merged) and not self.light_changed:
+                self._learn_by_elimination(lab, pixsets, bl, meas)
                 for s in range(2):
                     if pixsets[s] is not None and len(pixsets[s]) > 20:
                         h = lab_hist(lab, pixsets[s])
@@ -1066,6 +1067,34 @@ class RobotTracker:
         v = lab[np.clip(xy[:, 1], 0, H - 1), np.clip(xy[:, 0], 0, W - 1)].astype(int) * bins // 256
         idx = (v[:, 0] * bins + v[:, 1]) * bins + v[:, 2]
         return float(self.floor_bins[idx].mean())
+
+    def _learn_by_elimination(self, lab, pixsets, bl, meas) -> None:
+        """Reference colours are learned before the first contact, while the start corners still say which
+        robot is which. A robot that sits in its corner until then (or a light show at the start) leaves
+        them unfinished, and colour identity stays off all fight: a 3 lb fight's tracks ran swapped for
+        three minutes. Once the robots are apart again, the robot with the better-known colours says which
+        blob it is; the other robot-sized blob, which clearly does not look like it, is the other robot,
+        whichever track is on it. Both are learned from such frames, each off its own start corner. A track
+        that swapped robots in the contact is then put right by the colour checks."""
+        o = int(np.argmax(self.ref_n))              # the robot whose colours are better known
+        if self.ref_n[o] < 15 or min(self.ref_n) >= 60 or self.since_merge < 30 or \
+                any(p is None or len(p) <= 20 for p in pixsets) or any(u is not None for u in self.unproven):
+            return
+        k = min(1.0, float(self.cal.floor_m[0]) / 4.8768)
+        if np.linalg.norm(self.last_xy[0] - self.last_xy[1]) <= 1.0 * k:
+            return
+        hs = [lab_hist(lab, p) for p in pixsets]
+        d = [hist_dist(self.ref_hist[o], h) for h in hs]
+        j = int(np.argmax(d))                       # the track that is not on robot o
+        b = next((b for b in bl if np.allclose([b.cx, b.cy], meas[j])), None)
+        area = b.area * float(self._m2_per_px2(meas[j][None])[0]) if b is not None else 0.0
+        if not (d[1 - j] < 0.35 and d[j] > 0.55 and 0.4 * self.robot_area_m2 <= area <= 2.5 * self.robot_area_m2):
+            return
+        for r, tr_ in ((1 - o, j), (o, 1 - j)):    # robot r is on track tr_
+            if self.ref_n[r] < 60 and np.linalg.norm(self.last_xy[tr_] - self.start_xy[r]) > 0.5 * k:
+                n = self.ref_n[r]
+                self.ref_hist[r] = hs[tr_] if self.ref_hist[r] is None else (self.ref_hist[r] * n + hs[tr_]) / (n + 1)
+                self.ref_n[r] += 1
 
     def _llr_ready(self) -> bool:
         return self.ref_n[0] >= 30 and self.ref_n[1] >= 30
