@@ -24,7 +24,8 @@ import sys
 import time
 from pathlib import Path
 
-ALLOWED = {"process", "clip", "calibrate-auto", "frames", "rpm", "export", "validate", "fights", "summary", "sheet"}
+ALLOWED = {"process", "clip", "calibrate-auto", "frames", "rpm", "export", "validate", "fights", "summary", "sheet",
+           "overlay"}
 SAFE_ARG = re.compile(r"^[A-Za-z0-9_.:\-]+$")
 MAX_ARGS = 40
 
@@ -76,7 +77,7 @@ def run_job(job: dict, root: Path, repo: Path, pull_log: str, timeout_s: int, wo
     status["git_head"] = head.stdout.strip()
     data = root / "data"
     cmd = [sys.executable, "-m", "roborcv.cli", "--data", str(data), job["cmd"], *job.get("args", [])]
-    extra = {"process": ["--export", str(out)], "calibrate-auto": ["--export", str(out)], "frames": ["--out", str(out)], "rpm": ["--out", str(out)], "sheet": ["--out", str(out)],
+    extra = {"process": ["--export", str(out)], "calibrate-auto": ["--export", str(out)], "frames": ["--out", str(out)], "rpm": ["--out", str(out)], "sheet": ["--out", str(out)], "overlay": ["--out", str(out)],
              "clip": ["--out", str(out / "clips")], "export": ["--out", str(out)]}
     cmd += extra.get(job["cmd"], [])
     logf = out / "log.txt"
