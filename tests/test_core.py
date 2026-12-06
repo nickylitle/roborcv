@@ -181,6 +181,15 @@ def test_launch_near_hit_marks_it_invalid():
     flag_launches(out)
     assert hit["result"].diagnostics["valid"] is False and "launch of A" in hit["result"].diagnostics["flags"][0]
     assert far["result"].diagnostics["valid"] is True
+    # one event gathered throws seen at 34.4 and 48.5 s, an AI moment the first explains (35.5 s) and a
+    # commentary claim no seen lift explains (29.0 s): a hit at 41 s, between the throws, is on the floor
+    from roborcv.events import Evidence
+    ev = [Evidence("vision", "launch", t_, 0, 1.0, "lift") for t_ in (34.4, 48.5)] + \
+        [Evidence("moment", "launch", 35.5, 0, 1.0, "THROWN"), Evidence("transcript", "launch", 29.0, 0, 1.0, "flies")]
+    hits = {t_: dict(t=t_, result=SimpleNamespace(diagnostics={"flags": [], "valid": True})) for t_ in (31.0, 41.0, 48.9)}
+    out = SimpleNamespace(record=rec, hits=list(hits.values()), events=[Event("launch", 0, 29.0, 48.5, 0.99, ev)])
+    flag_launches(out)
+    assert [hits[t_]["result"].diagnostics["valid"] for t_ in (31.0, 41.0, 48.9)] == [False, True, False]
 
 
 def test_pipeline_entry_points_exist():

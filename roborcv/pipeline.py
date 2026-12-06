@@ -1070,15 +1070,25 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
     return out
 
 
-def flag_launches(out: "FightResult", min_p: float = 0.5, pad_s: float = 1.0) -> None:
+def flag_launches(out: "FightResult", min_p: float = 0.5, pad_s: float = 1.0, loose_s: float = 3.0) -> None:
     """A robot thrown into the air moves out of the floor plane, so a floor-plane fit of that hit is
     wrong in an unknown direction. Hits near a launch that the evidence supports are marked invalid
-    (kept and shown, never pooled)."""
+    (kept and shown, never pooled). Near means within pad_s of a lift the cameras saw, or within loose_s
+    of a commentary or AI-moment claim that no seen lift explains (their times are loose). One event can
+    gather several throws over 15 s, and the robots are on the floor in between."""
     rec = out.record
     launches = [e for e in out.events if e.kind == "launch" and e.probability >= min_p]
+
+    def near(h_t, e):
+        seen = [x.t for x in e.evidence if x.source == "vision"]
+        loose = [x.t for x in e.evidence if x.source != "vision" and all(abs(x.t - v) > loose_s for v in seen)]
+        if not seen and not loose:
+            return e.t_start - pad_s <= h_t <= e.t_end + pad_s
+        return any(abs(h_t - v) <= pad_s for v in seen) or any(abs(h_t - c) <= loose_s for c in loose)
+
     for h in out.hits:
         for e in launches:
-            if e.t_start - pad_s <= h["t"] <= e.t_end + pad_s:
+            if near(h["t"], e):
                 who = rec.names[e.slot] if e.slot is not None else "a robot"
                 d = h["result"].diagnostics
                 d.setdefault("flags", []).append(
