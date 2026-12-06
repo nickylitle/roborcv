@@ -427,7 +427,7 @@ def check_bump(cal: Calibration, bgs: list, max_rot_deg: float = 3.0) -> tuple[C
 
 
 def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, weight_class: int,
-               window: float = 0.4, scale: float = 0.5, z: float = 0.045) -> list[ViewTrack] | None:
+               window: float = 0.4, scale: float = 0.5, z: float = 0.045, grab: bool = False):
     """Track both robots in a short window of the full-resolution original, with its true timestamps.
 
     Background: the coarse block background nearest the hit, upsampled; frame and background are both
@@ -456,7 +456,7 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     tr = RobotTracker(cal_f, bg, start, ROBOT_AREA_M2[weight_class], centroid_z=z, blur_sigma=1.5 / scale)
     frames = ((t - src.offset_s, stab.warp(t, f) if stab is not None else f)
               for t, f in iter_frames(url, t_hit - window + src.offset_s, t_hit + window + src.offset_s, scale=scale))
-    grab = ContactGrab(tr)
+    grab = ContactGrab(tr) if grab else None       # the contact resolver's view of the window (--contact)
     res = run_tracker(frames, tr, src.recording.camera, on_frame=grab)
     reidentify(res, ref_window=(res.t[0], res.t[0] + 0.15)) if len(res.t) > 10 else None
     views = []
@@ -464,7 +464,7 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
         g = ~res.missing[:, s_] & ~res.merged[:, s_] & np.isfinite(res.uv[:, s_]).all(1) & steady(coarse, res.t)
         views.append(ViewTrack(src.recording.camera, cal_f, res.t, res.uv[:, s_], g, sync_sd_s=src.sync_sd_s,
                                px_sd=1.0, theta=res.theta[:, s_]))
-    return views, grab.window(cal_f, src.recording.camera, res)
+    return views, grab.window(cal_f, src.recording.camera, res) if grab else None
 
 
 PRE_KEEP_S = 0.25     # s of approach kept before each contact: the hit fit's before-contact segment
@@ -825,12 +825,13 @@ def _witness_job(src: "CameraSource", wc: int, t0: float, t1: float, scale: floa
     return wit
 
 
-def _fine_job(src: "CameraSource", coarse: TrackResult, times: list[float], wc: int, window: float) -> dict:
+def _fine_job(src: "CameraSource", coarse: TrackResult, times: list[float], wc: int, window: float,
+              grab: bool = False) -> dict:
     """All 4K hit windows of one camera, in one process (the container and background are reused)."""
     out = {}
     for t in times:
         try:
-            out[t] = fine_views(src, src.recording.url_original, coarse, t, wc, window)
+            out[t] = fine_views(src, src.recording.url_original, coarse, t, wc, window, grab=grab)
         except Exception as e:  # noqa: BLE001
             out[t] = e
     return out
@@ -1155,7 +1156,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             cams = [cam for cam in out.tracks
                     if next(x for x in sources if x.recording.camera == cam).recording.url_original]
             jobs = [(next(x for x in sources if x.recording.camera == cam), out.tracks[cam],
-                     [c["t"] for c in cands], wc, s.hit_window_s) for cam in cams]
+                     [c["t"] for c in cands], wc, s.hit_window_s, contact) for cam in cams]
             for cam, res in zip(cams, run_parallel(_fine_job, jobs)):
                 if isinstance(res, Exception):
                     out.notes.append(f"{cam}: 4K windows failed ({res}); used the proxy")
