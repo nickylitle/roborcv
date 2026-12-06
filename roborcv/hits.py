@@ -24,6 +24,23 @@ from .uncertainty import Quantity, fuse, mass_samples, sample
 
 V_PLAUSIBLE_MPS = 20.0
 UNRESOLVED_NOTE = "unresolved: consistent with no change, read p95 as an upper limit"
+NOT_VALID_NOTE = "not valid"
+
+
+def drop_robot(res: HitResult, slot: int, why: str) -> None:
+    """One robot's numbers in a hit cannot be trusted (it flew, or its track broke), the other's can: that
+    robot's quantities and the pair's are marked not valid (kept and shown, never pooled) and the other
+    robot's stand. With both robots dropped the hit is not valid."""
+    for name, q in res.quantities.items():
+        if name.startswith(f"slot{slot}.") or not name.startswith("slot"):
+            if NOT_VALID_NOTE not in q.notes:
+                q.notes = (f"{NOT_VALID_NOTE}: {why}; " + q.notes).strip("; ")
+    d = res.diagnostics
+    d.setdefault("flags", []).append(why)
+    dropped = d.setdefault("dropped_slots", [])
+    if slot not in dropped:
+        dropped.append(slot)
+    d["valid"] = len(dropped) < 2
 
 
 def is_resolved(dv: np.ndarray, level_chi2: float | None = None) -> bool:
@@ -467,13 +484,12 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
                 if key in q:
                     q[key].notes = (UNRESOLVED_NOTE + "; " + q[key].notes).strip("; ")
     res.diagnostics["unresolved_slots"] = unresolved
-    flags = []
+    res.diagnostics.update(flags=[], valid=True)
+    implausible = {}
     for slot in range(2):
         for k in (f"slot{slot}.speed_pre", f"slot{slot}.speed_post"):
-            if k in q and q[k].median > V_PLAUSIBLE_MPS:
-                flags.append(f"{k} median {q[k].median:.1f} m/s exceeds {V_PLAUSIBLE_MPS:.0f} m/s: airborne or tracking error")
-    res.diagnostics["flags"] = flags
-    res.diagnostics["valid"] = not flags
+            if k in q and q[k].median > V_PLAUSIBLE_MPS and slot not in implausible:
+                implausible[slot] = f"{k} median {q[k].median:.1f} m/s exceeds {V_PLAUSIBLE_MPS:.0f} m/s: airborne or tracking error"
     if 0 in vel and 1 in vel:
         j0 = robot[0]["m"][:, None] * (vel[0]["vpost"] - vel[0]["vpre"])
         j1 = robot[1]["m"][:, None] * (vel[1]["vpost"] - vel[1]["vpre"])
@@ -484,6 +500,8 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         cosang = np.einsum("ij,ij->i", j0, j1) / (n0 * n1)
         q["impulse_opposition"] = Quantity("impulse_opposition", "-", -cosang,
                                            notes=pre + "1 = exactly opposite impulses")
+    for slot, why in implausible.items():
+        drop_robot(res, slot, why)
     res.diagnostics.update(cameras=cams, n_draws=D)
     return res
 

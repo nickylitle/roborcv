@@ -170,27 +170,37 @@ def test_unresolved_velocity_change_is_an_upper_limit():
     assert is_resolved(noise / 2.2 * 1.0 + [4.0, 0.0])
 
 
-def test_launch_near_hit_marks_it_invalid():
+def test_launch_near_hit_drops_the_airborne_robot_only():
+    """A robot in the air is off the floor plane, so its numbers for a hit near a launch are not valid; the
+    robot that stayed down keeps its own (a spinner's recoil hop must not throw away what it did to the other
+    robot). Pair numbers go with the airborne one; a launch of an unknown robot drops the whole hit."""
     from types import SimpleNamespace
-    from roborcv.events import Event
+    from roborcv.events import Event, Evidence
+    from roborcv.hits import HitResult, NOT_VALID_NOTE
     from roborcv.pipeline import flag_launches
+    from roborcv.uncertainty import Quantity
     rec = SimpleNamespace(names=("A", "B"))
-    hit = dict(t=52.7, result=SimpleNamespace(diagnostics={"flags": [], "valid": True}))
-    far = dict(t=20.0, result=SimpleNamespace(diagnostics={"flags": [], "valid": True}))
-    out = SimpleNamespace(record=rec, hits=[hit, far],
-                          events=[Event("launch", 0, 52.4, 57.8, 0.6, [])])
-    flag_launches(out)
-    assert hit["result"].diagnostics["valid"] is False and "launch of A" in hit["result"].diagnostics["flags"][0]
-    assert far["result"].diagnostics["valid"] is True
+
+    def hit(t_):
+        r = HitResult(t_hit=t_, gap=(t_ - 0.01, t_ + 0.01), diagnostics={"flags": [], "valid": True})
+        r.quantities = {k: Quantity(k, "m/s", np.ones(4)) for k in ("slot0.dv", "slot1.dv", "momentum_ratio")}
+        return dict(t=t_, result=r)
+    near, far = hit(52.7), hit(20.0)
+    flag_launches(SimpleNamespace(record=rec, hits=[near, far], events=[Event("launch", 0, 52.4, 57.8, 0.6, [])]))
+    d, q = near["result"].diagnostics, near["result"].quantities
+    assert d["valid"] and d["dropped_slots"] == [0] and "launch of A" in d["flags"][0]
+    assert q["slot0.dv"].notes.startswith(NOT_VALID_NOTE) and q["momentum_ratio"].notes.startswith(NOT_VALID_NOTE)
+    assert q["slot1.dv"].notes == "" and far["result"].diagnostics["flags"] == []
+    unknown = hit(52.7)
+    flag_launches(SimpleNamespace(record=rec, hits=[unknown], events=[Event("launch", None, 52.4, 57.8, 0.6, [])]))
+    assert unknown["result"].diagnostics["valid"] is False
     # one event gathered throws seen at 34.4 and 48.5 s, an AI moment the first explains (35.5 s) and a
     # commentary claim no seen lift explains (29.0 s): a hit at 41 s, between the throws, is on the floor
-    from roborcv.events import Evidence
     ev = [Evidence("vision", "launch", t_, 0, 1.0, "lift") for t_ in (34.4, 48.5)] + \
         [Evidence("moment", "launch", 35.5, 0, 1.0, "THROWN"), Evidence("transcript", "launch", 29.0, 0, 1.0, "flies")]
-    hits = {t_: dict(t=t_, result=SimpleNamespace(diagnostics={"flags": [], "valid": True})) for t_ in (31.0, 41.0, 48.9)}
-    out = SimpleNamespace(record=rec, hits=list(hits.values()), events=[Event("launch", 0, 29.0, 48.5, 0.99, ev)])
-    flag_launches(out)
-    assert [hits[t_]["result"].diagnostics["valid"] for t_ in (31.0, 41.0, 48.9)] == [False, True, False]
+    hits = {t_: hit(t_) for t_ in (31.0, 41.0, 48.9)}
+    flag_launches(SimpleNamespace(record=rec, hits=list(hits.values()), events=[Event("launch", 0, 29.0, 48.5, 0.99, ev)]))
+    assert [hits[t_]["result"].diagnostics.get("dropped_slots", []) for t_ in (31.0, 41.0, 48.9)] == [[0], [], [0]]
 
 
 def test_pipeline_entry_points_exist():

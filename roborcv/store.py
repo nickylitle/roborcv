@@ -108,6 +108,7 @@ def pooled_samples(con: sqlite3.Connection, name: str, robot: str | None = None,
     swapped (identity_p above max_identity_p) are left out: they could be the other robot's numbers."""
     sql = ("SELECT q.samples FROM quantities q JOIN fights f ON f.fight_id = q.fight_id "
            "JOIN hits h ON h.hit_id = q.hit_id WHERE q.name = ? AND h.valid = 1")
+    sql += " AND (q.notes IS NULL OR q.notes NOT LIKE 'not valid%')"    # e.g. that robot was in the air
     if not include_unresolved:
         sql += " AND (q.notes IS NULL OR q.notes NOT LIKE '%unresolved%')"
     args: list = [name]

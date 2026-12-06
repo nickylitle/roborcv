@@ -216,10 +216,10 @@ def export_fight(s, tournament: str, game: str, out: Path, res=None) -> None:
             "SELECT hit_id, t, coarse_dv, cameras, birge_slot0, birge_slot1, valid, flags, contact_s, identity_p "
             "FROM hits WHERE fight_id = ? ORDER BY t", (fid,)):
         qs = {}
-        for name, slot, unit, p5, p50, p95, mean, sd, blob in con.execute(
-                "SELECT name, slot, unit, p5, p50, p95, mean, sd, samples FROM quantities WHERE hit_id = ?", (hid,)):
+        for name, slot, unit, p5, p50, p95, mean, sd, blob, notes in con.execute(
+                "SELECT name, slot, unit, p5, p50, p95, mean, sd, samples, notes FROM quantities WHERE hit_id = ?", (hid,)):
             key = f"slot{slot}.{name}" if slot is not None else name
-            qs[key] = dict(unit=unit, p5=p5, p50=p50, p95=p95, mean=mean, sd=sd)
+            qs[key] = dict(unit=unit, p5=p5, p50=p50, p95=p95, mean=mean, sd=sd, notes=notes or "")
             samples[f"hit{hid}.{key}"] = store.samples_from_blob(blob).astype(np.float32)
         summary["hits"].append(dict(hit_id=hid, t=t, coarse_dv=dv, cameras=json.loads(cams), birge=[b0, b1],
                                     valid=bool(valid), flags=json.loads(flags or "[]"), contact_s=contact_s,

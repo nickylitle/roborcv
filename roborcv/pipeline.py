@@ -19,7 +19,7 @@ from . import audio as audio_mod
 from . import config, events
 from .api import FightRecord, Recording
 from .camera import Calibration, backproject, rodrigues, rotation_to_rvec
-from .hits import ViewTrack, _metres_per_px, contact_gap, fit_hit, harmonize_identities, hit_candidates
+from .hits import ViewTrack, _metres_per_px, contact_gap, drop_robot, fit_hit, harmonize_identities, hit_candidates
 from .identity import contact_segments, label_runs, reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
 from .track import run_tracker as _run_tracker  # noqa: F401
@@ -1477,9 +1477,7 @@ def flag_launches(out: "FightResult", min_p: float = 0.5, pad_s: float = 1.0, lo
     for h in out.hits:
         for e in launches:
             if near(h["t"], e):
-                who = rec.names[e.slot] if e.slot is not None else "a robot"
-                d = h["result"].diagnostics
-                d.setdefault("flags", []).append(
-                    f"launch of {who} at {e.t_start:.1f} s (p {e.probability:.2f}): airborne, floor-plane fit not valid")
-                d["valid"] = False
-                break
+                why = (f"launch of {rec.names[e.slot] if e.slot is not None else 'a robot'} at {e.t_start:.1f} s "
+                       f"(p {e.probability:.2f}): airborne, floor-plane fit not valid")
+                for slot in ([e.slot] if e.slot is not None else [0, 1]):   # the robot that stayed down still counts
+                    drop_robot(h["result"], slot, why)
