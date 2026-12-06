@@ -467,6 +467,9 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     return views, grab.window(cal_f, src.recording.camera, res)
 
 
+PRE_KEEP_S = 0.25     # s of approach kept before each contact: the hit fit's before-contact segment
+
+
 class ContactGrab:
     """What the contact resolver needs from one camera's hit window, kept small enough to send back from
     the camera's process: the foreground around the two robots in each frame where they touch or nearly
@@ -477,6 +480,7 @@ class ContactGrab:
         self.tr, self.ds = tracker, ds
         self.clean: list = []
         self.rows: list = []
+        self.trail: list = []          # the last PRE_KEEP_S of frames before the robots close in
         self.last = np.full((2, 2), np.nan)
         self.shape = (0, 0)
 
@@ -491,18 +495,25 @@ class ContactGrab:
         r = max(self.tr._radius_px(self.last[s], s) for s in range(2))
         sep = float(np.linalg.norm(self.last[0] - self.last[1]))
         fg = o["fg"]
-        if seen.all() and not o["merged"].any() and sep > 3.0 * r:
+        close = sep < 3.0 * r or o["merged"].any()
+        if seen.all() and not close:
             lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
             pix = [_disc_pixels(fg, uv[s], 0.9 * r) for s in range(2)]
             if min(len(p) for p in pix) > 20:
                 self.clean.append((t, uv.copy(), [lab_hist(lab, p) for p in pix]))
-        elif sep < 3.0 * r or o["merged"].any():
-            H, W = fg.shape
-            x0, y0 = (max(0, int(self.last[:, k].min() - 1.6 * r)) for k in (0, 1))
-            x1, y1 = min(W, int(self.last[:, 0].max() + 1.6 * r) + 1), min(H, int(self.last[:, 1].max() + 1.6 * r) + 1)
-            x0, y0 = x0 // self.ds * self.ds, y0 // self.ds * self.ds
-            if x1 - x0 >= 2 * self.ds and y1 - y0 >= 2 * self.ds:
-                self.rows.append((t, x0, y0, fg[y0:y1, x0:x1].copy(), cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2LAB)))
+        H, W = fg.shape
+        x0, y0 = (max(0, int(self.last[:, k].min() - 1.6 * r)) for k in (0, 1))
+        x1, y1 = min(W, int(self.last[:, 0].max() + 1.6 * r) + 1), min(H, int(self.last[:, 1].max() + 1.6 * r) + 1)
+        x0, y0 = x0 // self.ds * self.ds, y0 // self.ds * self.ds
+        if x1 - x0 < 2 * self.ds or y1 - y0 < 2 * self.ds:
+            return
+        row = (t, x0, y0, fg[y0:y1, x0:x1].copy(), cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2LAB))
+        if close:
+            # the approach too, so the hit's before-contact velocity comes from the same positions as the after
+            self.rows += self.trail + [row]
+            self.trail = []
+        else:
+            self.trail = [x for x in self.trail if x[0] > t - PRE_KEEP_S] + [row]
 
     def window(self, calib: Calibration, camera: str, res: TrackResult) -> dict | None:
         """The frames kept, with a colour log-likelihood ratio map (robot 0 over robot 1) per frame when
@@ -582,7 +593,7 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
         r = R["robots"][s]
         xy, ok = np.asarray(r["xy"]), np.asarray(r["ok"]) & np.isfinite(np.asarray(r["xy"])).all(1)
         uv = ref.calib.to_image(np.c_[xy, np.full(len(xy), z)])
-        sd = np.sqrt(np.maximum(np.trace(np.asarray(r["xy_cov"]), axis1=1, axis2=2) / 2, 1e-8))
+        sd = np.sqrt(np.maximum(np.trace(np.asarray(r["xy_cov"]), axis1=1, axis2=2) / 2, 1e-8) + 0.01 ** 2)
         mpp = _metres_per_px(ref.calib, uv, z)
         views[s].append(ViewTrack("contact", ref.calib, t, uv, ok, sync_sd_s=0.004, readout_max_s=0.0,
                                   px_sd=sd / mpp, theta=np.asarray(r["yaw"])))
