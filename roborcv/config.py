@@ -102,7 +102,7 @@ class Settings:
     n_draws: int = 2000                   # Monte Carlo draws per quantity
     coarse_quality: str = "proxy720"      # full-fight pass
     fine_quality: str = "s3path"          # hit windows (4K original, true timestamps)
-    hit_window_s: float = 0.4
+    hit_window_s: float = 0.6      # frames kept around a hit: a contact of up to 0.35 s plus 0.2 s each side
     keep_video: bool = False              # never keep video unless explicitly asked
     min_free_gb: float = 2.0              # refuse to start a temp download below this much free disk
     seed: int = 12345

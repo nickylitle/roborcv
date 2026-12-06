@@ -37,8 +37,15 @@ def is_resolved(dv: np.ndarray, level_chi2: float | None = None) -> bool:
         return False
     k = d.shape[1]
     thr = level_chi2 if level_chi2 is not None else {1: 2.706, 2: 4.605, 3: 6.251}[k]
-    mu = d.mean(0)
-    S = np.atleast_2d(np.cov(d.T)) + np.eye(k) * 1e-12
+    # a few wild draws (a fit that ran off) must not decide it: drop the 5% farthest from the median,
+    # then scale the spread back up by the share of a normal cloud's variance that such a cut removes
+    med = np.median(d, 0)
+    r = np.sqrt((((d - med) / (np.median(np.abs(d - med), 0) * 1.4826 + 1e-12)) ** 2).sum(1))
+    core = d[r <= np.percentile(r, 95)]
+    from scipy.stats import chi2
+    consist = chi2.cdf(chi2.ppf(0.95, k), k + 2) / 0.95
+    mu = core.mean(0)
+    S = np.atleast_2d(np.cov(core.T)) / consist + np.eye(k) * 1e-12
     return float(mu @ np.linalg.solve(S, mu)) >= thr   # no NHRL robot moves across the floor this fast; higher means airborne or a tracking error
 
 
@@ -83,11 +90,18 @@ def _wls(tau: np.ndarray, y: np.ndarray, w: np.ndarray, order: int):
     return coef, cov_unit, chi2, dof
 
 
+ACCEL_SD = 8.0     # m/s2: away from contact only the floor pushes a robot, and tyres grip at about 1 g
+
+
 def _segment_fit(tau: np.ndarray, P: np.ndarray, sig: np.ndarray, max_order: int = 2,
-                 cam: np.ndarray | None = None):
+                 cam: np.ndarray | None = None, accel_sd: float | None = ACCEL_SD):
     """Polynomial fit of one motion segment. With `cam` labels, every camera gets its own
     intercept (each camera sees a slightly different point on the robot), while velocity and
-    acceleration are shared. Returned coef[1] is always the velocity at tau = 0."""
+    acceleration are shared. Returned coef[1] is always the velocity at tau = 0.
+
+    accel_sd: a normal prior (per axis) on the acceleration. The velocity at the impact is an
+    extrapolation into the contact, and a free acceleration fitted to a few noisy frames makes it
+    wild; outside contact a robot cannot accelerate much faster than its tyres grip."""
     n = len(tau)
     if n < 2:
         return None
@@ -104,10 +118,16 @@ def _segment_fit(tau: np.ndarray, P: np.ndarray, sig: np.ndarray, max_order: int
     w = 1.0 / sig ** 2
     sw = np.sqrt(w)[:, None]
     Aw, yw = A * sw, P * sw
+    n_prior = 0
+    if order == 2 and accel_sd:
+        prior = np.zeros((1, A.shape[1]))
+        prior[0, -1] = 2.0 / accel_sd            # the tau^2 coefficient is half the acceleration
+        Aw, yw = np.vstack([Aw, prior]), np.vstack([yw, np.zeros((1, P.shape[1]))])
+        n_prior = 1
     coef, *_ = np.linalg.lstsq(Aw, yw, rcond=None)
     res = yw - Aw @ coef
     chi2 = float((res ** 2).sum())
-    dof = max(2 * (n - A.shape[1]), 0)
+    dof = max(2 * (n + n_prior - A.shape[1]), 0)
     cov_full = np.linalg.pinv(Aw.T @ Aw)
     # re-pack so that index 1 is the velocity, matching the single-camera layout
     v_idx = k
@@ -227,11 +247,15 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             specs: Sequence[Any] = (None, None), n_draws: int = 2000, t_pre: float = 0.20,
             t_post: float = 0.20, post_limits: Sequence[float] | None = None,
             rng: np.random.Generator | None = None, prefer: str | None = None,
-            heights: Sequence[float] | None = None, launch: Sequence[float] | None = None) -> HitResult:
+            heights: Sequence[float] | None = None, launch: Sequence[float] | None = None,
+            max_contact_s: float = 0.35, min_side_s: float = 0.1) -> HitResult:
     """Fit one hit for both robots.
 
     views[slot] is the list of ViewTrack for that robot (one per camera).
-    gap is (last clean frame before contact, first clean frame after), on the fight clock.
+    gap is (last clean frame before contact, first clean frame after), on the fight clock. The impact
+    is placed in the gap (a candidate's time can fall just outside it); velocities come from t_pre
+    before and t_post after it, and at least min_side_s past each edge of the gap. A contact longer than
+    max_contact_s is not fitted: drive forces act all along it.
     post_limits[slot] cuts the post-hit segment (e.g. before the robot reaches a wall).
     prefer names the camera to keep when cameras disagree and no majority settles it (the anchor).
     heights[slot]: each robot's measured height (m, low cameras), replacing the centroid-height prior.
@@ -243,6 +267,10 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
     lo, hi = gap
     if not hi > lo:
         lo, hi = t_hit - 1e-3, t_hit + 1e-3
+    if hi - lo > max_contact_s:
+        res.diagnostics.update(valid=False, flags=[f"contact lasted {hi - lo:.2f} s: a push or a pin, not one impact"])
+        return res
+    t_hit = float(np.clip(t_hit, lo, hi))
     t_hit_draws = rng.uniform(lo, hi, D)
     scale = 1.0 + rng.normal(0.0, floor_sd_m / float(np.mean(floor_m)), D)
 
@@ -270,15 +298,15 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
     for slot in range(2):
         vs = [v for v in views[slot] if v.good.sum() >= 3]
         h_nom = float(np.median(robot[slot]["h"]))
-        lim = post_limits[slot] if post_limits is not None else t_hit + t_post
+        lim = post_limits[slot] if post_limits is not None else max(t_hit + t_post, hi + min_side_s)
         # ---------- nominal per-view and joint fits (statistical error and cross-camera consistency)
         seg_pts = []
         per_view = {}
         for v in vs:
             P = backproject(v.calib.theta, v.uv, h_nom, v.calib.cx, v.calib.cy)[:, :2]
             mpp = _metres_per_px(v.calib, v.uv, h_nom)
-            pre = v.good & (v.t < lo) & (v.t >= t_hit - t_pre)
-            post = v.good & (v.t > hi) & (v.t <= min(lim, t_hit + t_post))
+            pre = v.good & (v.t < lo) & (v.t >= min(t_hit - t_pre, lo - min_side_s))
+            post = v.good & (v.t > hi) & (v.t <= min(lim, max(t_hit + t_post, hi + min_side_s)))
             fp = _segment_fit(v.t[pre] - t_hit, P[pre], v.px_sd * mpp[pre])
             fq = _segment_fit(v.t[post] - t_hit, P[post], v.px_sd * mpp[post])
             if fp and fq:
@@ -331,8 +359,8 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             for d in range(D):
                 th_d = t_hit_draws[d]
                 t = td[d]
-                pre = v.good & (v.t < lo + 1e-9) & (t >= th_d - t_pre)
-                post = v.good & (v.t > hi - 1e-9) & (t <= min(lim, th_d + t_post))
+                pre = v.good & (v.t < lo + 1e-9) & (t >= min(th_d - t_pre, lo - min_side_s))
+                post = v.good & (v.t > hi - 1e-9) & (t <= min(lim, max(th_d + t_post, hi + min_side_s)))
                 fp = _segment_fit(t[pre] - th_d, Pd[d][pre], sig[pre])
                 fq = _segment_fit(t[post] - th_d, Pd[d][post], sig[post])
                 if fp is None or fq is None:
@@ -353,8 +381,8 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             if v.theta is None:
                 continue
             ok = v.good & np.isfinite(v.theta)
-            pre = _yaw_rate(v.t, v.theta, ok & (v.t < lo) & (v.t >= t_hit - t_pre), t_hit_draws, False, rng)
-            post = _yaw_rate(v.t, v.theta, ok & (v.t > hi) & (v.t <= min(lim, t_hit + t_post)), t_hit_draws, True, rng)
+            pre = _yaw_rate(v.t, v.theta, ok & (v.t < lo) & (v.t >= min(t_hit - t_pre, lo - min_side_s)), t_hit_draws, False, rng)
+            post = _yaw_rate(v.t, v.theta, ok & (v.t > hi) & (v.t <= min(lim, max(t_hit + t_post, hi + min_side_s))), t_hit_draws, True, rng)
             if pre is not None and post is not None:
                 om_pre.append(pre)
                 om_post.append(post)
