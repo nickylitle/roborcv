@@ -276,14 +276,16 @@ def headings(patch: np.ndarray, n_ang: int = 72, max_shift: int = 5, min_conf: f
         return cv2.warpAffine(g, M, (n, n))
 
     def match(g, T, chunk=32):
+        import os
         import scipy.fft as sfft
+        nw = int(os.environ.get("ROBORCV_THREADS", "-1"))      # 2 inside a camera process of a fight
         B = np.stack([turn(T, -360.0 * a / n_ang) for a in range(n_ang)])
         B = np.conj(sfft.rfft2((B / (np.linalg.norm(B, axis=(1, 2), keepdims=True) + 1e-9)).astype(np.float32),
-                               workers=-1))
-        Gf = sfft.rfft2(np.asarray(g, np.float32), workers=-1)
+                               workers=nw))
+        Gf = sfft.rfft2(np.asarray(g, np.float32), workers=nw)
         th, cf, sc, sh = np.zeros(len(g)), np.zeros(len(g)), np.zeros(len(g)), np.zeros((len(g), 2))
         for i0 in range(0, len(g), chunk):
-            cc = sfft.irfft2(Gf[i0:i0 + chunk, None] * B[None], s=(n, n), workers=-1)
+            cc = sfft.irfft2(Gf[i0:i0 + chunk, None] * B[None], s=(n, n), workers=nw)
             cc = cc[:, :, win][:, :, :, win].reshape(len(cc), n_ang, -1).astype(float)
             s = cc.max(2)
             j = s.argmax(1)

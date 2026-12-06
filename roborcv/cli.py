@@ -436,7 +436,7 @@ def cmd_rpm(a, s):
 
 def cmd_worker(a, s):
     from .worker import main as worker_main
-    worker_main(a.root, pull=a.pull, poll_s=a.poll)
+    worker_main(a.root, pull=a.pull, poll_s=a.poll, parallel=a.parallel)
 
 
 def cmd_summary(a, s):
@@ -501,7 +501,9 @@ def main(argv=None):
     q = sub.add_parser("export"); q.add_argument("tournament"); q.add_argument("game"); q.add_argument("--out", required=True)
     q.set_defaults(fn=cmd_export)
     q = sub.add_parser("worker"); q.add_argument("--root", default="~/roborcv_work"); q.add_argument("--pull", action="store_true")
-    q.add_argument("--poll", type=float, default=5.0); q.set_defaults(fn=cmd_worker)
+    q.add_argument("--poll", type=float, default=5.0)
+    q.add_argument("--parallel", type=int, default=None, help="fights at once (default: from the core count)")
+    q.set_defaults(fn=cmd_worker)
     q = sub.add_parser("clip"); q.add_argument("tournament"); q.add_argument("game")
     q.add_argument("--times", nargs="*", type=float, help="fight-clock seconds (default: hits found by `process`)")
     q.add_argument("--pad", type=float, default=0.6); q.add_argument("--cameras", nargs="*")

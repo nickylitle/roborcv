@@ -256,6 +256,7 @@ def pool_size(n_jobs: int) -> int:
 
 def _child_init() -> None:
     cv2.setNumThreads(2)            # the camera processes already run side by side
+    os.environ["ROBORCV_THREADS"] = "2"
 
 
 def _call(fn, args: tuple):
@@ -382,11 +383,18 @@ def settle_labels(out: "FightResult") -> None:
                      f"the other way round")
 
 
+def _misfit(tr: TrackResult) -> bool:
+    """The per-fight check found that the event calibration does not fit this fight's cage edges."""
+    return "does not fit" in str(tr.meta.get("bump", {}).get("fight", {}).get("reason", ""))
+
+
 def pick_anchor(cams: list[str], calibs: dict, tracks: dict | None = None) -> str:
     """The reference camera for the multi-camera checks: among calibrations that were checked by eye
     (shipped in the repo) if there are any, one of the known high views (auto-calibrated low cameras can
     report a wrong height), the one that saw both robots apart most often; otherwise the highest camera."""
     pool = [c for c in cams if "checked" in calibs[c].notes] or cams
+    if tracks is not None:            # nor one whose calibration does not fit this fight's cage edges
+        pool = [c for c in pool if not _misfit(tracks[c])] or pool
     high = [c for c in pool if config.short_camera_name(c) in ANCHOR_PREFERENCE]
     if high:
         if tracks is None:

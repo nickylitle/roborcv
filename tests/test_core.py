@@ -350,3 +350,31 @@ def test_lost_robot_never_settles_on_the_parked_house_bot(lit_from_start):
     if lit_from_start:
         assert not on_box, on_box
     assert np.mean(good) > 0.9 and not [t for t in on_box if t > back + 2.0], (np.mean(good), on_box)
+
+
+def test_worker_runs_jobs_side_by_side(tmp_path, monkeypatch):
+    """The laptop worker runs several jobs at once, refuses bad ones, and files every job as done."""
+    import json
+    import threading
+    import time as _t
+    from roborcv import worker
+    live, peak, lock = [0], [0], threading.Lock()
+
+    def fake(job, root, repo, pull_log, timeout_s, workers=None):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        _t.sleep(0.4)
+        with lock:
+            live[0] -= 1
+        return dict(id=job["id"], exit_code=0)
+
+    monkeypatch.setattr(worker, "run_job", fake)
+    (tmp_path / "inbox").mkdir()
+    for i in range(3):
+        (tmp_path / "inbox" / f"j{i}.json").write_text(json.dumps({"id": f"j{i}", "cmd": "process", "args": ["a", "b"]}))
+    (tmp_path / "inbox" / "bad.json").write_text(json.dumps({"id": "bad", "cmd": "rm", "args": []}))
+    worker.main(str(tmp_path), poll_s=0.05, once=True, parallel=2)
+    assert peak[0] == 2
+    assert sorted(f.name for f in (tmp_path / "inbox" / "done").glob("*.json")) == ["bad.json", "j0.json", "j1.json", "j2.json"]
+    assert (tmp_path / "outbox" / "rejected_bad.json").exists()
