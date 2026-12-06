@@ -212,8 +212,8 @@ def export_fight(s, tournament: str, game: str, out: Path, res=None) -> None:
     row = con.execute("SELECT * FROM fights WHERE fight_id = ?", (fid,)).fetchone()
     summary = dict(fight=dict(zip(cols, row)) if row else None, hits=[], events=[])
     samples = {}
-    for hid, t, dv, cams, b0, b1, valid, flags, contact_s, identity_p in con.execute(
-            "SELECT hit_id, t, coarse_dv, cameras, birge_slot0, birge_slot1, valid, flags, contact_s, identity_p "
+    for hid, t, dv, cams, b0, b1, valid, flags, contact_s, identity_p, per_view in con.execute(
+            "SELECT hit_id, t, coarse_dv, cameras, birge_slot0, birge_slot1, valid, flags, contact_s, identity_p, per_view "
             "FROM hits WHERE fight_id = ? ORDER BY t", (fid,)):
         qs = {}
         for name, slot, unit, p5, p50, p95, mean, sd, blob, notes in con.execute(
@@ -223,7 +223,7 @@ def export_fight(s, tournament: str, game: str, out: Path, res=None) -> None:
             samples[f"hit{hid}.{key}"] = store.samples_from_blob(blob).astype(np.float32)
         summary["hits"].append(dict(hit_id=hid, t=t, coarse_dv=dv, cameras=json.loads(cams), birge=[b0, b1],
                                     valid=bool(valid), flags=json.loads(flags or "[]"), contact_s=contact_s,
-                                    identity_p=identity_p, quantities=qs))
+                                    identity_p=identity_p, per_view=json.loads(per_view or "{}"), quantities=qs))
     for kind, slot, robot, t0, t1, p, ev in con.execute(
             "SELECT kind, slot, robot, t_start, t_end, probability, evidence_json FROM events WHERE fight_id = ? "
             "ORDER BY t_start", (fid,)):
