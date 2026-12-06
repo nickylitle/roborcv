@@ -382,6 +382,7 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
     return res
 
 
+NO_PICTURE = "no picture: every keyframe is flat"
 KNOCK_S = 0.15       # around a knock the picture shakes and the turned-back view is not yet right
 
 
@@ -599,7 +600,7 @@ def _witness_job(src: "CameraSource", wc: int, t0: float, t1: float, scale: floa
     f0, f1 = max(0.0, t0 + src.offset_s), t1 + src.offset_s
     samples = keyframe_samples(src.path, f0, f1, scale)
     if all(float(f.std()) <= 4.0 for _, f in samples):
-        raise RuntimeError("no picture: the video is black or one flat grey all fight")
+        raise RuntimeError(NO_PICTURE)
     stab, stab_notes = stabilize(samples, cal, video=(src.path, scale))
     unseen = None
     if stab is not None:
@@ -929,7 +930,9 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             jobs = [(x, wc, -1.0, dur + post_s, scale, ref.t, ref.motion, fused, 2 * z_nom) for x in low]
             for src, res in zip(low, run_parallel(_witness_job, jobs)):
                 if isinstance(res, Exception):
-                    out.notes.append(f"{src.recording.camera}: witness failed ({res})")
+                    out.notes.append(f"{src.recording.camera}: no picture (the video is black or flat all fight); "
+                                     f"not used" if NO_PICTURE in str(res) else
+                                     f"{src.recording.camera}: witness failed ({res})")
                     continue
                 out.witnesses[src.recording.camera] = res
                 out.notes += res.notes
