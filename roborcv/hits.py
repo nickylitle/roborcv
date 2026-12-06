@@ -491,6 +491,11 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         for k in (f"slot{slot}.speed_pre", f"slot{slot}.speed_post"):
             if k in q and q[k].median > V_PLAUSIBLE_MPS and slot not in implausible:
                 implausible[slot] = f"{k} median {q[k].median:.1f} m/s exceeds {V_PLAUSIBLE_MPS:.0f} m/s: airborne or tracking error"
+        # an interval reaching far past anything physical says nothing (Torrent v Blue Cheese 4.0 s: Blue Cheese
+        # barely moved on video, measured 16 [4, 277] m/s while Torrent flew over it)
+        k = f"slot{slot}.dv"
+        if k in q and slot not in implausible and q[k].summary()["p95"] > 3 * V_PLAUSIBLE_MPS:
+            implausible[slot] = f"{k} reaches {q[k].summary()['p95']:.0f} m/s at p95: too uncertain to use, the track likely slipped"
     if 0 in vel and 1 in vel:
         j0 = robot[0]["m"][:, None] * (vel[0]["vpost"] - vel[0]["vpre"])
         j1 = robot[1]["m"][:, None] * (vel[1]["vpost"] - vel[1]["vpre"])
