@@ -64,11 +64,17 @@ class Blob:
 
 
 def foreground(frame: np.ndarray, bg: np.ndarray, mask: np.ndarray | None, k_sigma: float = 5.0,
-               min_thresh: float = 18.0, blur_sigma: float = 0.0) -> tuple[np.ndarray, float]:
+               min_thresh: float = 18.0, blur_sigma: float = 0.0, tol_px: int = 0) -> tuple[np.ndarray, float]:
+    """tol_px: a pixel only counts as changed if it differs from every background pixel within that
+    reach (a knocked camera turned back into its reference view is only aligned to a pixel or two)."""
     if blur_sigma > 0:
         frame = cv2.GaussianBlur(frame, (0, 0), blur_sigma)
         bg = cv2.GaussianBlur(bg, (0, 0), blur_sigma)
-    d = cv2.absdiff(frame, bg)
+    if tol_px > 0:
+        k = np.ones((2 * tol_px + 1, 2 * tol_px + 1), np.uint8)
+        d = cv2.max(cv2.subtract(frame, cv2.dilate(bg, k)), cv2.subtract(cv2.erode(bg, k), frame))
+    else:
+        d = cv2.absdiff(frame, bg)
     if d.ndim == 3:
         d = d.max(axis=2)
     vals = d[mask] if mask is not None else d.ravel()
@@ -427,6 +433,8 @@ class RobotTracker:
         # floor position where a lost track picked up a blob away from where it vanished, until the
         # track has travelled from there: a robot drives, a look-alike piece of the scenery does not
         self.unproven: list[np.ndarray | None] = [None, None]
+        self.fg_tol = 0                              # alignment slack in px (a knocked, turned-back camera)
+        self.prefight_s = 0.0                        # seconds of video before the fight starts (set by the caller)
 
     def _split_merged(self, b: Blob, lab: np.ndarray, pred: np.ndarray) -> list[np.ndarray]:
         h0, h1 = self.hist
@@ -461,7 +469,7 @@ class RobotTracker:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
         mo = self._motion(gray)
         self._hold_pins(mo, dt)
-        fg, _ = foreground(frame, self.bg, self.mask, blur_sigma=self.blur)
+        fg, _ = foreground(frame, self.bg, self.mask, blur_sigma=self.blur, tol_px=self.fg_tol)
         fg_block = fg
         # a robot that stops for long enough sinks into the rolling background and vanishes (exactly the
         # dead or stuck robots that matter). Where something stood still this block, and around a robot
@@ -475,7 +483,7 @@ class RobotTracker:
                 cx, cy = (int(round(v)) for v in self.kf[s_].x[:2])
                 cv2.circle(near.view(np.uint8), (cx, cy), r, 1, -1)
             if near.any():
-                fg_g, _ = foreground(frame, self.bg_global, self.mask, blur_sigma=self.blur)
+                fg_g, _ = foreground(frame, self.bg_global, self.mask, blur_sigma=self.blur, tol_px=self.fg_tol)
                 fg = fg | (fg_g & near)
         bl = blobs(fg, self.min_area)
         # the house bot (Fluffy / Flo, about 0.32 m2) is far larger than any robot of the class: it is
@@ -528,7 +536,9 @@ class RobotTracker:
             # that stopped at the pin.
             clut = np.array([self._on_clutter(b.pixels) for b in bl])
             old = np.array([fg_block[b.pixels[:, 1].astype(int), b.pixels[:, 0].astype(int)].mean() < 0.5 for b in bl])
-            veto = np.zeros((2, len(bl)), bool)
+            # nor may a track that is still following its robot step onto it: in a scrum beside a parked
+            # house bot or a blinking hazard box, the track would stay on the scenery when the robots leave
+            veto = np.tile(clut, (2, 1))
             for s_ in range(2):
                 if self.pin[s_] is not None:
                     pin_xy = backproject(self.cal.theta, self.pin[s_][None], self.z, self.cal.cx, self.cal.cy)[0, :2]
@@ -654,9 +664,10 @@ class RobotTracker:
                 for s in range(2):
                     if pixsets[s] is not None and len(pixsets[s]) > 20:
                         h = lab_hist(lab, pixsets[s])
-                        away = np.linalg.norm(self.last_xy[s] - self.start_xy[s]) > 0.5
-                        apart = np.linalg.norm(self.last_xy[0] - self.last_xy[1]) > 1.0
-                        if self.ref_n[s] < 60 and away and apart and self.since_merge >= 999:
+                        k = min(1.0, float(self.cal.floor_m[0]) / 4.8768)   # an 8 ft cage is half the size
+                        away = np.linalg.norm(self.last_xy[s] - self.start_xy[s]) > 0.5 * k
+                        apart = np.linalg.norm(self.last_xy[0] - self.last_xy[1]) > 1.0 * k
+                        if self.ref_n[s] < 60 and away and apart and self.since_merge >= 999 and self.unproven[s] is None:
                             # still sure which robot is which (no contact yet), and off the coloured
                             # corner zone, whose tint would otherwise end up in the robot's colour model
                             self.ref_hist[s] = h if self.ref_hist[s] is None else \
@@ -839,7 +850,9 @@ class RobotTracker:
             if np.nanmin(np.linalg.norm(at - xy, axis=1)) > 0.45:
                 c = (b.pixels / 4).astype(int)
                 seen[c[:, 1], c[:, 0]] = True
-        self.clutter = np.clip(self.clutter + np.where(seen, dt, -0.05 * dt), 0.0, 2 * self.CLUTTER_S)
+        # before the fight starts the robots sit on their start squares: anything else that shows is scenery
+        gain = 2 * self.CLUTTER_S if self.clock < self.prefight_s else dt
+        self.clutter = np.clip(self.clutter + np.where(seen, gain, -0.05 * dt), 0.0, 2 * self.CLUTTER_S)
 
     def _eliminate(self, bl, used, meas, pixsets, merged, e, lab, clut, jumped) -> None:
         """Follow the blobs no robot track took. If one robot is tracked and the other has been lost for

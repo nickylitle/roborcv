@@ -378,3 +378,58 @@ def test_worker_runs_jobs_side_by_side(tmp_path, monkeypatch):
     assert peak[0] == 2
     assert sorted(f.name for f in (tmp_path / "inbox" / "done").glob("*.json")) == ["bad.json", "j0.json", "j1.json", "j2.json"]
     assert (tmp_path / "outbox" / "rejected_bad.json").exists()
+
+
+def test_knocked_camera_is_turned_back_into_one_view():
+    """A camera knocked 3 degrees mid-fight: the knock is found and its frames line up with the rest."""
+    import cv2
+    from roborcv.camera import Calibration, rodrigues, rotation_to_rvec
+    from roborcv.pipeline import stabilize
+    rng = np.random.default_rng(5)
+    cam0 = synth.standard_cameras(FLOOR, 640, 360, rng)[1]
+    R0 = rodrigues(cam0.theta[3:6])
+    C = -R0.T @ cam0.theta[6:9]
+    a = np.radians(3.0)
+    R1 = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]]) @ R0
+    cam1 = synth.SynthCamera("Red", np.r_[cam0.theta[:3], rotation_to_rvec(R1), -R1 @ C], 640, 360)
+    bg0, bg1 = synth.render_background(cam0, FLOOR), synth.render_background(cam1, FLOOR)
+    noisy = lambda im: np.clip(im + rng.normal(0, 2.0, im.shape), 0, 255).astype(np.uint8)
+    samples = [(float(t), noisy(bg0 if t < 15 else bg1)) for t in range(40)]
+    cal0 = Calibration("Red", "sim", 640, 360, cam0.theta.copy(), np.eye(9) * 1e-6, FLOOR, 1.0, 20)
+    stab, notes = stabilize(samples, cal0)
+    assert stab is not None and len(stab.cuts) == 1 and 14 < stab.cuts[0] < 15, notes
+    floor = stab.cal.floor_mask(360, 640, 0.1) & stab.seen(5.0, 360, 640)
+    before = np.abs(bg0.astype(int) - bg1.astype(int)).max(2)[floor].mean()
+    after = np.abs(stab.warp(5.0, bg0).astype(int) - bg1.astype(int)).max(2)[floor].mean()
+    assert after < 0.25 * before and after < 3.0, (before, after)
+
+
+def test_relabelling_uses_stretches_where_one_robot_is_lost():
+    """After a scrum one track is lost and the other carries the wrong robot until they swap back:
+    the colours of the lone robot alone must correct that stretch."""
+    from roborcv.identity import reidentify
+    from roborcv.track import SIG_BINS, TrackResult
+    t = np.arange(0, 9, 1 / 30)
+    F = len(t)
+    looks = np.zeros((2, SIG_BINS))
+    looks[0, :10], looks[1, 40:50] = 0.1, 0.1
+    on = np.zeros(F, int)                            # which robot slot 0 is on (slot 1 holds the other)
+    on[(t >= 3.5) & (t < 6.0)] = 1
+    rng = np.random.default_rng(1)
+    app = np.stack([looks[on], looks[1 - on]], 1) + rng.uniform(0, 0.01, (F, 2, SIG_BINS))
+    app /= app.sum(-1, keepdims=True)
+    merged = np.zeros((F, 2), bool)
+    missing = np.zeros((F, 2), bool)
+    merged[(t >= 3.0) & (t < 3.5)] = True
+    merged[(t >= 6.0) & (t < 6.5)] = True
+    missing[(t >= 3.5) & (t < 6.0), 1] = True
+    app[merged | missing] = 0
+    uv = np.stack([np.c_[100 + 10 * t, 100 + 0 * t], np.c_[300 + 0 * t, 200 + 5 * t]], 1)
+    z2, z = np.zeros((F, 2)), np.zeros(F)
+    tr = TrackResult("cam", t, uv, z2 + 400, merged, missing, z2, z2 + 1, np.zeros((F, 2, 2)), z2, z, z, np.zeros((F, 2)),
+                     z, 640, 360, app=app)
+    i = int(np.argmin(np.abs(t - 5.0)))
+    near = lambda h, k: np.abs(h - looks[k] / looks[k].sum()).sum()
+    assert near(tr.app[i, 0], 1) < near(tr.app[i, 0], 0)                 # slot 0 holds robot 1 here
+    reidentify(tr, ref_window=(0.3, 2.5))
+    assert near(tr.app[i, 1], 1) < near(tr.app[i, 1], 0) and tr.missing[i, 0]   # now slot 1 does

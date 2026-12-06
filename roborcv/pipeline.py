@@ -18,7 +18,7 @@ import numpy as np
 from . import audio as audio_mod
 from . import config, events
 from .api import FightRecord, Recording
-from .camera import Calibration, backproject
+from .camera import Calibration, backproject, rodrigues, rotation_to_rvec
 from .hits import ViewTrack, contact_gap, fit_hit, harmonize_identities, hit_candidates
 from .identity import contact_segments, label_runs, reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
@@ -62,10 +62,8 @@ class FightResult:
 
 # ---------------------------------------------------------------- backgrounds
 
-def block_backgrounds(path: str, t0: float, t1: float, scale: float, block_s: float = 10.0,
-                      half_window_s: float = 25.0, sample_dt: float = 1.0) -> list[tuple[float, np.ndarray]]:
-    """Rolling median backgrounds: debris piles up and floors get cut during a fight, so a single
-    background for the whole fight drifts. One background per block, from samples within +-half_window_s."""
+def keyframe_samples(path: str, t0: float, t1: float, scale: float, sample_dt: float = 1.0) -> list:
+    """One keyframe per sample_dt (file time, frame)."""
     samples = []
     next_t = -np.inf
     for t, f in iter_frames(path, t0, t1, scale=scale, keyframes_only=True):
@@ -74,38 +72,221 @@ def block_backgrounds(path: str, t0: float, t1: float, scale: float, block_s: fl
             next_t = t + sample_dt
     if not samples:
         raise RuntimeError(f"no frames read from {path}")
+    return samples
+
+
+def block_backgrounds(path: str, t0: float, t1: float, scale: float, block_s: float = 10.0,
+                      half_window_s: float = 25.0, sample_dt: float = 1.0, samples: list | None = None,
+                      exclude: list | None = None) -> list[tuple[float, np.ndarray]]:
+    """Rolling median backgrounds: debris piles up and floors get cut during a fight, so a single
+    background for the whole fight drifts. One background per block, from samples within +-half_window_s.
+    exclude: per sample, the pixels to leave out (or None), such as what a knocked camera did not see."""
+    samples = samples or keyframe_samples(path, t0, t1, scale, sample_dt)
     ts = np.array([s[0] for s in samples])
     out = []
     for c in np.arange(t0 + block_s / 2, t1 + block_s, block_s):
         idx = np.nonzero(np.abs(ts - c) <= half_window_s)[0]
         if len(idx) < 9:
             idx = np.argsort(np.abs(ts - c))[:9]
-        out.append((float(c), median_background([samples[i][1] for i in idx])))
+        ex = None
+        if exclude is not None and any(exclude[i] is not None for i in idx):
+            none = np.zeros(samples[0][1].shape[:2], bool)
+            ex = [none if exclude[i] is None else exclude[i] for i in idx]
+        out.append((float(c), median_background([samples[i][1] for i in idx], exclude=ex)))
     return out
+
+
+class Stabilizer:
+    """A camera knocked during the fight (or re-aimed since it was calibrated), put back into one view.
+
+    The keyframes are cut where the image jumps; each stable stretch gets its own pose (turned about the
+    camera's centre until the floor boundary sits on the image's edges), and every frame is turned into
+    the pose of the longest stretch. The tracker then sees a still camera with one calibration."""
+
+    def __init__(self, cuts: list[float], cals: list[Calibration], ref: int, fixes: list | None = None):
+        self.cuts, self.cals, self.ref = cuts, cals, ref
+        self.fixes = fixes or [None] * len(cals)       # residual_flow corrections per stretch
+        self._maps: dict = {}
+
+    @property
+    def cal(self) -> Calibration:
+        return self.cals[self.ref]
+
+    def stretch(self, t: float) -> int:
+        return int(np.searchsorted(self.cuts, t, side="right"))
+
+    def _map(self, i: int, w: int, h: int) -> tuple[np.ndarray, np.ndarray]:
+        key = (i, w, h)
+        if key not in self._maps:
+            from .camera import apply_flow, view_map
+            mx, my = view_map(self.cal.scaled(w, h), self.cals[i].scaled(w, h))
+            if self.fixes[i] is not None:
+                mx, my = apply_flow(mx, my, self.fixes[i])
+            self._maps[key] = (mx, my)
+        return self._maps[key]
+
+    def warp(self, t: float, frame: np.ndarray) -> np.ndarray:
+        i = self.stretch(t)
+        if i == self.ref:
+            return frame
+        h, w = frame.shape[:2]
+        mx, my = self._map(i, w, h)
+        return cv2.remap(frame, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+
+    def seen(self, t: float, h: int, w: int) -> np.ndarray | None:
+        """Pixels of the reference view that the camera saw at file time t (None: all of them)."""
+        i = self.stretch(t)
+        if i == self.ref:
+            return None
+        key = ("seen", i, w, h)
+        if key not in self._maps:
+            mx, my = self._map(i, w, h)
+            m = (mx >= 1) & (mx <= w - 2) & (my >= 1) & (my <= h - 2)
+            self._maps[key] = cv2.erode(m.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+        return self._maps[key]
+
+    def turn(self, samples: list) -> tuple[list, list]:
+        """Samples (file time, frame) turned into the reference view, and the pixels each did not see."""
+        h, w = samples[0][1].shape[:2]
+        unseen = [self.seen(t, h, w) for t, _ in samples]
+        return [(t, self.warp(t, f)) for t, f in samples], [None if m is None else ~m for m in unseen]
+
+    def own_backgrounds(self, path: str, scale: float, samples: list, unseen: list, min_samples: int = 20) -> dict:
+        """Backgrounds of each stretch long enough to have its own, from its own (turned) samples only:
+        a turn about the lens leaves a pixel or two of misalignment, and more on tall scenery near the
+        camera (the mount pivots off the lens), which another stretch's background would show as change."""
+        out = {}
+        for k in range(len(self.cals)):
+            idx = [i for i, (t, _) in enumerate(samples) if self.stretch(t) == k]
+            if len(idx) >= min_samples:
+                out[k] = block_backgrounds(path, samples[idx[0]][0], samples[idx[-1]][0], scale,
+                                           samples=[samples[i] for i in idx], exclude=[unseen[i] for i in idx])
+        return out
+
+
+def _turn_deg(a: Calibration, b: Calibration) -> float:
+    return float(np.degrees(np.linalg.norm(rotation_to_rvec(rodrigues(a.theta[3:6]) @ rodrigues(b.theta[3:6]).T))))
+
+
+def stabilize(samples: list, cal: Calibration, jump_px: float = 1.0,
+              video: tuple[str, float] | None = None) -> tuple["Stabilizer | None", list[str]]:
+    """Find where a camera's image jumps (phase correlation of keyframes against the start of the current
+    stable stretch, at 320 px wide), fit the longest stretch's pose to the cage's edges, and register
+    every other stretch to it by matching the scenery (a turn about the camera's centre). video=(path,
+    scale) times each knock to the frame. Returns (Stabilizer, or None if the camera is steady and its
+    calibration fits, notes)."""
+    from .camera import refine_from_edges, reregister, residual_flow, search_rotation
+
+    def small(f):
+        h = int(round(320 * f.shape[0] / f.shape[1]))
+        return np.float32(cv2.cvtColor(cv2.resize(f, (320, h), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY))
+
+    g = [small(f) for _, f in samples]
+    # a dropped feed (black or frozen-grey frames) is no view at all: it starts no stretch and joins no median
+    view = [float(x.std()) > 4.0 for x in g]
+    if not any(view):
+        return None, []
+    samples = [x for x, v in zip(samples, view) if v]
+    g = [x for x, v in zip(g, view) if v]
+    win = cv2.createHanningWindow(g[0].shape[::-1], cv2.CV_32F)
+    starts = [0]
+    for i in range(1, len(g)):
+        (dx, dy), r = cv2.phaseCorrelate(g[starts[-1]], g[i], win)
+        if np.hypot(dx, dy) > jump_px and r > 0.2:
+            starts.append(i)
+    bounds = starts + [len(samples)]
+    meds = [median_background([f for _, f in samples[a:b]]) for a, b in zip(bounds[:-1], bounds[1:])]
+    ref = int(np.argmax(np.diff(bounds)))
+    turned, _ = search_rotation(cal, meds[ref])
+    c = turned if turned is not None else cal
+    fit, _ = refine_from_edges(c, meds[ref])
+    c = fit if fit is not None else c
+    notes = []
+    if turned is not None:
+        notes.append(f"camera re-aimed since its calibration: turned {_turn_deg(c, cal):.1f} deg to fit this "
+                     f"fight's cage edges")
+    if len(meds) == 1:
+        return (Stabilizer([], [c], 0), notes) if turned is not None else (None, notes)
+    cals, how = [], []
+    for k, m in enumerate(meds):
+        if k == ref:
+            cals.append(c)
+            continue
+        reg = reregister(c, meds[ref], m, max_rot_deg=15.0)
+        cals.append(reg.calibration if reg.ok else c)
+        how.append(f"{reg.rotation_deg:.1f} deg" if reg.ok else f"not measured ({reg.reason})")
+    # what a turn about the lens leaves (the mount pivots off the lens): a smooth shift field per stretch
+    stab = Stabilizer([0.5 * (samples[i - 1][0] + samples[i][0]) for i in starts[1:]], cals, ref)
+    h, w = meds[ref].shape[:2]
+    floor = c.floor_mask(h, w, -0.10)
+    fixes, left = [], []
+    for k, m in enumerate(meds):
+        t_k = samples[bounds[k]][0]
+        seen = stab.seen(t_k, h, w)
+        coef, inf = (None, {}) if k == ref else residual_flow(meds[ref], stab.warp(t_k, m), floor & seen)
+        fixes.append(coef)
+        if coef is not None:
+            left.append(f"{inf['shift_px_max']:.1f} px")
+    cuts = []
+    for j, i in enumerate(starts[1:]):
+        ta, tb = samples[i - 1][0], samples[i][0]
+        cut = 0.5 * (ta + tb)
+        if video is not None:
+            path, scale = video
+            g0 = g[starts[j]]
+            jump = np.hypot(*cv2.phaseCorrelate(g0, g[i], win)[0])
+            for t, f in iter_frames(path, ta, tb, scale=320.0 / (samples[0][1].shape[1] / scale)):
+                if np.hypot(*cv2.phaseCorrelate(g0, small(f), win)[0]) > 0.5 * jump:
+                    cut = t
+                    break
+        cuts.append(cut)
+    notes.append(f"camera knocked during the fight at {', '.join(f'{t:.1f} s' for t in cuts)} (file time), turned "
+                 f"{', '.join(how)}" + (f" and shifted up to {', '.join(left)} by the mount" if left else "")
+                 + "; every stretch turned back into one view")
+    return Stabilizer(cuts, cals, ref, fixes), notes
 
 
 class _SwitchingBackgroundTracker(RobotTracker):
     """RobotTracker whose background follows the rolling block backgrounds."""
 
-    def __init__(self, bgs, *a, **k):
+    def __init__(self, bgs, *a, seen=None, stretch=None, own=None, **k):
         super().__init__(*a, bg=bgs[0][1], **k)
         self.bgs = bgs
-        self._centres = np.array([c for c, _ in bgs])
+        self._seen = seen               # file time -> pixels a knocked camera saw then (None: all)
+        self._stretch = stretch         # file time -> stable stretch of a knocked camera
+        self._lists = {None: bgs, **(own or {})}       # stretch -> its own block backgrounds
+        self._base_mask = self.mask
+        self._seen_now = None
+        self._key = None
+        self._centres = {k_: np.array([c for c, _ in v]) for k_, v in self._lists.items()}
+        self._globals = {k_: np.median(np.stack([b for _, b in v]), axis=0).astype(v[0][1].dtype) if len(v) >= 3
+                         else None for k_, v in self._lists.items()}
         self.t_now = bgs[0][0]
         self._parked: dict[int, np.ndarray] = {}
-        if len(bgs) >= 3:
-            self.bg_global = np.median(np.stack([b for _, b in bgs]), axis=0).astype(bgs[0][1].dtype)
+        self.bg_global = self._globals[None]
 
     def step_at(self, t: float, frame: np.ndarray, dt: float, full: np.ndarray | None = None) -> dict:
-        i = int(np.argmin(np.abs(self._centres - t)))
-        self.bg = self.bgs[i][1]
+        if self._seen is not None:
+            m = self._seen(t)
+            if m is not self._seen_now:
+                self._seen_now = m
+                self.mask = self._base_mask if m is None else (self._base_mask & m)
+        if self._stretch is not None:
+            k_ = self._stretch(t)
+            self._key = k_ if k_ in self._lists else None
+            # a short stretch borrows backgrounds turned in from the others: allow their misalignment
+            self.fg_tol = 2 if self._key is None and self._seen_now is not None else 0
+        key = self._key
+        i = int(np.argmin(np.abs(self._centres[key] - t)))
+        self.bg = self._lists[key][i][1]
+        self.bg_global = self._globals[key]
         if self.bg_global is not None:
-            if i not in self._parked:
+            if (key, i) not in self._parked:
                 # where this block's background differs from the whole fight's, something stood still
                 # for much of the block: a stopped robot that the block background has swallowed
                 fg, _ = foreground(self.bg, self.bg_global, self.mask, blur_sigma=self.blur)
-                self._parked[i] = cv2.dilate(fg.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
-            self.parked = self._parked[i]
+                self._parked[(key, i)] = cv2.dilate(fg.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+            self.parked = self._parked[(key, i)]
         return self.step(frame, dt, full)
 
 
@@ -117,12 +298,22 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
     w, h = int(round(info.width * scale)), int(round(info.height * scale))
     cal_s = cal.scaled(w, h) if (cal.width, cal.height) != (w, h) else cal
     f0, f1 = t_start + src.offset_s, t_end + src.offset_s
-    bgs = block_backgrounds(src.path, max(0.0, f0), f1, scale)
+    samples = keyframe_samples(src.path, max(0.0, f0), f1, scale)
+    stab, stab_notes = stabilize(samples, cal_s, video=(src.path, scale))
+    unseen, own = None, {}
+    if stab is not None:
+        cal_s = stab.cal
+        samples, unseen = stab.turn(samples)
+        own = stab.own_backgrounds(src.path, scale, samples, unseen)
+    bgs = block_backgrounds(src.path, max(0.0, f0), f1, scale, samples=samples, exclude=unseen)
     cal_s, bump = check_bump(cal_s, bgs)
     zp = config.league()["priors"]["centroid_height_m"][weight_class]
     z = 0.5 * (zp["low"] + zp["high"])
     tr = _SwitchingBackgroundTracker(bgs, cal_s, start_xy=start_xy, robot_area_m2=ROBOT_AREA_M2[weight_class],
-                                     centroid_z=z, house_area_m2=HOUSE_AREA_M2.get(weight_class))
+                                     centroid_z=z, house_area_m2=HOUSE_AREA_M2.get(weight_class),
+                                     seen=(lambda t: stab.seen(t, h, w)) if stab is not None else None,
+                                     stretch=stab.stretch if stab is not None else None, own=own)
+    tr.prefight_s = max(0.0, src.offset_s - max(0.0, f0))
 
     def frames():
         for t, fr in iter_frames(src.path, max(0.0, f0), f1):
@@ -134,6 +325,8 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
         dt = (t - t_prev) if t_prev is not None else 1 / 60
         t_prev = t
         fr = cv2.resize(full, (w, h), interpolation=cv2.INTER_AREA) if scale != 1.0 else full
+        if stab is not None:
+            fr, full = stab.warp(t, fr), stab.warp(t, full)
         o = tr.step_at(t, fr, max(dt, 1e-4), full)
         o.pop("fg", None)
         rows.append((t - src.offset_s, o))
@@ -155,7 +348,8 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
                       app=col("app", (2, SIG_BINS), np.float32, 0.0), house_uv=col("house_uv", (2,)),
                       motion=col("motion", (), float, np.nan))
     from . import media
-    res.meta = dict(scale=scale, calib=cal_s, bgs=bgs, bump=bump, decoder=media.DECODER["used"])
+    res.meta = dict(scale=scale, calib=cal_s, bgs=bgs, bump=bump, decoder=media.DECODER["used"], stab=stab,
+                    stab_notes=stab_notes, own_bgs=own)
     return res
 
 
@@ -203,6 +397,9 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     bgs = coarse.meta.get("bgs")
     if not bgs:
         return None
+    stab = coarse.meta.get("stab")
+    if stab is not None:
+        bgs = (coarse.meta.get("own_bgs") or {}).get(stab.stretch(t_hit + src.offset_s), bgs)
     c = np.array([b[0] for b in bgs])
     bg = cv2.resize(bgs[int(np.argmin(np.abs(c - (t_hit + src.offset_s))))][1], (w, h), interpolation=cv2.INTER_CUBIC)
     i0 = int(np.argmin(np.abs(coarse.t - (t_hit - window))))
@@ -216,8 +413,8 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     if not np.isfinite(start).all():
         return None
     tr = RobotTracker(cal_f, bg, start, ROBOT_AREA_M2[weight_class], centroid_z=z, blur_sigma=1.5 / scale)
-    frames = ((t - src.offset_s, f) for t, f in iter_frames(url, t_hit - window + src.offset_s,
-                                                              t_hit + window + src.offset_s, scale=scale))
+    frames = ((t - src.offset_s, stab.warp(t, f) if stab is not None else f)
+              for t, f in iter_frames(url, t_hit - window + src.offset_s, t_hit + window + src.offset_s, scale=scale))
     res = run_tracker(frames, tr, src.recording.camera)
     reidentify(res, ref_window=(res.t[0], res.t[0] + 0.15)) if len(res.t) > 10 else None
     views = []
@@ -310,12 +507,19 @@ def _witness_job(src: "CameraSource", wc: int, t0: float, t1: float, scale: floa
     w, h = int(round(info.width * scale)), int(round(info.height * scale))
     cal = src.calib.scaled(w, h) if (src.calib.width, src.calib.height) != (w, h) else src.calib
     f0, f1 = max(0.0, t0 + src.offset_s), t1 + src.offset_s
-    bgs = block_backgrounds(src.path, f0, f1, scale)
+    samples = keyframe_samples(src.path, f0, f1, scale)
+    stab, stab_notes = stabilize(samples, cal, video=(src.path, scale))
+    unseen = None
+    if stab is not None:
+        cal = stab.cal
+        samples, unseen = stab.turn(samples)
+    bgs = block_backgrounds(src.path, f0, f1, scale, samples=samples, exclude=unseen)
     cal, _ = check_bump(cal, bgs)
     floor = cal.floor_mask(h, w, -0.10)
+    warp = (lambda t, f: stab.warp(t, f)) if stab is not None else (lambda t, f: f)
     tm, mo, prev = [], [], None
     for tf, fr in iter_frames(src.path, f0, f1, scale=scale):
-        g = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY)
+        g = cv2.cvtColor(warp(tf, fr), cv2.COLOR_BGR2GRAY)
         mo.append(float((cv2.absdiff(g, prev)[floor] > 12).mean()) if prev is not None else np.nan)
         tm.append(tf - src.offset_s)
         prev = g
@@ -324,8 +528,10 @@ def _witness_job(src: "CameraSource", wc: int, t0: float, t1: float, scale: floa
                        SimpleNamespace(t=np.array(tm), motion=np.array(mo)))
     note = f"video runs {lag:+.2f} s against the anchor" if np.isfinite(lag) else \
         "video sync with the high cameras not measurable, clocks taken as given"
-    wit = watch(iter_frames(src.path, f0, f1, scale=scale), cal, bgs, fused, ROBOT_RADIUS_M[wc], robot_h, cam,
+    wit = watch(((tf, warp(tf, fr)) for tf, fr in iter_frames(src.path, f0, f1, scale=scale)), cal, bgs, fused,
+                ROBOT_RADIUS_M[wc], robot_h, cam,
                 lag if np.isfinite(lag) else 0.0, src.offset_s)
+    wit.notes += [f"{cam}: {n}" for n in stab_notes]
     wit.notes.append(f"{cam}: low camera, witness only; {note}; each robot measured in "
                      f"{wit.seen[:, 0].mean():.0%} / {wit.seen[:, 1].mean():.0%} of frames")
     return wit
@@ -583,6 +789,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             out.notes.append(f"{src.recording.camera}: tracking failed ({res})")
             continue
         tr, rep = res
+        out.notes += [f"{src.recording.camera}: {n}" for n in tr.meta.get("stab_notes", [])]
         b = tr.meta.get("bump", {})
         bf = b.get("fight", {})
         if bf.get("rotation_deg") is not None and not bf.get("reason"):

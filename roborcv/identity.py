@@ -67,6 +67,45 @@ def label_runs(tr: TrackResult, min_len: int = 5, max_gap_s: float = 0.25) -> li
     return out
 
 
+def _atoms(tr: TrackResult, min_len: int = 5) -> list[tuple[int, int, int]]:
+    """Index ranges [i0, i1) with a constant view: (i0, i1, 2) both robots seen apart, (i0, i1, k) only
+    robot k seen (alone) while the other is lost. In a small cage one robot is often out of sight, and
+    those stretches carry identity evidence too."""
+    alone = ~tr.missing & ~tr.merged
+    kind = np.where(alone.all(1), 2, np.where(alone[:, 0], 0, np.where(alone[:, 1], 1, -1)))
+    out, i, F = [], 0, len(kind)
+    while i < F:
+        if kind[i] < 0:
+            i += 1
+            continue
+        j = i
+        while j + 1 < F and kind[j + 1] == kind[i]:
+            j += 1
+        if j + 1 - i >= min_len:
+            out.append((i, j + 1, int(kind[i])))
+        i = j + 1
+    return out
+
+
+def _kept_through(tr: TrackResult, a: int, b: int, k: int, max_gap_s: float = 0.25) -> bool:
+    """Was robot k's track on the same robot from frame a to frame b? Never merged in between, and any
+    loss short and ending where it began (the tracker's own rule for picking a robot back up)."""
+    if tr.merged[a:b + 1, k].any():
+        return False
+    lost = tr.missing[a:b + 1, k]
+    if not lost.any():
+        return True
+    seen = np.nonzero(~lost)[0] + a
+    gaps = np.diff(seen)
+    if len(seen) < 2 or seen[0] != a or seen[-1] != b:
+        return False
+    for g0, g in zip(seen[:-1], gaps):
+        if g > 1 and (tr.t[g0 + g] - tr.t[g0] > max_gap_s or
+                      np.linalg.norm(tr.uv[g0 + g, k] - tr.uv[g0, k]) > 0.04 * (tr.width or 640)):
+            return False
+    return True
+
+
 def _mean_sig(app: np.ndarray) -> np.ndarray | None:
     ok = app.sum(1) > 0.5
     if ok.sum() < 3:
@@ -78,6 +117,12 @@ def _mean_sig(app: np.ndarray) -> np.ndarray | None:
 def _bhat(H: np.ndarray, r: np.ndarray) -> np.ndarray:
     """Bhattacharyya distance of each row of H to r."""
     return np.sqrt(np.clip(1.0 - np.sqrt(np.clip(H, 0, None) * r[None]).sum(-1), 0.0, 1.0))
+
+
+def _slot_d(h: np.ndarray, refs: list[list[np.ndarray]], k: int) -> np.ndarray:
+    """Per frame, for robot k's track alone: (distance to the other robot's looks) - (to its own)."""
+    D = [np.min(np.stack([_bhat(h, r) for r in refs[s]]), axis=0) for s in range(2)]
+    return D[1 - k] - D[k]
 
 
 def _frame_d(app: np.ndarray, refs: list[list[np.ndarray]]) -> np.ndarray:
@@ -101,9 +146,11 @@ def reidentify(tr: TrackResult, ref_window: tuple[float, float] = (0.3, 3.0), p_
     """
     if tr.app is None:
         return dict(ok=False, reason="no colour signatures recorded")
-    segs = contact_segments(tr)
-    if not segs:
+    atoms = _atoms(tr)
+    if not any(k == 2 for _, _, k in atoms):
         return dict(ok=False, reason="no clean segments")
+    segs = [(i0, i1) for i0, i1, _ in atoms]
+    kinds = [k for _, _, k in atoms]
     valid = tr.app.sum(-1) > 0.5                                     # (F, 2) frames with a signature
     win = (tr.t >= ref_window[0]) & (tr.t <= ref_window[1]) & valid.all(1)
     if win.sum() < 3:
@@ -112,28 +159,38 @@ def reidentify(tr: TrackResult, ref_window: tuple[float, float] = (0.3, 3.0), p_
     separation = hist_dist(refs[0][0], refs[1][0])
 
     def run(refs):
-        d = _frame_d(tr.app, refs)
+        d2 = _frame_d(tr.app, refs)
+        d1 = [_slot_d(tr.app[:, k], refs, k) for k in range(2)]
         stats = []
-        for i0, i1 in segs:
-            m = valid[i0:i1].all(1)
-            dv = d[i0:i1][m]
+        for (i0, i1), kd in zip(segs, kinds):
+            m = valid[i0:i1].all(1) if kd == 2 else valid[i0:i1, kd]
+            dv = (d2 if kd == 2 else d1[kd])[i0:i1][m]
             stats.append((float(dv.mean()) if dv.size else 0.0, float(dv.std()) if dv.size > 2 else np.nan, int(dv.size)))
-        sig_frame = np.nanmedian([s_[1] for s_ in stats if s_[2] >= 5]) if any(s_[2] >= 5 for s_ in stats) else 0.1
-        sig_frame = max(float(sig_frame), 0.02)
+        sig = {}
+        for two in (True, False):
+            v = [s_[1] for s_, kd in zip(stats, kinds) if s_[2] >= 5 and (kd == 2) == two]
+            sig[two] = max(float(np.nanmedian(v)) if v else 0.1, 0.02)
+        sig_frame = sig[True]
         E = np.zeros((len(segs), 2))
         conf = np.zeros(len(segs))
         for k, (mu, _, n) in enumerate(stats):
             if n == 0:
                 continue
-            z = mu / (sig_frame / np.sqrt(n))
+            z = mu / (sig[kinds[k] == 2] / np.sqrt(n))
             z = float(np.clip(z, -30, 30))
             E[k, 0] = np.logaddexp(0, -z)          # -log sigmoid(z): cost of "labels right"
             E[k, 1] = np.logaddexp(0, z)           # cost of "swapped"
             conf[k] = abs(z)
-        # transitions from the contact before each segment
+        # transitions from the contact or loss before each segment; none while a robot seen on both
+        # sides was followed throughout (its track cannot have changed robots, so neither can the other's)
         T = np.zeros(len(segs))
         for k in range(1, len(segs)):
-            gap = tr.t[segs[k][0]] - tr.t[segs[k - 1][1] - 1]
+            a, b = segs[k - 1][1] - 1, segs[k][0]
+            both = [q for q in range(2) if kinds[k - 1] in (2, q) and kinds[k] in (2, q)]
+            if any(_kept_through(tr, a, b, q) for q in both):
+                T[k] = 1e-4
+                continue
+            gap = tr.t[b] - tr.t[a]
             T[k] = p_switch_long if gap > long_contact_s else p_switch_short
         cost = np.array([E[0, 0], E[0, 1] + 20.0])  # the fight starts correctly labelled (corners)
         back = np.zeros((len(segs), 2), int)
@@ -160,7 +217,7 @@ def reidentify(tr: TrackResult, ref_window: tuple[float, float] = (0.3, 3.0), p_
                     note="colour separation too low; kept online labels")
     states, conf, sig = run(refs)
     for k, (i0, i1) in enumerate(segs):                # second pass: learn how the robots look later on
-        if conf[k] > 4:
+        if conf[k] > 4 and kinds[k] == 2:
             for s in range(2):
                 h = _mean_sig(tr.app[i0:i1, s if states[k] == 0 else 1 - s])
                 if h is not None and len(refs[s]) < max_refs:
