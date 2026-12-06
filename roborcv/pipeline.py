@@ -59,6 +59,7 @@ class FightResult:
     witnesses: dict[str, Any] = field(default_factory=dict)         # low cameras (witness.Witness)
     votes: dict[tuple[float, float], list[int]] = field(default_factory=dict)  # per anchor segment: +1 kept, -1 swapped
     heights: Any = None                               # (2,) each robot's height (m) from the low cameras
+    lifts: list = field(default_factory=list)         # two-camera lifts (high_lifts), found before the floor check
 
 
 # ---------------------------------------------------------------- backgrounds
@@ -172,13 +173,31 @@ def _turn_deg(a: Calibration, b: Calibration) -> float:
     return float(np.degrees(np.linalg.norm(rotation_to_rvec(rodrigues(a.theta[3:6]) @ rodrigues(b.theta[3:6]).T))))
 
 
+def _jumps(g: list, jump_px: float = 1.0, recent: int = 5) -> list[int]:
+    """Indices of the keyframes where the picture jumps. Each keyframe is phase-correlated with the median of
+    the last few of its stable stretch: the start of a stretch alone stops matching as debris piles up and
+    the light drifts (correlation 0.15 a minute into a fight), so a knock late in a fight was missed. It is
+    also tried against the stretch's first keyframe while that still matches, which catches a slow sag that
+    never moves far between two keyframes."""
+    win = cv2.createHanningWindow(g[0].shape[::-1], cv2.CV_32F)
+    starts = [0]
+    for i in range(1, len(g)):
+        a = max(starts[-1], i - recent)
+        ref = g[a] if i - a == 1 else np.median(np.stack(g[a:i]), 0).astype(np.float32)
+        for r_img in (ref, g[starts[-1]]):
+            (dx, dy), r = cv2.phaseCorrelate(r_img, g[i], win)
+            if np.hypot(dx, dy) > jump_px and r > 0.2:
+                starts.append(i)
+                break
+    return starts
+
+
 def stabilize(samples: list, cal: Calibration, jump_px: float = 1.0,
               video: tuple[str, float] | None = None) -> tuple["Stabilizer | None", list[str]]:
-    """Find where a camera's image jumps (phase correlation of keyframes against the start of the current
-    stable stretch, at 320 px wide), fit the longest stretch's pose to the cage's edges, and register
-    every other stretch to it by matching the scenery (a turn about the camera's centre). video=(path,
-    scale) times each knock to the frame. Returns (Stabilizer, or None if the camera is steady and its
-    calibration fits, notes)."""
+    """Find where a camera's image jumps (phase correlation of keyframes at 320 px wide, see _jumps), fit
+    the longest stretch's pose to the cage's edges, and register every other stretch to it by matching the
+    scenery (a turn about the camera's centre). video=(path, scale) times each knock to the frame.
+    Returns (Stabilizer, or None if the camera is steady and its calibration fits, notes)."""
     from .camera import refine_from_edges, reregister, residual_flow, search_rotation
 
     def small(f):
@@ -192,12 +211,8 @@ def stabilize(samples: list, cal: Calibration, jump_px: float = 1.0,
         return None, []
     samples = [x for x, v in zip(samples, view) if v]
     g = [x for x, v in zip(g, view) if v]
+    starts = _jumps(g, jump_px)
     win = cv2.createHanningWindow(g[0].shape[::-1], cv2.CV_32F)
-    starts = [0]
-    for i in range(1, len(g)):
-        (dx, dy), r = cv2.phaseCorrelate(g[starts[-1]], g[i], win)
-        if np.hypot(dx, dy) > jump_px and r > 0.2:
-            starts.append(i)
     while True:
         bounds = starts + [len(samples)]
         meds = [median_background([f for _, f in samples[a:b]]) for a, b in zip(bounds[:-1], bounds[1:])]
@@ -241,12 +256,12 @@ def stabilize(samples: list, cal: Calibration, jump_px: float = 1.0,
         if coef is not None:
             left.append(f"{inf['shift_px_max']:.1f} px")
     cuts = []
-    for j, i in enumerate(starts[1:]):
+    for i in starts[1:]:
         ta, tb = samples[i - 1][0], samples[i][0]
         cut = 0.5 * (ta + tb)
         if video is not None:
             path, scale = video
-            g0 = g[starts[j]]
+            g0 = g[i - 1]       # the keyframe just before: the stretch's first may no longer match well
             jump = np.hypot(*cv2.phaseCorrelate(g0, g[i], win)[0])
             for t, f in iter_frames(path, ta, tb, scale=320.0 / (samples[0][1].shape[1] / scale)):
                 if np.hypot(*cv2.phaseCorrelate(g0, small(f), win)[0]) > 0.5 * jump:
@@ -917,6 +932,9 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                 out.notes.append("robot heights from the low cameras: " + ", ".join(
                     f"{rec.names[s_]} {out.heights[s_]:.2f} m" for s_ in range(2) if np.isfinite(out.heights[s_])))
         settle_labels(out)
+        # a robot in the air is off the floor plane, so the floor check below disputes and drops it in every
+        # camera: find the lifts first (the cameras' rays meeting is their own agreement)
+        out.lifts = high_lifts(out)
         if len(out.tracks) >= 2:
             confirm_detections(out, z_nom, extra)
 
@@ -941,7 +959,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     out.notes.append(f"{cam}: 4K windows failed ({res}); used the proxy")
                 else:
                     fine_res[cam] = res
-        lifted = (launches(list(out.witnesses.values()), out.heights) if out.witnesses else []) + high_lifts(out)
+        lifted = (launches(list(out.witnesses.values()), out.heights) if out.witnesses else []) + out.lifts
         for c in cands:
             views = [[], []]
             for cam, r in out.tracks.items():
@@ -997,7 +1015,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
     # The centroid alone cannot tell a throw from a robot stood on end: either way it is off the floor plane
     ev += [events.Evidence("vision", "launch", a_, s_, min(1.5, 0.8 + peak + (b_ - a_)),
                            f"{cams[0]} and {cams[1]}: centroid up {peak:.2f} m for {b_ - a_:.2f} s (their rays agree; "
-                           f"thrown, or stood on end)") for a_, b_, s_, peak, cams in high_lifts(out)]
+                           f"thrown, or stood on end)") for a_, b_, s_, peak, cams in out.lifts]
     if out.tracks:
         ref = reference_track(out)
         cal = ref.meta["calib"]

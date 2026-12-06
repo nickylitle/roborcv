@@ -406,6 +406,31 @@ def test_knocked_camera_is_turned_back_into_one_view():
     assert after < 0.25 * before and after < 3.0, (before, after)
 
 
+def test_late_knock_is_found_after_the_floor_has_changed():
+    """Debris piles up, robots drive about and the light drifts, so a minute in the frame no longer matches
+    the first one; a 3 px knock then must still be found where it happens."""
+    import cv2
+    from roborcv.pipeline import _jumps
+    rng = np.random.default_rng(7)
+    bg = synth.render_background(synth.standard_cameras(FLOOR, 640, 360, rng)[1], FLOOR).astype(np.float32)
+    debris, piled = np.zeros_like(bg), np.zeros(bg.shape[:2], bool)
+    g = []
+    for t in range(90):
+        for _ in range(40):
+            x, y = rng.integers(60, 580), rng.integers(60, 300)
+            piled[y:y + 2, x:x + 6] = True
+            debris[y:y + 2, x:x + 6] = rng.uniform(0, 255, 3)
+        im = np.where(piled[..., None], debris, bg) * (1.0 + 0.15 * np.sin(t / 9.0))
+        if t >= 70:                     # the knock pans the whole view, floor and debris alike
+            im = cv2.warpAffine(im, np.float32([[1, 0, 3.0], [0, 1, 0]]), (640, 360), borderMode=cv2.BORDER_REPLICATE)
+        for k in range(2):
+            c = (int(320 + 200 * np.sin(t / (5 + k))), int(180 + 100 * np.cos(t / (7 - k))))
+            cv2.rectangle(im, (c[0] - 15, c[1] - 15), (c[0] + 15, c[1] + 15), (40, 40, 40), -1)
+        im = np.clip(im + rng.normal(0, 2.0, im.shape), 0, 255).astype(np.uint8)
+        g.append(np.float32(cv2.cvtColor(cv2.resize(im, (320, 180), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)))
+    assert _jumps(g) == [0, 70]
+
+
 def test_relabelling_uses_stretches_where_one_robot_is_lost():
     """After a scrum one track is lost and the other carries the wrong robot until they swap back:
     the colours of the lone robot alone must correct that stretch."""
