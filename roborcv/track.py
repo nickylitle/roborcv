@@ -314,6 +314,12 @@ class RobotTracker:
         self.clock = 0.0
         self.prev_raw: np.ndarray | None = None
         self.house_seen: tuple | None = None         # (image position, radius px, clock) of the house bot
+        # static clutter: seconds of evidence, per 4 px cell, that foreground there is not a robot (the
+        # blinking lights and edges of a parked house bot, debris). See _learn_clutter.
+        self.clutter = np.zeros((bg.shape[0] // 4 + 1, bg.shape[1] // 4 + 1), np.float32)
+        # floor position where a lost track picked up a blob away from where it vanished, until the
+        # track has travelled from there: a robot drives, a look-alike piece of the scenery does not
+        self.unproven: list[np.ndarray | None] = [None, None]
 
     def _split_merged(self, b: Blob, lab: np.ndarray, pred: np.ndarray) -> list[np.ndarray]:
         h0, h1 = self.hist
@@ -347,6 +353,7 @@ class RobotTracker:
         mo = self._motion(gray)
         self._hold_pins(mo, dt)
         fg, _ = foreground(frame, self.bg, self.mask, blur_sigma=self.blur)
+        fg_block = fg
         # a robot that stops for long enough sinks into the rolling background and vanishes (exactly the
         # dead or stuck robots that matter). Where something stood still this block, and around a robot
         # that has gone missing, compare against the whole-fight background as well, in which a robot
@@ -401,9 +408,25 @@ class RobotTracker:
         pixsets: list[np.ndarray | None] = [None, None]
         merged = [False, False]
         used = set()
+        jumped = [False, False]
         if bl:
+            bxy = backproject(self.cal.theta, np.array([[b.cx, b.cy] for b in bl]), self.z,
+                              self.cal.cx, self.cal.cy)[:, :2]
+            # what a track that has lost its robot may never take (this is how a track ends up parked on
+            # the house bot): a blob on static clutter, and, away from the pin, a blob that shows only
+            # against the whole-fight background. Such a thing has stood there long enough to be part
+            # of this block's background, and the one robot that may have done that unseen is the one
+            # that stopped at the pin.
+            clut = np.array([self._on_clutter(b.pixels) for b in bl])
+            old = np.array([fg_block[b.pixels[:, 1].astype(int), b.pixels[:, 0].astype(int)].mean() < 0.5 for b in bl])
+            veto = np.zeros((2, len(bl)), bool)
+            for s_ in range(2):
+                if self.pin[s_] is not None:
+                    pin_xy = backproject(self.cal.theta, self.pin[s_][None], self.z, self.cal.cx, self.cal.cy)[0, :2]
+                    veto[s_] = clut | (old & (np.linalg.norm(bxy - pin_xy, axis=1) > 0.45))
             pos = np.array([[self.kf[s].mahal(np.array([b.cx, b.cy]), self.r + b.area / 4) for b in bl]
                             for s in range(2)])
+            pos[veto] = np.inf
             bh = [lab_hist(lab, b.pixels) for b in bl]
             if self._llr_ready() and not self.light_changed:
                 # e > 0: the blob's colours are more likely under robot 0's colour model than robot 1's.
@@ -475,8 +498,7 @@ class RobotTracker:
                 # at that spot since, so still there (a stopped robot that sank into the background), give
                 # or take a slow creep; vanished and the spot has changed since, so within driving range
                 # of it since the change
-                bxy = backproject(self.cal.theta, np.array([[b.cx, b.cy] for b in bl]), self.z,
-                                  self.cal.cx, self.cal.cy)[:, :2]
+                away = np.zeros((2, len(bl)), bool)
                 for s_ in range(2):
                     held = self.pin[s_] is not None and np.isnan(self.t_moved[s_])
                     ref = self.pin[s_] if self.pin[s_] is not None else self.prev_uv[s_]
@@ -507,13 +529,17 @@ class RobotTracker:
                     # held where it stopped, only an overwhelming one
                     far_ok = sure & ((np.abs(e) > 2 * self.SURE) if held else (self.t_unseen[s_] > 0.5))
                     ok[s_] &= near_ok | far_ok
+                    ok[s_] &= ~veto[s_]
+                    away[s_] = (d > 0.45) & (self.pin[s_] is not None)
                 ri, ci = linear_sum_assignment(np.where(ok, cost, 1e6))
                 for s, j in zip(ri, ci):
                     if ok[s, j]:
                         meas[s] = np.array([bl[j].cx, bl[j].cy])
                         pixsets[s] = bl[j].pixels
                         used.add(j)
-            self._eliminate(bl, used, meas, pixsets, merged, e, lab)
+                        jumped[s] = bool(away[s, j])
+            self._eliminate(bl, used, meas, pixsets, merged, e, lab, clut | old, jumped)
+            self._learn_clutter(bl, used, meas, dt)
             # learn appearance only from clean, well-separated frames in the usual light
             if not any(merged) and not self.light_changed:
                 for s in range(2):
@@ -567,6 +593,10 @@ class RobotTracker:
                 xy = backproject(self.cal.theta, meas[s][None], self.z, self.cal.cx, self.cal.cy)[0, :2]
                 if np.isfinite(xy).all():
                     self.last_xy[s] = xy
+                    if jumped[s]:
+                        self.unproven[s] = xy
+                    elif self.unproven[s] is not None and np.linalg.norm(xy - self.unproven[s]) > self.PROVE_M:
+                        self.unproven[s] = None       # it drove away from there: a robot
                 self.t_since[s] = 0.0
             else:
                 self.t_since[s] += dt
@@ -606,6 +636,8 @@ class RobotTracker:
         return out
 
     SURE = 1.0       # mean log-likelihood ratio per pixel beyond which a blob is surely one robot
+    CLUTTER_S = 2.0  # seconds of evidence that make a spot static clutter (kept up to twice that)
+    PROVE_M = 0.6    # travel that proves a re-acquired blob is a robot (more than a house bot is wide)
     _LOG = np.log1p(np.arange(256, dtype=np.float32))
 
     def _match_lighting(self, frame: np.ndarray) -> np.ndarray:
@@ -668,10 +700,39 @@ class RobotTracker:
             self.kf[s].x[:2] = p
             self.kf[s].x[2:] = 0.0
 
-    def _eliminate(self, bl, used, meas, pixsets, merged, e, lab) -> None:
+    def _on_clutter(self, pix: np.ndarray) -> bool:
+        """Does most of a blob lie where static clutter has been seen?"""
+        c = (pix / 4).astype(int)
+        return bool((self.clutter[c[:, 1], c[:, 0]] >= self.CLUTTER_S).mean() > 0.5)
+
+    def _learn_clutter(self, bl, used, meas, dt: float) -> None:
+        """Remember where blobs that no track took keep showing up. A robot that is lost but in view is
+        taken within half a second (by its colours) or drives (and so does not dwell on one spot), so
+        foreground that stays unclaimed on one spot for seconds is scenery: a parked house bot's lights
+        and edges, debris. Nothing is learned within a robot's length of where a robot is or was last
+        seen (its own shadow, wheels and fragments), nor in odd light. Evidence fades 20 times slower
+        than it builds, so a spot the house bot has left is free again within a minute or so."""
+        if self.light_changed:
+            return
+        at = np.array([meas[s] if meas[s] is not None else self.pin[s] if self.pin[s] is not None
+                       else self.prev_uv[s] for s in range(2)])
+        at = backproject(self.cal.theta, at, self.z, self.cal.cx, self.cal.cy)[:, :2]
+        seen = np.zeros(self.clutter.shape, bool)
+        for j, b in enumerate(bl):
+            if j in used:
+                continue
+            xy = backproject(self.cal.theta, np.array([[b.cx, b.cy]]), self.z, self.cal.cx, self.cal.cy)[0, :2]
+            if np.nanmin(np.linalg.norm(at - xy, axis=1)) > 0.45:
+                c = (b.pixels / 4).astype(int)
+                seen[c[:, 1], c[:, 0]] = True
+        self.clutter = np.clip(self.clutter + np.where(seen, dt, -0.05 * dt), 0.0, 2 * self.CLUTTER_S)
+
+    def _eliminate(self, bl, used, meas, pixsets, merged, e, lab, clut, jumped) -> None:
         """Follow the blobs no robot track took. If one robot is tracked and the other has been lost for
         a while, a robot-sized blob that has been driving about for the last second is the lost robot,
-        whatever its colours say (unless they surely say it is the tracked one)."""
+        whatever its colours say (unless they surely say it is the tracked one). A track that sits on
+        a blob it jumped to and has not travelled since counts as lost here: if it is on a look-alike
+        piece of scenery, the robot driving about takes the track back and the spot becomes clutter."""
         free = [j for j in range(len(bl)) if j not in used]
         xy = backproject(self.cal.theta, np.array([[bl[j].cx, bl[j].cy] for j in free]).reshape(-1, 2), self.z,
                          self.cal.cx, self.cal.cy)[:, :2] if free else np.zeros((0, 2))
@@ -693,7 +754,8 @@ class RobotTracker:
             c["xy"] = [q for q in c["xy"] if self.clock - q[0] <= 1.5]
             c["blob"], c["area"], c["e"] = j, area[k], float(e[j]) if len(e) else 0.0
         self.cands = [c for i, c in enumerate(self.cands) if i in seen]
-        lost = [s for s in range(2) if meas[s] is None and self.t_unseen[s] > 0.5]
+        lost = [s for s in range(2) if (meas[s] is None and self.t_unseen[s] > 0.5)
+                or (self.unproven[s] is not None and not jumped[s])]
         if len(lost) != 1 or any(merged) or meas[1 - lost[0]] is None or self.light_changed:
             return                           # in odd light the foreground itself is not to be trusted
         s = lost[0]
@@ -711,10 +773,20 @@ class RobotTracker:
                 continue                     # part of the house bot
             if self.area_ref[s] is not None and not 0.4 <= c["area"] / self.area_ref[s] <= 2.5:
                 continue
+            if clut[c["blob"]]:
+                continue                     # static clutter, or long parked: not a robot driving about
             if self._llr_ready() and not self.light_changed and ((c["e"] > self.SURE) if s == 1 else (c["e"] < -self.SURE)):
                 continue                     # surely the tracked robot: something else is wrong
             movers.append(c)
         if len(movers) == 1:
+            if self.unproven[s] is not None:
+                # the spot the track jumped to and never left was not the robot
+                u, r = self.prev_uv[s] / 4, self._radius_px(self.prev_uv[s], s) / 4
+                yy, xx = np.ogrid[:self.clutter.shape[0], :self.clutter.shape[1]]
+                self.clutter[(xx - u[0]) ** 2 + (yy - u[1]) ** 2 <= r * r] = 2 * self.CLUTTER_S
+                used.difference_update(j for j in list(used) if meas[s] is not None
+                                       and np.allclose([bl[j].cx, bl[j].cy], meas[s]))
+                self.unproven[s] = None
             b = bl[movers[0]["blob"]]
             meas[s] = np.array([b.cx, b.cy])
             pixsets[s] = b.pixels
