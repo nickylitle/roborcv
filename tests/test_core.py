@@ -731,3 +731,13 @@ def test_overlay_video_draws_the_tracks(tmp_path):
     P = cal.to_image(np.c_[robots[0].state(t0)[0][0] + ring, np.full(16, 0.03)]).astype(int)
     hues = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)[P[:, 1], P[:, 0]]
     assert np.mean((np.abs(hues[:, 0].astype(int) - 165) < 12) & (hues[:, 1] > 80)) > 0.4     # the pink ring is drawn there
+
+
+def test_push_hit_is_measured_at_first_touch():
+    """A head-on hit that turns into a 0.6 s shove (the old fit can only call that a push): through the
+    contact the impact is found at first touch and both robots' velocity changes are measured."""
+    from roborcv.validate import run_contact_trial
+    r = run_contact_trial(2, n_draws=300)
+    assert r["valid"] and -0.04 < r["gap"][0] <= r["gap"][1] < 0.04
+    for q in ("slot0.dv", "slot1.dv"):
+        assert abs(r[q]["p50"] - r[q]["truth"]) < 0.25 * r[q]["truth"]

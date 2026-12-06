@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS fights (
   start_unix REAL, duration_s REAL, cameras_used TEXT, processed_at TEXT, roborcv_version TEXT, notes TEXT);
 CREATE TABLE IF NOT EXISTS hits (
   hit_id INTEGER PRIMARY KEY AUTOINCREMENT, fight_id TEXT, t REAL, coarse_dv REAL, cameras TEXT,
-  birge_slot0 REAL, birge_slot1 REAL, valid INTEGER, flags TEXT);
+  birge_slot0 REAL, birge_slot1 REAL, valid INTEGER, flags TEXT, contact_s REAL);
 CREATE TABLE IF NOT EXISTS quantities (
   q_id INTEGER PRIMARY KEY AUTOINCREMENT, fight_id TEXT, hit_id INTEGER, robot TEXT, slot INTEGER,
   name TEXT, unit TEXT, p2_5 REAL, p5 REAL, p50 REAL, p95 REAL, p97_5 REAL, mean REAL, sd REAL,
@@ -39,6 +39,8 @@ def connect(path: str | Path) -> sqlite3.Connection:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(path))
     con.executescript(SCHEMA)
+    if "contact_s" not in {r[1] for r in con.execute("PRAGMA table_info(hits)")}:   # databases made before it
+        con.execute("ALTER TABLE hits ADD COLUMN contact_s REAL")
     return con
 
 
@@ -64,12 +66,13 @@ def save_fight(con: sqlite3.Connection, result) -> None:
                  __version__, json.dumps(result.notes)))
     for h in result.hits:
         hr = h["result"]
-        cur = con.execute("INSERT INTO hits (fight_id, t, coarse_dv, cameras, birge_slot0, birge_slot1, valid, flags) "
-                          "VALUES (?,?,?,?,?,?,?,?)",
+        cur = con.execute("INSERT INTO hits (fight_id, t, coarse_dv, cameras, birge_slot0, birge_slot1, valid, flags, "
+                          "contact_s) VALUES (?,?,?,?,?,?,?,?,?)",
                           (fid, float(h["t"]), float(h["coarse_dv"]), json.dumps(hr.diagnostics.get("cameras", [])),
                            float(hr.per_view.get("slot0", {}).get("birge", np.nan)),
                            float(hr.per_view.get("slot1", {}).get("birge", np.nan)),
-                           int(bool(hr.diagnostics.get("valid", True))), json.dumps(hr.diagnostics.get("flags", []))))
+                           int(bool(hr.diagnostics.get("valid", True))), json.dumps(hr.diagnostics.get("flags", [])),
+                           h.get("contact_s")))
         hid = cur.lastrowid
         for name, q in hr.quantities.items():
             slot = int(name[4]) if name.startswith("slot") else None

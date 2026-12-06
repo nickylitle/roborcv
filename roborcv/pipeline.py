@@ -502,8 +502,9 @@ class ContactGrab:
             if min(len(p) for p in pix) > 20:
                 self.clean.append((t, uv.copy(), [lab_hist(lab, p) for p in pix]))
         H, W = fg.shape
-        x0, y0 = (max(0, int(self.last[:, k].min() - 1.6 * r)) for k in (0, 1))
-        x1, y1 = min(W, int(self.last[:, 0].max() + 1.6 * r) + 1), min(H, int(self.last[:, 1].max() + 1.6 * r) + 1)
+        m = 3.0 * r            # a robot length past both robots, so a lost or fast one stays inside
+        x0, y0 = (max(0, int(self.last[:, k].min() - m)) for k in (0, 1))
+        x1, y1 = min(W, int(self.last[:, 0].max() + m) + 1), min(H, int(self.last[:, 1].max() + m) + 1)
         x0, y0 = x0 // self.ds * self.ds, y0 // self.ds * self.ds
         if x1 - x0 < 2 * self.ds or y1 - y0 < 2 * self.ds:
             return
@@ -589,11 +590,19 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
     t = np.asarray(R["t"])
     if len(t) < 4:
         return None
+    both = np.flatnonzero(np.asarray(R["robots"][0]["ok"]) & np.asarray(R["robots"][1]["ok"]))
+    if both.size:          # the resolver names the robots by colour: keep the slots' naming
+        P = [np.asarray(R["robots"][s]["xy"][both[0]]) for s in range(2)]
+        if sum(np.linalg.norm(P[1 - s] - priors[s].xy0) for s in range(2)) < sum(
+                np.linalg.norm(P[s] - priors[s].xy0) for s in range(2)):
+            R["robots"], R["sizes"] = R["robots"][::-1], np.asarray(R["sizes"])[::-1]
     for s in range(2):
         r = R["robots"][s]
         xy, ok = np.asarray(r["xy"]), np.asarray(r["ok"]) & np.isfinite(np.asarray(r["xy"])).all(1)
         uv = ref.calib.to_image(np.c_[xy, np.full(len(xy), z)])
-        sd = np.sqrt(np.maximum(np.trace(np.asarray(r["xy_cov"]), axis1=1, axis2=2) / 2, 1e-8) + 0.01 ** 2)
+        # one camera alone states its errors about 1.3 times too small (contact.py's own tests)
+        one = np.asarray(R["n_views"]) <= 1
+        sd = np.sqrt(np.trace(np.asarray(r["xy_cov"]), axis1=1, axis2=2) / 2 + 0.002 ** 2) * np.where(one, 1.3, 1.0)
         mpp = _metres_per_px(ref.calib, uv, z)
         views[s].append(ViewTrack("contact", ref.calib, t, uv, ok, sync_sd_s=0.004, readout_max_s=0.0,
                                   px_sd=sd / mpp, theta=np.asarray(r["yaw"])))
@@ -611,6 +620,12 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
     lo = float(t[apart[-1]]) if apart.size else gap[0]
     if lo > float(t[k]) or (t[ok & (t > t[k])] <= t[k] + 0.1).all():
         return None                        # no positions after the touch to measure from
+    # closer than about a third of a robot length the two blobs start to run together at the resolver's
+    # scale and the robots read a centimetre or two off (the striker slows down that never happened):
+    # those last frames of the approach are left out of the before-contact fit
+    near = (t < t[k]) & (sep < 0.3 * float(np.mean(sizes[:, 0])))
+    for s in range(2):
+        views[s][-1].good[near] = False
     return (lo, float(t[k]))
 
 
@@ -1169,12 +1184,15 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     views[sl].append(ViewTrack(cam, r.meta["calib"], r.t[w], r.uv[w, sl], g, sync_sd_s=src.sync_sd_s,
                                                px_sd=1.0, theta=r.theta[w, sl]))
             gap = contact_gap(views, c["t"], prefer=out.anchor)
+            contact_s = float(gap[1] - gap[0])       # the robots not seen apart: the contact, or longer
             swaps = harmonize_identities(views, [gap[0], gap[1]], z=z_nom) if len(views[0]) > 1 else []
+            touch = None
             if contact and wins:
                 try:
-                    gap = through_contact(views, wins, swaps, gap, out, wc, z_nom) or gap
+                    touch = through_contact(views, wins, swaps, gap, out, wc, z_nom)
                 except Exception as e:  # noqa: BLE001
                     out.notes.append(f"contact at {c['t']:.2f} s not resolved ({e})")
+            gap = touch or gap
             launch = [np.nan, np.nan]
             for a_, b_, sl_, peak_, _ in lifted:      # lift right after the hit, seen by two low cameras
                 if c["t"] - 0.3 <= a_ <= c["t"] + 0.8:
@@ -1182,7 +1200,9 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             hr = fit_hit(views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs=specs,
                          heights=out.heights, launch=launch,
                          n_draws=s.n_draws, rng=rng, prefer=out.anchor)
-            out.hits.append(dict(t=c["t"], coarse_dv=c["dv"], result=hr))
+            if touch:
+                hr.diagnostics.setdefault("flags", []).append("measured through the contact, at first touch")
+            out.hits.append(dict(t=c["t"], coarse_dv=c["dv"], result=hr, contact_s=contact_s))
         out.notes.append("hit physics from 4K windows (true timestamps)" if fine else
                          "hit physics from 720p proxies (constant-rate timestamps); run with --fine for 4K windows")
 
