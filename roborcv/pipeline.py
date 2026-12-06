@@ -993,8 +993,10 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         ev += events.audio_evidence(out.tones, dur)
     if out.witnesses:
         ev += launch_evidence(list(out.witnesses.values()), out.heights)
-    ev += [events.Evidence("vision", "launch", a_, s_, 0.8, f"{cams[0]} and {cams[1]}: centroid up {peak:.2f} m for "
-                           f"{b_ - a_:.2f} s (their rays agree)") for a_, b_, s_, peak, cams in high_lifts(out)]
+    # higher and longer lifts are surer (a tracked piece of debris rarely stays on the other camera's ray)
+    ev += [events.Evidence("vision", "launch", a_, s_, min(1.5, 0.8 + peak + (b_ - a_)),
+                           f"{cams[0]} and {cams[1]}: centroid up {peak:.2f} m for {b_ - a_:.2f} s (their rays agree)")
+           for a_, b_, s_, peak, cams in high_lifts(out)]
     if out.tracks:
         ref = reference_track(out)
         cal = ref.meta["calib"]
