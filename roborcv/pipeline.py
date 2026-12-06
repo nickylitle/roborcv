@@ -579,12 +579,16 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
     i_ref = [v.camera for v in views[0]].index(ref.camera)
     tr_ref = out.tracks.get(ref.camera)
     t_first = min(float(np.min(w["t"])) for w in wins)
+
+    def why(reason: str) -> None:            # the hit keeps its old gap; the note says what stopped this
+        out.notes.append(f"contact {gap[0]:.2f}-{gap[1]:.2f} s not measured through: {reason}")
+
     priors = []
     for s in range(2):
         v = views[s][i_ref]
         before = v.good & (v.t < t_first)
         if not before.any():
-            return None
+            return why(f"{ref.camera} has no clean frame of robot {s} before the contact windows start")
         j = np.flatnonzero(before)[-1]
         xy0 = backproject(v.calib.theta, v.uv[j][None], z, v.calib.cx, v.calib.cy)[0, :2]
         L, W = ROBOT_SIZE_M[wc][:2]
@@ -598,7 +602,7 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
     R = resolve_contact(vws, tuple(priors))
     t = np.asarray(R["t"])
     if len(t) < 4:
-        return None
+        return why(f"only {len(t)} times resolved")
     both = np.flatnonzero(np.asarray(R["robots"][0]["ok"]) & np.asarray(R["robots"][1]["ok"]))
     if both.size:          # the resolver names the robots by colour: keep the slots' naming
         P = [np.asarray(R["robots"][s]["xy"][both[0]]) for s in range(2)]
@@ -623,12 +627,15 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
                     for k in range(len(t))])
     touch = np.flatnonzero(ok & (sep < 0.02))
     if not touch.size:
-        return None
+        X = [np.asarray(R["robots"][q]["xy"]) for q in range(2)]
+        stacked = np.linalg.norm(X[0] - X[1], axis=1) < 0.45 * (min(sizes[0][:2]) + min(sizes[1][:2]))
+        return why(f"never resolved touching (both robots sure in {int(ok.sum())} of {len(t)} times; one on top of "
+                   f"the other, which boxes on the floor cannot describe, in {int(np.nansum(stacked))})")
     k = touch[0]
     apart = np.flatnonzero(ok[:k] & (sep[:k] >= 0.02))
     lo = float(t[apart[-1]]) if apart.size else gap[0]
     if lo > float(t[k]) or (t[ok & (t > t[k])] <= t[k] + 0.1).all():
-        return None                        # no positions after the touch to measure from
+        return why("no sure positions more than 0.1 s after first touch")
     # closer than about a third of a robot length the two blobs start to run together at the resolver's
     # scale and the robots read a centimetre or two off (the striker slows down that never happened):
     # those last frames of the approach are left out of the before-contact fit
@@ -1344,6 +1351,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             contact_s = float(gap[1] - gap[0])       # the robots not seen apart: the contact, or longer
             swaps = harmonize_identities(views, [gap[0], gap[1]], z=z_nom) if len(views[0]) > 1 else []
             touch = None
+            if contact and not wins:
+                out.notes.append(f"contact {gap[0]:.2f}-{gap[1]:.2f} s not measured through: no camera kept a contact window")
             if contact and wins:
                 try:
                     touch = through_contact(views, wins, swaps, gap, out, wc, z_nom)
