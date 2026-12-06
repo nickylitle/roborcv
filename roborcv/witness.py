@@ -199,26 +199,28 @@ def ref_looks(w: Witness, t_ref: float = 3.0, min_frames: int = 5) -> list:
             else None for s in range(2)]
 
 
-def identity_votes(w: Witness, segments: list[tuple[float, float]], min_frames: int = 5) -> dict[tuple[float, float], int]:
-    """Per segment: +1 if this camera sees each robot where it is labelled, -1 if the other way round,
-    0 if it cannot tell."""
+def identity_votes(w: Witness, runs: list[tuple[float, float, int]], min_frames: int = 12) -> dict[tuple, int]:
+    """Per run (t0, t1, k): +1 if this camera sees each robot where it is labelled, -1 if the other way
+    round, 0 if it cannot tell. k = -1: both robots seen; k = 0 or 1: only that one, and the question is
+    whether it is the other robot."""
     has = w.sig.sum(2) > 0.5
     ref = ref_looks(w)
-    out = {seg: 0 for seg in segments}
+    out = {run: 0 for run in runs}
     if ref[0] is None or ref[1] is None:
         return out
     d_ref = hist_dist(ref[0], ref[1])
     if d_ref < 0.25:                    # the two robots look alike to this camera
         return out
-    for seg in segments:
-        m = (w.t >= seg[0] - 1e-6) & (w.t <= seg[1] + 1e-6)
-        a = [w.sig[m & has[:, s], s] for s in range(2)]
-        if min(len(a[0]), len(a[1])) < min_frames:
+    for run in runs:
+        m = (w.t >= run[0] - 1e-6) & (w.t <= run[1] + 1e-6)
+        slots = (0, 1) if run[2] < 0 else (run[2],)
+        a = {s: w.sig[m & has[:, s], s] for s in slots}
+        if min(len(x) for x in a.values()) < min_frames:
             continue
-        a0, a1 = a[0].mean(0), a[1].mean(0)
-        keep = hist_dist(a0, ref[0]) + hist_dist(a1, ref[1])
-        swap = hist_dist(a0, ref[1]) + hist_dist(a1, ref[0])
-        out[seg] = 1 if keep < swap - 0.3 * d_ref else (-1 if swap < keep - 0.3 * d_ref else 0)
+        keep = sum(hist_dist(a[s].mean(0), ref[s]) for s in slots)
+        swap = sum(hist_dist(a[s].mean(0), ref[1 - s]) for s in slots)
+        margin = 0.3 * d_ref * len(slots) / 2
+        out[run] = 1 if keep < swap - margin else (-1 if swap < keep - margin else 0)
     return out
 
 

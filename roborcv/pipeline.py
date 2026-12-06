@@ -20,7 +20,7 @@ from . import config, events
 from .api import FightRecord, Recording
 from .camera import Calibration, backproject
 from .hits import ViewTrack, contact_gap, fit_hit, harmonize_identities, hit_candidates
-from .identity import contact_segments, reidentify
+from .identity import contact_segments, label_runs, reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
 from .track import run_tracker as _run_tracker  # noqa: F401
 from .track import SIG_BINS, RobotTracker, TrackResult, foreground, heading_tracks, median_background, run_tracker
@@ -343,18 +343,24 @@ def reference_track(out: "FightResult") -> TrackResult:
 
 
 def settle_labels(out: "FightResult") -> None:
-    """Swap the robot labels of every camera over an anchor segment where at least two cameras, and more
-    than say otherwise (the anchor counts as one), see the robots the other way round."""
-    n = 0
-    for (ta, tb), v in out.votes.items():
-        v = np.asarray(v)
-        if (v < 0).sum() >= 2 and (v < 0).sum() > (v > 0).sum():
-            for x in list(out.tracks.values()) + list(out.witnesses.values()):
-                m = (x.t >= ta - 1e-6) & (x.t <= tb + 1e-6)
-                x.swap_slots(m) if hasattr(x, "swap_slots") else x.swap(m)
-            n += 1
-    if n:
-        out.notes.append(f"{n} segments relabelled in every camera because most cameras saw the robots the other way round")
+    """Swap the robot labels of every camera over an anchor run where at least two cameras see the robots
+    the other way round (or, with one robot seen, see the other robot there), and they outweigh the rest
+    (the anchor's own vote counts twice: it followed identity frame by frame, the others vote from one
+    look or one comparison)."""
+    swapped = [(ta, tb) for (ta, tb, k), v in out.votes.items()
+               if -np.asarray(v)[np.asarray(v) < 0].sum() >= 2
+               and -np.asarray(v)[np.asarray(v) < 0].sum() > np.asarray(v)[np.asarray(v) > 0].sum()]
+    if not swapped:
+        return
+    # runs overlap (a robot's own stretch spans the other's comings and goings): every decided run says
+    # the labels there are the wrong way round, so the swap covers their union, applied once
+    for x in list(out.tracks.values()) + list(out.witnesses.values()):
+        m = np.zeros(len(x.t), bool)
+        for ta, tb in swapped:
+            m |= (x.t >= ta - 1e-6) & (x.t <= tb + 1e-6)
+        x.swap_slots(m) if hasattr(x, "swap_slots") else x.swap(m)
+    out.notes.append(f"{len(swapped)} stretches relabelled in every camera because most cameras saw the robots "
+                     f"the other way round")
 
 
 def pick_anchor(cams: list[str], calibs: dict, tracks: dict | None = None) -> str:
@@ -431,9 +437,11 @@ def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inli
     # segment, whether the anchor has them the wrong way round; settle_labels decides (with the low
     # cameras' votes, when there are any)
     out.votes = {}
-    for i0_, i1_ in contact_segments(A, min_len=3):
-        seg = (float(A.t[i0_]), float(A.t[i1_ - 1]))
-        out.votes[seg] = [1]                              # the anchor's own: as labelled
+    for i0_, i1_, k_ in label_runs(A, min_len=3):
+        seg = (float(A.t[i0_]), float(A.t[i1_ - 1]), k_)
+        out.votes[seg] = [2]              # the anchor's own, as labelled: it tracked identity frame by frame
+        if k_ >= 0:
+            continue                      # one robot seen: only the low cameras' looks can check it
         for c, (info, outl, chk, swp, paired) in checks.items():
             B = out.tracks[c]
             w = (B.t >= seg[0] - 1e-6) & (B.t <= seg[1] + 1e-6) & paired & ~outl.any(1)
@@ -463,9 +471,21 @@ def confirm_detections(out: "FightResult", z: float, extra: dict | None = None) 
     from .crosscal import CONFIRMED, DISPUTED, consensus, keep_mask
     st = consensus(out.tracks, {c: t.meta["calib"] for c, t in out.tracks.items()}, z) if len(out.tracks) >= 2 \
         else {c: np.zeros(t.missing.shape, np.int8) for c, t in out.tracks.items()}
+    A = out.tracks.get(out.anchor)
+    XA = floor_xy(A, A.meta["calib"], z) if A is not None else None
     for c, tr in out.tracks.items():
         if extra and c in extra:
             st[c][extra[c] & ~tr.missing] = CONFIRMED
+        if XA is not None and c != out.anchor:
+            # a robot this camera labels k where the anchor, with the two robots apart, has the other
+            # one: its label is wrong there (the anchor's labels are settled), so it cannot count
+            j = np.clip(np.searchsorted(A.t, tr.t), 0, len(A.t) - 1)
+            X, Y = floor_xy(tr, tr.meta["calib"], z), XA[j]
+            apart = np.linalg.norm(Y[:, 0] - Y[:, 1], axis=1) > 0.6
+            for k in range(2):
+                own = np.linalg.norm(X[:, k] - Y[:, k], axis=1) < 0.3
+                other = np.linalg.norm(X[:, k] - Y[:, 1 - k], axis=1) < 0.3
+                st[c][apart & other & ~own & ~tr.missing[:, k], k] = DISPUTED
         clean = ~tr.missing
         keep = keep_mask(tr, st[c])
         drop = clean & ~keep
@@ -556,8 +576,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
     # and whether it is off the floor, and vote by its look on whether the labels are the right way round
     if out.tracks:
         ref = reference_track(out)
-        for i0_, i1_ in contact_segments(ref, min_len=3):
-            out.votes.setdefault((float(ref.t[i0_]), float(ref.t[i1_ - 1])), [1])
+        for i0_, i1_, k_ in label_runs(ref, min_len=3):
+            out.votes.setdefault((float(ref.t[i0_]), float(ref.t[i1_ - 1]), k_), [2])
         extra = None
         if low:
             fused = fused_floor(out.tracks, ref.camera, z_nom)

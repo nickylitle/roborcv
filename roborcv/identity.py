@@ -34,6 +34,27 @@ def contact_segments(tr: TrackResult, min_len: int = 5) -> list[tuple[int, int]]
     return segs
 
 
+def label_runs(tr: TrackResult, min_len: int = 5) -> list[tuple[int, int, int]]:
+    """Index ranges [i0, i1) over which a track's labels are either all right or all wrong: (i0, i1, -1)
+    for runs where both robots are seen apart, and (i0, i1, k) for unbroken stretches where robot k is
+    seen apart from the other, whatever the other does meanwhile (a track takes the wrong robot only
+    when it is lost or in contact)."""
+    def runs(ok):
+        out, i = [], 0
+        while i < len(ok):
+            if ok[i]:
+                j = i
+                while j + 1 < len(ok) and ok[j + 1]:
+                    j += 1
+                if j + 1 - i >= min_len:
+                    out.append((i, j + 1))
+                i = j
+            i += 1
+        return out
+    alone = ~tr.missing & ~tr.merged
+    return [(a, b, -1) for a, b in runs(alone.all(1))] + [(a, b, k) for k in range(2) for a, b in runs(alone[:, k])]
+
+
 def _mean_sig(app: np.ndarray) -> np.ndarray | None:
     ok = app.sum(1) > 0.5
     if ok.sum() < 3:
