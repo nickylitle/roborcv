@@ -581,8 +581,31 @@ def test_relabelling_uses_stretches_where_one_robot_is_lost():
     i = int(np.argmin(np.abs(t - 5.0)))
     near = lambda h, k: np.abs(h - looks[k] / looks[k].sum()).sum()
     assert near(tr.app[i, 0], 1) < near(tr.app[i, 0], 0)                 # slot 0 holds robot 1 here
-    reidentify(tr, ref_window=(0.3, 2.5))
+    rep = reidentify(tr, ref_window=(0.3, 2.5))
     assert near(tr.app[i, 1], 1) < near(tr.app[i, 1], 0) and tr.missing[i, 0]   # now slot 1 does
+    assert max(d["p_wrong"] for d in rep["decisions"]) < 0.05                    # and is sure of it
+
+
+def test_names_are_uncertain_after_a_long_contact_colour_cannot_check():
+    """The relabelling's posterior: a stretch between two well-seen ones is pinned by them, but after a
+    long contact with no colour evidence the names could be swapped, and those hits stay out of one
+    robot's pooled numbers."""
+    from roborcv import store
+    from roborcv.identity import _label_posterior
+    cost = lambda z: [np.logaddexp(0, -z), np.logaddexp(0, z)]
+    p = _label_posterior(np.array([cost(8), cost(0), cost(8)]), np.array([0, 0.02, 0.25]))
+    assert p[1] < 0.02
+    p = _label_posterior(np.array([cost(8), cost(0)]), np.array([0, 0.25]))
+    assert 0.2 < p[1] < 0.3
+    con = store.connect(":memory:")
+    con.execute("INSERT INTO fights (fight_id, weight_class) VALUES ('f', 12)")
+    for hid, p_id in ((1, 0.001), (2, 0.3), (3, None)):
+        con.execute("INSERT INTO hits (hit_id, fight_id, t, valid, identity_p) VALUES (?, 'f', 1.0, 1, ?)", (hid, p_id))
+        con.execute("INSERT INTO quantities (fight_id, hit_id, robot, slot, name, samples) VALUES ('f', ?, 'larg', 0, 'dv', ?)",
+                    (hid, store._blob(np.full(4, float(hid)))))
+    got = sorted(float(x[0]) for x in store.pooled_samples(con, "dv", robot="larg"))
+    assert got == [1.0, 3.0]                       # the hit whose names may be swapped is left out
+    assert len(store.pooled_samples(con, "dv")) == 3
 
 
 def test_witness_column_near_a_low_camera_stays_in_bounds():

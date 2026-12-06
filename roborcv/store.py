@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS fights (
   start_unix REAL, duration_s REAL, cameras_used TEXT, processed_at TEXT, roborcv_version TEXT, notes TEXT);
 CREATE TABLE IF NOT EXISTS hits (
   hit_id INTEGER PRIMARY KEY AUTOINCREMENT, fight_id TEXT, t REAL, coarse_dv REAL, cameras TEXT,
-  birge_slot0 REAL, birge_slot1 REAL, valid INTEGER, flags TEXT, contact_s REAL);
+  birge_slot0 REAL, birge_slot1 REAL, valid INTEGER, flags TEXT, contact_s REAL, identity_p REAL);
 CREATE TABLE IF NOT EXISTS quantities (
   q_id INTEGER PRIMARY KEY AUTOINCREMENT, fight_id TEXT, hit_id INTEGER, robot TEXT, slot INTEGER,
   name TEXT, unit TEXT, p2_5 REAL, p5 REAL, p50 REAL, p95 REAL, p97_5 REAL, mean REAL, sd REAL,
@@ -39,8 +39,10 @@ def connect(path: str | Path) -> sqlite3.Connection:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(path))
     con.executescript(SCHEMA)
-    if "contact_s" not in {r[1] for r in con.execute("PRAGMA table_info(hits)")}:   # databases made before it
-        con.execute("ALTER TABLE hits ADD COLUMN contact_s REAL")
+    have = {r[1] for r in con.execute("PRAGMA table_info(hits)")}
+    for col in ("contact_s", "identity_p"):            # databases made before these columns
+        if col not in have:
+            con.execute(f"ALTER TABLE hits ADD COLUMN {col} REAL")
     return con
 
 
@@ -67,12 +69,12 @@ def save_fight(con: sqlite3.Connection, result) -> None:
     for h in result.hits:
         hr = h["result"]
         cur = con.execute("INSERT INTO hits (fight_id, t, coarse_dv, cameras, birge_slot0, birge_slot1, valid, flags, "
-                          "contact_s) VALUES (?,?,?,?,?,?,?,?,?)",
+                          "contact_s, identity_p) VALUES (?,?,?,?,?,?,?,?,?,?)",
                           (fid, float(h["t"]), float(h["coarse_dv"]), json.dumps(hr.diagnostics.get("cameras", [])),
                            float(hr.per_view.get("slot0", {}).get("birge", np.nan)),
                            float(hr.per_view.get("slot1", {}).get("birge", np.nan)),
                            int(bool(hr.diagnostics.get("valid", True))), json.dumps(hr.diagnostics.get("flags", [])),
-                           h.get("contact_s")))
+                           h.get("contact_s"), h.get("identity_p")))
         hid = cur.lastrowid
         for name, q in hr.quantities.items():
             slot = int(name[4]) if name.startswith("slot") else None
@@ -96,12 +98,14 @@ def save_fight(con: sqlite3.Connection, result) -> None:
 
 
 def pooled_samples(con: sqlite3.Connection, name: str, robot: str | None = None,
-                   weight_class: int | None = None, include_unresolved: bool = False) -> list[np.ndarray]:
+                   weight_class: int | None = None, include_unresolved: bool = False,
+                   max_identity_p: float | None = 0.05) -> list[np.ndarray]:
     """Monte Carlo samples of one quantity across valid hits (for aggregate distributions).
 
     By default only resolved measurements are pooled: an unresolved one is an upper limit whose samples
     are biased high. That makes pooled distributions describe hits big enough to measure, a selection
-    that should be stated wherever they are shown."""
+    that should be stated wherever they are shown. For one robot, hits where the robots' names may be
+    swapped (identity_p above max_identity_p) are left out: they could be the other robot's numbers."""
     sql = ("SELECT q.samples FROM quantities q JOIN fights f ON f.fight_id = q.fight_id "
            "JOIN hits h ON h.hit_id = q.hit_id WHERE q.name = ? AND h.valid = 1")
     if not include_unresolved:
@@ -110,6 +114,9 @@ def pooled_samples(con: sqlite3.Connection, name: str, robot: str | None = None,
     if robot:
         sql += " AND q.robot = ?"
         args.append(robot.lower())
+        if max_identity_p is not None:
+            sql += " AND (h.identity_p IS NULL OR h.identity_p <= ?)"
+            args.append(float(max_identity_p))
     if weight_class:
         sql += " AND f.weight_class = ?"
         args.append(int(weight_class))

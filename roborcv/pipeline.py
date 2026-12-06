@@ -379,7 +379,8 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
     from . import media
     res.meta = dict(scale=scale, calib=cal_s, bgs=bgs, bump=bump, decoder=media.DECODER["used"], stab=stab,
                     stab_notes=stab_notes, own_bgs=own,
-                    knocks=[c - src.offset_s for c in stab.cuts] if stab is not None else [])
+                    knocks=[c - src.offset_s for c in stab.cuts] if stab is not None else [],
+                    colour_refs=[int(n) for n in tr.ref_n])
     return res
 
 
@@ -779,6 +780,19 @@ def run_parallel(fn, arglist: list[tuple]) -> list:
         return out
 
 
+LEARN_N = 30           # reference colour frames per robot the live tracker needs (RobotTracker._llr_ready)
+P_NAMES = 0.05         # above this chance that the robots' names are swapped, a hit stays out of per-robot pools
+
+
+def identity_risk(ref: TrackResult, t: float, span: float = 1.0) -> float:
+    """The chance that the robots' names are the wrong way round around time t: the largest, over the
+    anchor's clean stretches within span of t, of the whole-fight colour check's posterior that its
+    labelling of that stretch is wrong. nan where colour could not check the names."""
+    dec = (ref.meta.get("identity") or {}).get("decisions") or []
+    p = [d["p_wrong"] for d in dec if "p_wrong" in d and d["t0"] <= t + span and d["t1"] >= t - span]
+    return max(p) if p else float("nan")
+
+
 def _track_job(src: "CameraSource", wc: int, t0: float, t1: float, start_xy: np.ndarray, scale: float):
     tr = track_camera(src, wc, t0, t1, start_xy, scale)
     return tr, reidentify(tr)
@@ -1101,9 +1115,15 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             if b.get("blocks_moved"):
                 out.notes.append(f"{src.recording.camera}: camera may have moved near "
                                  f"{', '.join(f'{t:.0f} s' for t, _ in b['blocks_moved'])}")
-        out.notes.append(f"{src.recording.camera}: identity check {rep.get('swaps', 0)} segment swaps of "
+        out.notes.append(f"{src.recording.camera}: identity check {rep.get('swapped_segments', 0)} segment swaps of "
                          f"{rep.get('segments', 0)}; colour separation {rep.get('appearance_separation', float('nan')):.2f}"
                          + (" (weak: robots look alike)" if rep.get('weak') else ""))
+        n_ref = tr.meta.get("colour_refs", [LEARN_N, LEARN_N])
+        if min(n_ref) < LEARN_N:
+            out.notes.append(f"{src.recording.camera}: the robots' colours were not learned before first contact "
+                             f"({n_ref[0]} and {n_ref[1]} of {LEARN_N} frames): the live tracking followed position "
+                             f"only, and the whole-fight colour check set the names")
+        tr.meta["identity"] = rep
         out.tracks[src.recording.camera] = tr
     if len(out.tracks) >= 2:
         gate_cameras(out, z_nom)          # puts every kept camera on the anchor's clock and robot labels
@@ -1218,9 +1238,15 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             hr = fit_hit(views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs=specs,
                          heights=out.heights, launch=launch,
                          n_draws=s.n_draws, rng=rng, prefer=out.anchor)
+            flags = hr.diagnostics.setdefault("flags", [])
             if touch:
-                hr.diagnostics.setdefault("flags", []).append("measured through the contact, at first touch")
-            out.hits.append(dict(t=c["t"], coarse_dv=c["dv"], result=hr, contact_s=contact_s))
+                flags.append("measured through the contact, at first touch")
+            p_id = identity_risk(ref, c["t"])
+            if p_id > P_NAMES:
+                flags.append(f"robot names uncertain here: {100 * p_id:.0f}% chance they are swapped")
+            elif not np.isfinite(p_id):
+                flags.append("robot names not checked by colour here")
+            out.hits.append(dict(t=c["t"], coarse_dv=c["dv"], result=hr, contact_s=contact_s, identity_p=p_id))
         out.notes.append("hit physics from 4K windows (true timestamps)" if fine else
                          "hit physics from 720p proxies (constant-rate timestamps); run with --fine for 4K windows")
 

@@ -133,6 +133,22 @@ def _frame_d(app: np.ndarray, refs: list[list[np.ndarray]]) -> np.ndarray:
     return (D(h0, 1) + D(h1, 0)) - (D(h0, 0) + D(h1, 1))
 
 
+def _label_posterior(E: np.ndarray, T: np.ndarray, start_cost: float = 20.0) -> np.ndarray:
+    """P(swapped) for every segment of the relabelling chain (forward-backward on the chain Viterbi
+    decodes): E[k] the costs (-log likelihood) of "labels right" and "swapped", T[k] the chance of a
+    swap in the gap before segment k. The fight starts correctly labelled (start_cost nats against)."""
+    n = len(E)
+    la, lb = np.zeros((n, 2)), np.zeros((n, 2))
+    la[0] = -(E[0] + [0.0, start_cost])
+    for k in range(1, n):
+        la[k] = np.logaddexp(la[k - 1] + np.log1p(-T[k]), la[k - 1][::-1] + np.log(T[k])) - E[k]
+    for k in range(n - 2, -1, -1):
+        nb = lb[k + 1] - E[k + 1]
+        lb[k] = np.logaddexp(nb + np.log1p(-T[k + 1]), nb[::-1] + np.log(T[k + 1]))
+    lp = la + lb
+    return np.exp(lp[:, 1] - np.logaddexp(lp[:, 0], lp[:, 1]))
+
+
 def reidentify(tr: TrackResult, ref_window: tuple[float, float] = (0.3, 3.0), p_switch_short: float = 0.02,
                p_switch_long: float = 0.25, long_contact_s: float = 0.4, max_refs: int = 6,
                apply: bool = True, min_separation: float = 0.15) -> dict:
@@ -192,6 +208,7 @@ def reidentify(tr: TrackResult, ref_window: tuple[float, float] = (0.3, 3.0), p_
                 continue
             gap = tr.t[b] - tr.t[a]
             T[k] = p_switch_long if gap > long_contact_s else p_switch_short
+        p_swap = _label_posterior(E, T)
         cost = np.array([E[0, 0], E[0, 1] + 20.0])  # the fight starts correctly labelled (corners)
         back = np.zeros((len(segs), 2), int)
         for k in range(1, len(segs)):
@@ -207,7 +224,7 @@ def reidentify(tr: TrackResult, ref_window: tuple[float, float] = (0.3, 3.0), p_
         states[-1] = int(np.argmin(cost))
         for k in range(len(segs) - 1, 0, -1):
             states[k - 1] = back[k, states[k]]
-        return states, conf, sig_frame
+        return states, conf, sig_frame, np.where(states == 1, 1 - p_swap, p_swap)
 
     if separation < min_separation:
         # the robots look alike: colour cannot tell them apart, so keep the online tracker's labels
@@ -215,14 +232,14 @@ def reidentify(tr: TrackResult, ref_window: tuple[float, float] = (0.3, 3.0), p_
         return dict(ok=True, appearance_separation=separation, segments=len(segs), swapped_segments=0,
                     label_changes=0, frame_noise=float("nan"), decisions=[], weak=True,
                     note="colour separation too low; kept online labels")
-    states, conf, sig = run(refs)
+    states, conf, sig, _ = run(refs)
     for k, (i0, i1) in enumerate(segs):                # second pass: learn how the robots look later on
         if conf[k] > 4 and kinds[k] == 2:
             for s in range(2):
                 h = _mean_sig(tr.app[i0:i1, s if states[k] == 0 else 1 - s])
                 if h is not None and len(refs[s]) < max_refs:
                     refs[s].append(h)
-    states, conf, sig = run(refs)
+    states, conf, sig, p_wrong = run(refs)
     if apply:
         m = np.zeros(len(tr.t), bool)
         prev_end = 0
@@ -233,8 +250,8 @@ def reidentify(tr: TrackResult, ref_window: tuple[float, float] = (0.3, 3.0), p_
         if states[-1] == 1:
             m[prev_end:] = True
         tr.swap_slots(m)
-    decisions = [dict(t0=float(tr.t[i0]), t1=float(tr.t[i1 - 1]), swapped=bool(st), confidence=float(c))
-                 for (i0, i1), st, c in zip(segs, states, conf)]
+    decisions = [dict(t0=float(tr.t[i0]), t1=float(tr.t[i1 - 1]), swapped=bool(st), confidence=float(c),
+                      p_wrong=float(pw)) for (i0, i1), st, c, pw in zip(segs, states, conf, p_wrong)]
     changes = int(np.sum(np.abs(np.diff(np.r_[0, states]))))
     return dict(ok=True, appearance_separation=separation, segments=len(segs), swapped_segments=int(states.sum()),
                 label_changes=changes, frame_noise=sig, decisions=decisions, weak=separation < 0.25)
