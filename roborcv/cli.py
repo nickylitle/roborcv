@@ -141,6 +141,8 @@ def cmd_process(a, s):
                         specs=(specs.get(rec.clean[0]), specs.get(rec.clean[1])), fine=a.fine)
     con = store.connect(s.db_path)
     store.save_fight(con, res)
+    for f in s.tracks_dir.glob(f"{a.tournament}__{a.game}__*.npz"):
+        f.unlink()                                  # a re-run replaces this fight's earlier tracks
     for cam, tr in res.tracks.items():
         tr.save(s.tracks_dir / f"{a.tournament}__{a.game}__{cam}.npz")
     for cam, w in res.witnesses.items():          # low cameras: heights per frame (no video kept)
