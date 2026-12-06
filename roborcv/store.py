@@ -1,4 +1,5 @@
-"""SQLite storage: fights, hits, quantities (percentiles plus Monte Carlo samples), events, weapon tones."""
+"""SQLite storage: fights, hits, quantities (percentiles plus Monte Carlo samples), events, weapon tones,
+weapon speed timelines and spin-ups."""
 from __future__ import annotations
 
 import datetime as dt
@@ -29,6 +30,12 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE TABLE IF NOT EXISTS tones (
   tone_id INTEGER PRIMARY KEY AUTOINCREMENT, fight_id TEXT, t_start REAL, t_end REAL, f_median REAL,
   f_sd_median REAL, harmonic INTEGER, grp INTEGER, t_series BLOB, f_series BLOB);
+CREATE TABLE IF NOT EXISTS weapons (
+  fight_id TEXT, label TEXT, robot TEXT, plateau_hz REAL, seconds_on REAL, t_series BLOB, f_series BLOB,
+  f_sd_series BLOB, conf_series BLOB);
+CREATE TABLE IF NOT EXISTS spinups (
+  fight_id TEXT, label TEXT, robot TEXT, t_start REAL, t_end REAL, f_start_hz REAL, plateau_hz REAL,
+  fit_rms_hz REAL, tau_p5 REAL, tau_p50 REAL, tau_p95 REAL, t90_p5 REAL, t90_p50 REAL, t90_p95 REAL);
 CREATE INDEX IF NOT EXISTS q_name ON quantities(name);
 CREATE INDEX IF NOT EXISTS q_robot ON quantities(robot);
 CREATE INDEX IF NOT EXISTS e_kind ON events(kind);
@@ -68,7 +75,7 @@ def save_fight(con: sqlite3.Connection, result) -> None:
     """Replace everything stored for this fight with the new result."""
     rec = result.record
     fid = rec.fight_id
-    for tbl in ("fights", "hits", "quantities", "events", "tones"):
+    for tbl in ("fights", "hits", "quantities", "events", "tones", "weapons", "spinups"):
         con.execute(f"DELETE FROM {tbl} WHERE fight_id = ?", (fid,))
     dur = (rec.stop_unix - rec.start_unix) if (rec.stop_unix and rec.start_unix) else rec.timer_s
     con.execute("INSERT INTO fights VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -92,7 +99,7 @@ def save_fight(con: sqlite3.Connection, result) -> None:
             sm = q.summary()
             con.execute("INSERT INTO quantities (fight_id, hit_id, robot, slot, name, unit, p2_5, p5, p50, p95, p97_5, "
                         "mean, sd, n, samples, notes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (fid, hid, robot, slot, name.split(".", 1)[-1], q.unit, sm["p2_5"], sm["p5"], sm["p50"],
+                        (fid, hid, robot, slot, name if slot is None else name.split(".", 1)[-1], q.unit, sm["p2_5"], sm["p5"], sm["p50"],
                          sm["p95"], sm["p97_5"], sm["mean"], sm["sd"], sm["n"], _blob(q.samples), q.notes))
     for e in result.events:
         con.execute("INSERT INTO events (fight_id, kind, slot, robot, t_start, t_end, probability, evidence_json) "
@@ -104,6 +111,14 @@ def save_fight(con: sqlite3.Connection, result) -> None:
                     "f_series) VALUES (?,?,?,?,?,?,?,?,?)",
                     (fid, tr.start, tr.end, float(np.median(tr.f)), float(np.median(tr.f_sd)), int(tr.harmonic),
                      int(tr.group), _blob(tr.t), _blob(tr.f)))
+    wa = getattr(result, "weapons", None)     # robot stays NULL until ask.py attributes the weapon across fights
+    for w in (wa.timelines if wa else []):
+        con.execute("INSERT INTO weapons VALUES (?,?,?,?,?,?,?,?,?)",
+                    (fid, w.label, None, w.plateau_hz, w.seconds_on, _blob(w.t), _blob(w.f), _blob(w.f_sd), _blob(w.conf)))
+    for u in (wa.spinups if wa else []):
+        con.execute("INSERT INTO spinups VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (fid, u["weapon"], None, u["t_start"], u["t_end"], u["f_start_hz"], u["plateau_hz"], u["fit_rms_hz"],
+                     *(u[k].pct(q) for k in ("tau_s", "t90_s") for q in (5, 50, 95))))
     con.commit()
 
 

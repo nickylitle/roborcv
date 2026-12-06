@@ -154,3 +154,27 @@ def test_other_sample_rate_and_family_hook():
     from roborcv.ask import FightTones, attribute
     groups = attribute([FightTones("t", "g", "x", families=[fam])])
     assert groups[0]["ref_hz"] == pytest.approx(180.0, rel=0.01)
+
+
+def test_pipeline_hook_and_storage(one, tmp_path):
+    """Per-hit weapon numbers ride with the hit quantities; timelines and spin-ups get their own tables."""
+    from types import SimpleNamespace
+    from roborcv import store
+    from roborcv.hits import HitResult
+    hits = [dict(t=h["t"], coarse_dv=1.0, result=HitResult(h["t"], (0.0, 0.0))) for h in one.hits]
+    weapon.attach(one, hits)
+    assert hits[0]["result"].quantities["weapon_A.speed_ratio"].median == pytest.approx(0.6, abs=0.04)
+    rec = SimpleNamespace(fight_id="t/g", tournament_id="t", game_id="g", weight_class=12, cage="1", names=("a", "b"),
+                          clean=("a", "b"), win_method="KO", winner_slot=0, start_unix=0.0, stop_unix=24.0, timer_s=24.0)
+    res = SimpleNamespace(record=rec, hits=hits, events=[], tones=[], tracks={}, notes=[], weapons=one)
+    con = store.connect(tmp_path / "w.sqlite")
+    store.save_fight(con, res)
+    store.save_fight(con, res)                                             # saving again replaces, not doubles
+    rows = con.execute("SELECT name, slot, robot, p50, notes FROM quantities WHERE name LIKE 'weapon_A.%'").fetchall()
+    assert len(rows) == 16 and all(r[1] is None and r[2] is None and "plateau" in r[4] for r in rows)
+    assert len(store.pooled_samples(con, "weapon_A.ke_lost_fraction")) == 4
+    label, plateau, f = con.execute("SELECT label, plateau_hz, f_series FROM weapons").fetchone()
+    assert label == "A" and plateau == pytest.approx(210.0, rel=0.01) and len(store.samples_from_blob(f)) == len(one.timelines[0].t)
+    taus = [r[0] for r in con.execute("SELECT tau_p50 FROM spinups ORDER BY t_start")]
+    assert len(taus) == 3 and taus[0] == pytest.approx(0.7, rel=0.15)
+    con.close()

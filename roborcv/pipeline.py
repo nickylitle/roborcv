@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 
 from . import audio as audio_mod
+from . import weapon as weapon_mod
 from . import config, events
 from .api import FightRecord, Recording
 from .camera import Calibration, backproject, rodrigues, rotation_to_rvec
@@ -53,6 +54,7 @@ class FightResult:
     hits: list[dict] = field(default_factory=list)
     events: list[events.Event] = field(default_factory=list)
     tones: list = field(default_factory=list)
+    weapons: Any = None                               # weapon.WeaponAnalysis (speed timelines, spin-ups)
     spectrogram: Any = None
     notes: list[str] = field(default_factory=list)
     anchor: str | None = None                         # reference camera for the multi-camera checks
@@ -1353,6 +1355,9 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         sr, x, ta = read_audio(audio_source)
         spec, tones = audio_mod.weapon_tones(x, sr, ta - off)
         out.spectrogram, out.tones = spec, tones
+        # weapon speed timelines, the speed each weapon loses at each hit, spin-ups
+        out.weapons = weapon_mod.analyse(x, sr, ta - off, [h["t"] for h in out.hits], t_to=(dur or 180.0) + 5.0)
+        weapon_mod.attach(out.weapons, out.hits)
 
     lap("audio")
 
