@@ -890,10 +890,34 @@ class RobotTracker:
         self.cands = [c for i, c in enumerate(self.cands) if i in seen]
         lost = [s for s in range(2) if (meas[s] is None and self.t_unseen[s] > 0.5)
                 or (self.unproven[s] is not None and not jumped[s])]
-        if len(lost) != 1 or any(merged) or meas[1 - lost[0]] is None or self.light_changed:
+        if any(merged) or self.light_changed:
             return                           # in odd light the foreground itself is not to be trusted
+        if len(lost) == 2 and meas[0] is None and meas[1] is None:
+            self._eliminate_both(bl, used, meas, pixsets, clut)
+            return
+        if len(lost) != 1 or meas[1 - lost[0]] is None:
+            return
         s = lost[0]
-        movers = []
+        movers = self._movers(bl, clut, s)
+        if len(movers) == 1:
+            if self.unproven[s] is not None:
+                # the spot the track jumped to and never left was not the robot
+                u, r = self.prev_uv[s] / 4, self._radius_px(self.prev_uv[s], s) / 4
+                yy, xx = np.ogrid[:self.clutter.shape[0], :self.clutter.shape[1]]
+                self.clutter[(xx - u[0]) ** 2 + (yy - u[1]) ** 2 <= r * r] = 2 * self.CLUTTER_S
+                used.difference_update(j for j in list(used) if meas[s] is not None
+                                       and np.allclose([bl[j].cx, bl[j].cy], meas[s]))
+                self.unproven[s] = None
+            b = bl[movers[0]["blob"]]
+            meas[s] = np.array([b.cx, b.cy])
+            pixsets[s] = b.pixels
+            used.add(movers[0]["blob"])
+            self.cands = [c for c in self.cands if c is not movers[0]]     # by identity: they hold arrays
+
+    def _movers(self, bl, clut, s: int) -> list[dict]:
+        """Unclaimed robot-sized blobs that have been driving about for the last second and could be
+        robot s (not jitter in place, the house bot, static clutter, the wrong size, or surely the other)."""
+        out = []
         for c in self.cands:
             pts = np.array([q[1] for q in c["xy"]])
             if len(pts) < 10 or c["xy"][-1][0] - c["xy"][0][0] < 0.8:
@@ -910,22 +934,34 @@ class RobotTracker:
             if clut[c["blob"]]:
                 continue                     # static clutter, or long parked: not a robot driving about
             if self._llr_ready() and not self.light_changed and ((c["e"] > self.SURE) if s == 1 else (c["e"] < -self.SURE)):
-                continue                     # surely the tracked robot: something else is wrong
-            movers.append(c)
-        if len(movers) == 1:
-            if self.unproven[s] is not None:
-                # the spot the track jumped to and never left was not the robot
-                u, r = self.prev_uv[s] / 4, self._radius_px(self.prev_uv[s], s) / 4
-                yy, xx = np.ogrid[:self.clutter.shape[0], :self.clutter.shape[1]]
-                self.clutter[(xx - u[0]) ** 2 + (yy - u[1]) ** 2 <= r * r] = 2 * self.CLUTTER_S
-                used.difference_update(j for j in list(used) if meas[s] is not None
-                                       and np.allclose([bl[j].cx, bl[j].cy], meas[s]))
-                self.unproven[s] = None
-            b = bl[movers[0]["blob"]]
-            meas[s] = np.array([b.cx, b.cy])
-            pixsets[s] = b.pixels
-            used.add(movers[0]["blob"])
-            self.cands = [c for c in self.cands if c is not movers[0]]     # by identity: they hold arrays
+                continue                     # surely the other robot
+            out.append(c)
+        return out
+
+    def _eliminate_both(self, bl, used, meas, pixsets, clut) -> None:
+        """Both tracks lost while exactly two robot-sized blobs drive about: those are the two robots.
+        Robots that look alike never give a lost track the sure colour match it waits for, and would stay
+        lost for the rest of the fight. The pairing follows the colours if they lean either way, else the
+        pins; the whole-fight relabelling and the other cameras settle it afterwards."""
+        m = [self._movers(bl, clut, s_) for s_ in range(2)]
+        both = [c for c in m[0] if any(c is c2 for c2 in m[1])]
+        if len(both) != 2 or len(m[0]) != 2 or len(m[1]) != 2:
+            return
+        a, b = both
+        if self._llr_ready() and a["e"] != b["e"]:
+            first = a if a["e"] > b["e"] else b      # the one that looks more like robot 0
+        else:
+            pins = [self.pin[s_] if self.pin[s_] is not None else self.prev_uv[s_] for s_ in range(2)]
+            pa, pb = (np.array([bl[c["blob"]].cx, bl[c["blob"]].cy]) for c in (a, b))
+            keep = np.linalg.norm(pa - pins[0]) + np.linalg.norm(pb - pins[1])
+            swap = np.linalg.norm(pb - pins[0]) + np.linalg.norm(pa - pins[1])
+            first = a if keep <= swap else b
+        for s_, c in ((0, first), (1, b if first is a else a)):
+            bb = bl[c["blob"]]
+            meas[s_] = np.array([bb.cx, bb.cy])
+            pixsets[s_] = bb.pixels
+            used.add(c["blob"])
+        self.cands = [c for c in self.cands if c is not a and c is not b]
 
     def _patch(self, full: np.ndarray, fg: np.ndarray, xy: np.ndarray) -> np.ndarray:
         """Top-down grey view of the robot at floor position xy for headings(): its own blob only, 0
