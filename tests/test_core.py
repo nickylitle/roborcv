@@ -476,3 +476,34 @@ def test_two_high_cameras_find_a_launch():
     lifts = high_lifts(out)
     assert len(lifts) == 1 and lifts[0][2] == 0 and abs(lifts[0][3] - 0.4) < 0.03, lifts
     assert 2.0 < lifts[0][0] < lifts[0][1] < 2.0 + 2 * np.sqrt(2 * 0.4 / 9.81)
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="process groups are POSIX here")
+def test_worker_timeout_stops_the_whole_job(tmp_path):
+    """A timed-out job's camera processes must not run on, orphaned."""
+    import os
+    import subprocess
+    import sys
+    import time
+    from roborcv import worker
+    pid_file = tmp_path / "child.pid"
+    code = ("import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+            f"open({str(pid_file)!r}, 'w').write(str(p.pid)); time.sleep(60)")
+    proc = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+    for _ in range(100):
+        if pid_file.exists() and pid_file.read_text():
+            break
+        time.sleep(0.05)
+    child = int(pid_file.read_text())
+    worker._kill_tree(proc)
+    assert proc.poll() is not None
+    for _ in range(60):
+        try:
+            os.kill(child, 0)
+            if open(f"/proc/{child}/status").read().find("State:\tZ") >= 0:
+                break                      # killed, waiting to be reaped
+        except (ProcessLookupError, FileNotFoundError):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("the job's own child process is still running")

@@ -83,17 +83,38 @@ def run_job(job: dict, root: Path, repo: Path, pull_log: str, timeout_s: int, wo
     with open(logf, "w", encoding="utf-8") as fh:            # written live, so progress is visible
         fh.write("\n".join(log) + "\n$ " + " ".join(cmd) + "\n")
         fh.flush()
+        env = dict(os.environ, **({"ROBORCV_WORKERS": str(workers)} if workers else {}))
+        win = os.name == "nt"
+        proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, text=True, cwd=str(repo), env=env,
+                                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if win else 0,
+                                start_new_session=not win)
         try:
-            env = dict(os.environ, **({"ROBORCV_WORKERS": str(workers)} if workers else {}))
-            r = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, text=True,
-                               timeout=timeout_s, cwd=str(repo), env=env)
-            status["exit_code"] = r.returncode
+            status["exit_code"] = proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
+            _kill_tree(proc)
             status["exit_code"] = None
             status["error"] = f"timed out after {timeout_s} s"
     status["finished"] = _now()
     (out / "status.json").write_text(json.dumps(status, indent=2), encoding="utf-8")
     return status
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Stop a timed-out job and every process it started (its camera processes would otherwise run on,
+    orphaned, after the job itself is killed)."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=60)
+        else:
+            import signal
+            os.killpg(proc.pid, signal.SIGKILL)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        proc.kill()
+        proc.wait(timeout=30)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def default_parallel() -> int:
