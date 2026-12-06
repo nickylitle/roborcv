@@ -23,6 +23,7 @@ from .camera import Calibration, backproject
 from .uncertainty import Quantity, fuse, mass_samples, sample
 
 V_PLAUSIBLE_MPS = 20.0
+MIN_SPAN_S = 0.025        # a segment's frames must span more than one frame time to give a velocity
 UNRESOLVED_NOTE = "unresolved: consistent with no change, read p95 as an upper limit"
 NOT_VALID_NOTE = "not valid"
 
@@ -380,6 +381,8 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
                 t = td[d]
                 pre = v.good & (v.t < lo + 1e-9) & (t >= min(th_d - t_pre, lo - min_side_s))
                 post = v.good & (v.t > hi - 1e-9) & (t <= min(lim, max(th_d + t_post, hi + min_side_s)))
+                if pre.sum() < 2 or post.sum() < 2 or np.ptp(t[pre]) < MIN_SPAN_S or np.ptp(t[post]) < MIN_SPAN_S:
+                    continue                        # frames too close in time to give a velocity
                 fp = _segment_fit(t[pre] - th_d, Pd[d][pre], sig[pre])
                 fq = _segment_fit(t[post] - th_d, Pd[d][post], sig[post])
                 if fp is None or fq is None:
@@ -388,7 +391,13 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
                     red = max(1.0, f["chi2"] / max(f["dof"], 1))
                     cb = f["cov_unit"][1, 1] * red
                     dst[d] = f["coef"][1] + rng.normal(0.0, np.sqrt(cb), 2)
-            if np.isfinite(a_pre).all(1).sum() >= 20 and np.isfinite(a_post).all(1).sum() >= 20:
+            # a draw past any physical speed is a fit that blew up (two frames almost at the same time, one
+            # stray position), not a possibility: it is left out and filled from the camera's sound draws
+            wild = (np.linalg.norm(a_pre, axis=1) > 3 * V_PLAUSIBLE_MPS) | (np.linalg.norm(a_post, axis=1) > 3 * V_PLAUSIBLE_MPS)
+            a_pre[wild], a_post[wild] = np.nan, np.nan
+            fitted = np.isfinite(a_pre).all(1) & np.isfinite(a_post).all(1)
+            res.diagnostics.setdefault("wild_draws", {})[f"slot{slot}:{cam}"] = round(float(wild.mean()), 3)
+            if fitted.sum() >= 20 and wild.mean() < 0.2:
                 per.append((a_pre, a_post))
         if per:
             vpre, vpost = _combine_views(per, stat_scale)
