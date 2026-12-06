@@ -151,7 +151,8 @@ class TrackResult:
     area: np.ndarray              # (F, 2) blob area in pixels
     merged: np.ndarray            # (F, 2) bool
     missing: np.ndarray           # (F, 2) bool
-    theta: np.ndarray             # (F, 2) floor-plane orientation (rad, unwrapped, mod pi ambiguity)
+    theta: np.ndarray             # (F, 2) floor-plane heading (rad, full circle, unwrapped; zero is arbitrary
+                                  # per robot and camera; NaN where not confident), see headings()
     elong: np.ndarray             # (F, 2) principal-axis ratio (1 = round)
     footprint: np.ndarray         # (F, 2, 2) L, W estimate in metres (floor plane)
     activity: np.ndarray          # (F, 2) weapon/blob temporal activity
@@ -164,6 +165,7 @@ class TrackResult:
     app: np.ndarray | None = None  # (F, 2, 108) colour signature per robot (color_signature), 0 when merged
     house_uv: np.ndarray | None = None  # (F, 2) house-bot blob centroid when it is moving, nan otherwise
     motion: np.ndarray | None = None    # (F,) share of the floor changing since the last frame (camera sync)
+    theta_conf: np.ndarray | None = None  # (F, 2) heading confidence from headings(), 0 where there was no view
     meta: dict = field(default_factory=dict)
 
     def save(self, path) -> None:
@@ -173,7 +175,8 @@ class TrackResult:
                             fire_xy=self.fire_xy, n_other=self.n_other, width=self.width, height=self.height,
                             app=(self.app if self.app is not None else np.zeros((len(self.t), 2, SIG_BINS))).astype(np.float16),
                             house_uv=(self.house_uv if self.house_uv is not None else np.full((len(self.t), 2), np.nan)),
-                            motion=(self.motion if self.motion is not None else np.full(len(self.t), np.nan)).astype(np.float32))
+                            motion=(self.motion if self.motion is not None else np.full(len(self.t), np.nan)).astype(np.float32),
+                            theta_conf=(self.theta_conf if self.theta_conf is not None else np.zeros((len(self.t), 2))).astype(np.float32))
 
     @classmethod
     def load(cls, path) -> "TrackResult":
@@ -182,11 +185,12 @@ class TrackResult:
                    z["footprint"], z["activity"], z["fire_px"], z["smoke_px"], z["fire_xy"], z["n_other"],
                    int(z["width"]), int(z["height"]), z["app"].astype(np.float32) if "app" in z else None,
                    z["house_uv"] if "house_uv" in z else None,
-                   z["motion"].astype(float) if "motion" in z else None)
+                   z["motion"].astype(float) if "motion" in z else None,
+                   z["theta_conf"].astype(float) if "theta_conf" in z else None)
 
     def swap_slots(self, mask: np.ndarray) -> None:
         """Exchange slot 0 and slot 1 data on the frames in mask (identity correction)."""
-        for name in ("uv", "area", "merged", "missing", "theta", "elong", "footprint", "activity", "app"):
+        for name in ("uv", "area", "merged", "missing", "theta", "theta_conf", "elong", "footprint", "activity", "app"):
             a = getattr(self, name)
             if a is None:
                 continue
@@ -208,6 +212,78 @@ def _orientation_floor(pix: np.ndarray, calib: Calibration, z: float) -> tuple[f
     ev = np.clip(ev, 1e-12, None)
     ang = float(np.arctan2(evec[1, 1], evec[0, 1]))
     return ang, float(np.sqrt(ev[1] / ev[0])), float(np.sqrt(12 * ev[1])), float(np.sqrt(12 * ev[0]))
+
+
+def _topdown(img: np.ndarray, calib: Calibration, xy: np.ndarray, z: float, half_m: float, n: int) -> np.ndarray:
+    """Top-down view of the square of floor-parallel plane (height z) within half_m of xy, n x n pixels;
+    row = +y, column = +x, so angles in the patch are floor-plane angles."""
+    g = (np.arange(n) + 0.5) * (2 * half_m / n) - half_m
+    X = np.stack([xy[0] + np.tile(g, n), xy[1] + np.repeat(g, n), np.full(n * n, z)], 1)
+    uv = calib.to_image(X).astype(np.float32).reshape(n, n, 2)
+    return cv2.remap(img, uv[..., 0] - 0.5, uv[..., 1] - 0.5, cv2.INTER_LINEAR)
+
+
+def headings(patch: np.ndarray, n_ang: int = 72, max_shift: int = 5, min_conf: float = 0.1) -> tuple[np.ndarray, np.ndarray]:
+    """Full-circle heading of one robot in every frame, from its top-down look.
+
+    patch (F, n, n) uint8: top-down views centred on the robot, 0 outside its blob and where there is
+    no clean view. A template of the robot's top is learned from the fight itself, then every frame is
+    compared with the template turned to n_ang angles and slid up to max_shift pixels (the blob centre
+    is not the same body point in every frame); the best turn is the heading, relative to the template's
+    arbitrary zero. Patches are mean-free and unit-norm, so brightness and gain changes drop out.
+    Returns theta (rad, 0..2 pi) and conf = best score minus the best score more than 30 degrees away:
+    low for a blurred, flipped, half-hidden or wrong robot and for a look with no direction in it.
+    theta is NaN where conf < min_conf."""
+    F, n = patch.shape[:2]
+    theta, conf = np.full(F, np.nan), np.zeros(F)
+    idx = np.nonzero(patch.reshape(F, -1).any(1))[0]
+    if len(idx) < 12:
+        return theta, conf
+    m = patch[idx] > 0
+    G = patch[idx].astype(np.float32)
+    G = (G - (G * m).sum((1, 2), keepdims=True) / m.sum((1, 2), keepdims=True)) * m
+    G /= np.linalg.norm(G, axis=(1, 2), keepdims=True) + 1e-9
+    c = (n - 1) / 2
+    win = np.r_[0:max_shift + 1, n - max_shift:n]            # correlation lags within +-max_shift
+    lag = np.r_[0:max_shift + 1, -max_shift:0]
+    rival = np.abs((np.arange(n_ang)[None] - np.arange(n_ang)[:, None] + n_ang // 2) % n_ang - n_ang // 2) > n_ang // 12
+
+    def turn(g, deg, shift=(0.0, 0.0)):
+        M = cv2.getRotationMatrix2D((c, c), deg, 1.0)
+        M[:, 2] += shift
+        return cv2.warpAffine(g, M, (n, n))
+
+    def match(g, T):
+        B = np.stack([turn(T, -360.0 * a / n_ang) for a in range(n_ang)])
+        B = np.conj(np.fft.rfft2(B / (np.linalg.norm(B, axis=(1, 2), keepdims=True) + 1e-9)))
+        th, cf, sc, sh = np.zeros(len(g)), np.zeros(len(g)), np.zeros(len(g)), np.zeros((len(g), 2))
+        for i in range(len(g)):
+            cc = np.fft.irfft2(np.fft.rfft2(g[i])[None] * B, s=(n, n))[:, win][:, :, win].reshape(n_ang, -1)
+            s = cc.max(1)
+            j = int(s.argmax())
+            a0, a1, a2 = s[j - 1], s[j], s[(j + 1) % n_ang]
+            th[i] = (j + 0.5 * (a0 - a2) / (a0 - 2 * a1 + a2 - 1e-12)) * 2 * np.pi / n_ang
+            sc[i], cf[i] = a1, a1 - s[rival[j]].max()
+            k = int(cc[j].argmax())
+            sh[i] = lag[k % len(win)], lag[k // len(win)]
+        return th % (2 * np.pi), cf, sc, sh
+
+    # template: start from the frame that the others resemble most, then average the better half of a
+    # sample of frames, turned and slid into register, every heading counting the same
+    sub = G[:: max(1, len(G) // 1000)]
+    few = sub[:: max(1, len(sub) // 150)]
+    T = max((sub[k] for k in np.linspace(0, len(sub) - 1, 6).astype(int)), key=lambda g: np.median(match(few, g)[2]))
+    for _ in range(3):
+        th, _, sc, sh = match(sub, T)
+        b = (th / (2 * np.pi) * 24).astype(int) % 24
+        w = (sc >= np.median(sc)) / np.bincount(b, minlength=24)[b]
+        T = sum(w[i] * turn(turn(sub[i], 0.0, -sh[i]), np.degrees(th[i])) for i in np.nonzero(w)[0])
+    th, conf[idx], _, _ = match(G, T)
+    theta[idx] = np.where(conf[idx] >= min_conf, th, np.nan)
+    return theta, conf
+
+
+PATCH_N = 48      # heading patch size (pixels); it spans 3 robot radii, so about 1 cm per pixel at 12 lb
 
 
 FIRE_HSV_LO = np.array([3, 90, 200], np.uint8)     # orange-yellow, saturated, bright (OpenCV H is 0-180)
@@ -332,7 +408,9 @@ class RobotTracker:
                 return parts
         return split_blob(b, pred)
 
-    def step(self, frame: np.ndarray, dt: float) -> dict:
+    def step(self, frame: np.ndarray, dt: float, full: np.ndarray | None = None) -> dict:
+        """full: the same frame at a higher resolution, if there is one, for the heading patches."""
+        full = frame if full is None else full
         self.clock += dt
         for k in self.kf:
             k.predict(dt, self.q)
@@ -544,9 +622,11 @@ class RobotTracker:
         else:
             self.since_merge += 1
         out = {"uv": np.full((2, 2), np.nan), "area": np.zeros(2), "merged": np.array(merged),
-               "missing": np.zeros(2, bool), "theta": np.full(2, np.nan), "elong": np.full(2, np.nan),
+               "missing": np.zeros(2, bool), "elong": np.full(2, np.nan),
+               "patch": np.zeros((2, PATCH_N, PATCH_N), np.uint8),
                "footprint": np.full((2, 2), np.nan), "activity": np.full(2, np.nan),
                "app": np.zeros((2, SIG_BINS), np.float32)}
+
         for s_ in range(2):
             if pixsets[s_] is not None and not merged[s_] and len(pixsets[s_]) > 20:
                 out["app"][s_] = color_signature(lab, pixsets[s_])
@@ -575,9 +655,9 @@ class RobotTracker:
             out["uv"][s] = meas[s]
             out["area"][s] = len(pixsets[s]) if merged[s] else next(b.area for b in bl if np.allclose([b.cx, b.cy], meas[s]))
             if not merged[s]:
-                ang, el, Lm, Wm = _orientation_floor(pixsets[s], self.cal, self.z)
-                out["theta"][s], out["elong"][s] = ang, el
+                _, out["elong"][s], Lm, Wm = _orientation_floor(pixsets[s], self.cal, self.z)
                 out["footprint"][s] = [Lm, Wm]
+                out["patch"][s] = self._patch(full, fg, xy)
         # weapon / blob activity: temporal difference inside each robot box, motion compensated
         if self.prev_gray is not None:
             for s in range(2):
@@ -721,6 +801,25 @@ class RobotTracker:
             used.add(movers[0]["blob"])
             self.cands.remove(movers[0])
 
+    def _patch(self, full: np.ndarray, fg: np.ndarray, xy: np.ndarray) -> np.ndarray:
+        """Top-down grey view of the robot at floor position xy for headings(): its own blob only, 0
+        elsewhere. All 0 where the camera looks down at the robot from less than 30 degrees above the
+        floor: its sides and height then smear over the top view and a turn no longer looks like one."""
+        out = np.zeros((PATCH_N, PATCH_N), np.uint8)
+        d = self.cal.center - [xy[0], xy[1], self.z]
+        if not np.isfinite(xy).all() or d[2] < 0.5 * np.linalg.norm(d):
+            return out
+        half = 1.5 * np.sqrt(self.robot_area_m2 / np.pi)
+        n, lab = cv2.connectedComponents(_topdown(fg.astype(np.uint8), self.cal, xy, self.z, half, PATCH_N))
+        q = PATCH_N // 3
+        mid = np.bincount(lab[q:-q, q:-q].ravel(), minlength=2)[1:]
+        if n < 2 or mid.max() == 0:
+            return out
+        cal = self.cal if full.shape[1] == self.cal.width else self.cal.scaled(full.shape[1], full.shape[0])
+        img = _topdown(full, cal, xy, self.z, half, PATCH_N)
+        g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        return np.where(lab == mid.argmax() + 1, np.maximum(g, 1), 0).astype(np.uint8)
+
     def _radius_px(self, uv: np.ndarray, s: int) -> float:
         a = self.area_ref[s] or self.robot_area_m2
         return float(np.sqrt(a / np.pi / max(float(self._m2_per_px2(np.asarray(uv, float)[None])[0]), 1e-9)))
@@ -817,10 +916,11 @@ def run_tracker(frames: Iterable[tuple[float, np.ndarray]], tracker: RobotTracke
             a[i] = o[key]
         return a
 
+    theta, conf = heading_tracks(rows)
     return TrackResult(
         camera=camera, t=np.array([r[0] for r in rows], float),
         uv=col("uv", (2, 2)), area=col("area", (2,), float, 0.0), merged=col("merged", (2,), bool, False),
-        missing=col("missing", (2,), bool, False), theta=_unwrap_axis(col("theta", (2,))),
+        missing=col("missing", (2,), bool, False), theta=theta, theta_conf=conf,
         elong=col("elong", (2,)), footprint=col("footprint", (2, 2)), activity=col("activity", (2,)),
         fire_px=col("fire_px", (), float, 0.0), smoke_px=col("smoke_px", (), float, 0.0),
         fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=W, height=H,
@@ -828,17 +928,13 @@ def run_tracker(frames: Iterable[tuple[float, np.ndarray]], tracker: RobotTracke
         app=col("app", (2, SIG_BINS), np.float32, 0.0), house_uv=col("house_uv", (2,)))
 
 
-def _unwrap_axis(theta: np.ndarray) -> np.ndarray:
-    """Unwrap an undirected axis angle (period pi) per slot, skipping NaNs."""
-    out = theta.copy()
-    for s in range(theta.shape[1]):
-        last = None
-        for i in range(theta.shape[0]):
-            a = theta[i, s]
-            if not np.isfinite(a):
-                continue
-            if last is not None:
-                a = a + np.pi * np.round((last - a) / np.pi)
-            out[i, s] = a
-            last = a
-    return out
+def heading_tracks(rows: list) -> tuple[np.ndarray, np.ndarray]:
+    """Both robots' headings (F, 2), unwrapped through the frames without one, and their confidence,
+    from the patches in the tracker's per-frame outputs (which are dropped: no pixels are kept)."""
+    P = np.stack([o.pop("patch") for _, o in rows]) if rows else np.zeros((0, 2, PATCH_N, PATCH_N), np.uint8)
+    th, cf = zip(*(headings(P[:, s]) for s in range(2)))
+    th = np.stack(th, 1)
+    for s in range(2):
+        ok = np.isfinite(th[:, s])
+        th[ok, s] = np.unwrap(th[ok, s])
+    return th, np.stack(cf, 1)

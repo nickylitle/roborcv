@@ -54,8 +54,7 @@ class ViewTrack:
     readout_max_s: float = 0.015  # |rolling-shutter readout| bound; sign unknown unless readout_sign set
     readout_sign: int = 0         # +1 top-to-bottom known, -1 reversed, 0 unknown
     px_sd: float = 1.0            # centroid noise in pixels (replaced by residual estimate)
-    theta: np.ndarray | None = None   # (n,) floor-plane orientation (rad, unwrapped)
-    elong: np.ndarray | None = None
+    theta: np.ndarray | None = None   # (n,) floor-plane heading (rad, unwrapped, NaN where not confident)
 
 
 @dataclass
@@ -192,6 +191,37 @@ def consistent_views(per_view: dict, prefer: str | None = None, chi2_max: float 
     return list(best)
 
 
+def _yaw_rate(t: np.ndarray, theta: np.ndarray, use: np.ndarray, t_at: np.ndarray, after: bool,
+              rng: np.random.Generator) -> np.ndarray | None:
+    """Samples of the yaw rate (rad/s) at the times t_at, from the headings of the frames in use.
+
+    Only the unbroken run of frames next to the hit counts (at most one frame missing in a row): a
+    longer hole means the heading was lost, to blur or a tumble, and the turns in it cannot be counted.
+    None when there are too few frames or the spin is too fast to follow (about 140 rad/s at 60 fps).
+    Before the hit the rate is taken as constant. After it the wheels scrub sideways, which brakes the
+    spin like dry friction, at a constant rate: heading = a + w0 tau - 1/2 d tau^2, so the rate at
+    separation is not read low. The braking term is kept only if it does oppose the spin."""
+    i = np.nonzero(use)[0]
+    if len(i) < 3:
+        return None
+    i = i[::1 if after else -1]
+    gap = np.abs(np.diff(t[i])) > 2.5 * np.median(np.diff(t))
+    i = i[: int(np.argmax(gap)) + 1 if gap.any() else None]
+    if len(i) < 3:
+        return None
+    tau, th = t[i] - t_at.mean(), np.unwrap(theta[i])
+    if np.abs(np.diff(th)).max() > 0.75 * np.pi:
+        return None        # near half a turn between frames: which way it turned can no longer be told
+    c, cov = np.polyfit(tau, th, 1, cov=True)
+    c, cov = np.r_[0.0, c], np.pad(cov, ((1, 0), (1, 0)))
+    if after and len(i) >= 6:
+        c2, cov2 = np.polyfit(tau, th, 2, cov=True)
+        if c2[0] * c2[1] < 0:
+            c, cov = c2, cov2
+    d = rng.multivariate_normal(c, cov, len(t_at), method="eigh")
+    return d[:, 1] + 2 * d[:, 0] * (t_at - t_at.mean())
+
+
 def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float, float],
             weight_class: int, floor_m: tuple[float, float], floor_sd_m: float,
             specs: Sequence[Any] = (None, None), n_draws: int = 2000, t_pre: float = 0.20,
@@ -312,21 +342,21 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             vpre, vpost = _combine_views(per, stat_scale)
         vel[slot] = dict(vpre=vpre, vpost=vpost, wpre=wpre, wpost=wpost)
 
-        # ---------- yaw rate from orientation tracks (overhead-like views with elongated blobs)
+        # ---------- yaw rate at the hit from the heading tracks (views steep enough to give a heading)
         om_pre, om_post = [], []
         for v in vs:
             if v.theta is None:
                 continue
-            ok = v.good & np.isfinite(v.theta) & (np.nan_to_num(v.elong if v.elong is not None else 2.0, nan=0) > 1.15)
-            pre = ok & (v.t < lo) & (v.t >= t_hit - t_pre)
-            post = ok & (v.t > hi) & (v.t <= min(lim, t_hit + t_post))
-            if pre.sum() >= 3 and post.sum() >= 3:
-                om_pre.append(np.polyfit(v.t[pre], v.theta[pre], 1, cov=True))
-                om_post.append(np.polyfit(v.t[post], v.theta[post], 1, cov=True))
+            ok = v.good & np.isfinite(v.theta)
+            pre = _yaw_rate(v.t, v.theta, ok & (v.t < lo) & (v.t >= t_hit - t_pre), t_hit_draws, False, rng)
+            post = _yaw_rate(v.t, v.theta, ok & (v.t > hi) & (v.t <= min(lim, t_hit + t_post)), t_hit_draws, True, rng)
+            if pre is not None and post is not None:
+                om_pre.append(pre)
+                om_post.append(post)
         if om_pre:
             def comb(lst):
-                m = np.array([c[0][0] for c in lst])
-                s2 = np.array([max(c[1][0, 0], 1e-6) for c in lst])
+                m = np.array([w.mean() for w in lst])
+                s2 = np.array([max(w.var(), 1e-6) for w in lst])
                 w = 1 / s2
                 mu = (m * w).sum() / w.sum()
                 var = 1 / w.sum()
@@ -477,7 +507,7 @@ def harmonize_identities(views: Sequence[list[ViewTrack]], split_times: Sequence
         for i in np.nonzero(best)[0]:
             v0, v1 = views[0][i], views[1][i]
             seg = (v0.t > a) & (v0.t < b)
-            for attr in ("uv", "good", "theta", "elong"):
+            for attr in ("uv", "good", "theta"):
                 x0, x1 = getattr(v0, attr), getattr(v1, attr)
                 if x0 is None or x1 is None:
                     continue

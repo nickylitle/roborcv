@@ -81,7 +81,7 @@ fetch metadata (API, cached JSON)
 
 **Height correction.** A tracked blob centroid is not on the floor. Each robot gets a centroid-height prior (from its weight class), and points are projected onto the plane at that height using the calibrated camera pose. The height is sampled in the Monte Carlo, so oblique cameras correctly carry more uncertainty from it than the overhead camera does.
 
-**Tracking.** Median background, foreground mask, connected components, two-track Kalman filter with gating. When robots touch and their blobs merge, the merged blob is split by k-means seeded from the predicted positions, and those frames get inflated measurement noise. Orientation comes from blob second moments with continuity unwrapping. Identities come from starting corners (robots must start in their assigned corner).
+**Tracking.** Median background, foreground mask, connected components, two-track Kalman filter with gating. When robots touch and their blobs merge, the merged blob is split by k-means seeded from the predicted positions, and those frames get inflated measurement noise. Heading (full circle) comes from each robot's top-down look: its patch is rectified to the floor plane and matched against a template of the robot, learned from the fight, turned to every angle (`track.headings`). It is left empty where the match is not clear-cut (blurred, flipped, half hidden) and where the camera sees the robot from less than 30 degrees above the floor. After a hit the yaw rate at separation comes from a fit with constant braking (wheel scrub), before it from a constant rate. Identities come from starting corners (robots must start in their assigned corner).
 
 ## 6. Uncertainty model
 
