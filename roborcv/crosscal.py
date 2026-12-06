@@ -258,19 +258,71 @@ def video_lag(ref: TrackResult, other: TrackResult, max_lag_s: float = 2.5, fps:
     return -(k - n + sub) / fps, ratio
 
 
-def sync_offsets(tracks: dict[str, TrackResult], anchor: str, fps: float = 60.0) -> tuple[dict[str, float], list[str]]:
+def track_lag(ref: TrackResult, other: TrackResult, z: float, max_lag_s: float = 2.5,
+              fps: float = 60.0) -> tuple[float, float]:
+    """The same lag as video_lag, from where the two cameras put the robots on the floor: a second off,
+    they place a driving robot a metre apart. For cameras whose floor motion does not line up. Returns
+    (lag, how many times worse the best lag a quarter second away fits); nan if no lag fits clearly
+    (robots that hardly moved, or too few frames with both robots in both cameras)."""
+    cal_r = getattr(ref, "meta", {}).get("calib")
+    cal_o = getattr(other, "meta", {}).get("calib")
+    if cal_r is None or cal_o is None or getattr(ref, "uv", None) is None or getattr(other, "uv", None) is None:
+        return float("nan"), 0.0
+
+    def floor(T, cal):
+        X = np.full(T.uv.shape, np.nan)
+        for s in range(2):
+            ok = _clean(T)[:, s]
+            if ok.any():
+                X[ok, s] = backproject(cal.theta, T.uv[ok, s], z, cal.cx, cal.cy)[:, :2]
+        return X
+
+    XA, XB = floor(ref, cal_r), floor(other, cal_o)
+    lags = np.arange(-int(max_lag_s * fps), int(max_lag_s * fps) + 1) / fps
+    d = np.full(len(lags), np.nan)
+    for k, L in enumerate(lags):
+        tq = ref.t + L
+        i = np.clip(np.searchsorted(other.t, tq), 1, len(other.t) - 1)
+        i = np.where(np.abs(other.t[i - 1] - tq) < np.abs(other.t[i] - tq), i - 1, i)
+        Y = np.where((np.abs(other.t[i] - tq) < 0.6 / fps)[:, None, None], XB[i], np.nan)
+        e = np.fmin(np.linalg.norm(XA - Y, axis=2).mean(1), np.linalg.norm(XA - Y[:, ::-1], axis=2).mean(1))
+        if np.isfinite(e).sum() >= 5 * fps:          # labels may still differ between cameras: either way round
+            d[k] = np.nanmedian(e)
+    if not np.isfinite(d).any():
+        return float("nan"), 0.0
+    k = int(np.nanargmin(d))
+    far = np.abs(lags - lags[k]) >= 0.25
+    q = float(np.nanmin(d[far]) / max(d[k], 1e-6)) if np.isfinite(d[far]).any() else 0.0
+    if d[k] > 0.25 or q < 1.5:
+        return float("nan"), q
+    sub = 0.0
+    if 0 < k < len(d) - 1 and np.isfinite(d[k - 1:k + 2]).all():
+        den = d[k - 1] - 2 * d[k] + d[k + 1]
+        sub = 0.5 * (d[k - 1] - d[k + 1]) / den if den > 0 else 0.0
+    return float(lags[k] + sub / fps), q
+
+
+def sync_offsets(tracks: dict[str, TrackResult], anchor: str, fps: float = 60.0,
+                 z: float | None = None) -> tuple[dict[str, float], list[str]]:
     """Every camera's video lag against the anchor, solved from all camera pairs at once (least squares
     weighted by match strength). A pair more than two frames off the solution is dropped and the rest
     solved again, so one bad match cannot shift a camera, and a camera whose own match with the anchor
-    is weak is tied in through the others. nan where no pair ties a camera to the anchor."""
+    is weak is tied in through the others. A pair whose floor motion does not line up is matched by
+    the robots' paths instead (track_lag), given the robots' centroid height z. nan where no pair ties
+    a camera to the anchor."""
     cams = [anchor] + [c for c in tracks if c != anchor]
-    pairs = []
+    pairs, notes = [], []
     for i in range(len(cams)):
         for j in range(i + 1, len(cams)):
             lag, q = video_lag(tracks[cams[i]], tracks[cams[j]], fps=fps)
+            if not np.isfinite(lag) and z is not None:
+                lag, q = track_lag(tracks[cams[i]], tracks[cams[j]], z, fps=fps)
+                if np.isfinite(lag):
+                    notes.append(f"{cams[j]} vs {cams[i]}: floor motion does not line up; synced from the robots' "
+                                 f"paths instead ({lag:+.2f} s)")
             if np.isfinite(lag):
                 pairs.append((i, j, lag, q))
-    notes, x = [], np.full(len(cams), np.nan)
+    x = np.full(len(cams), np.nan)
     for _ in range(2):
         tied, grew = {0}, True
         while grew:

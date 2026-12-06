@@ -496,11 +496,38 @@ def test_two_high_cameras_find_a_launch():
         tr = TrackResult(cam.name, t, uv, z2 + 400, z2.astype(bool), z2.astype(bool), z2, z2 + 1, np.zeros((F, 2, 2)), z2,
                          z, z, np.zeros((F, 2)), z, 640, 360)
         tr.meta["calib"] = cal
+        tr.meta["video_lag_s"] = 0.0
         out.tracks[cam.name] = tr
     out.anchor = cams[0].name
     lifts = high_lifts(out)
     assert len(lifts) == 1 and lifts[0][2] == 0 and abs(lifts[0][3] - 0.4) < 0.03, lifts
     assert 2.0 < lifts[0][0] < lifts[0][1] < 2.0 + 2 * np.sqrt(2 * 0.4 / 9.81)
+    del out.tracks[cams[1].name].meta["video_lag_s"]       # clocks never matched: rays of two moments
+    assert high_lifts(out) == []
+
+
+def test_cameras_synced_from_robot_paths_when_floor_motion_fails():
+    """A camera whose floor motion cannot be matched is put on the anchor's clock from where the two
+    cameras place the driving robots."""
+    from roborcv.camera import Calibration, project
+    from roborcv.crosscal import sync_offsets
+    from roborcv.track import TrackResult
+    cams = synth.standard_cameras(FLOOR, 640, 360, np.random.default_rng(4))
+    t = np.arange(0, 40, 1 / 60)
+    F = len(t)
+    tracks = {}
+    for cam, lag in ((cams[0], 0.0), (cams[1], 1.02)):
+        tt = t - lag                    # this camera's clock reads `lag` more for the same moment
+        P = [np.c_[0.8 * np.sin(tt / 1.7), 0.6 * np.cos(tt / 2.3), 0.03 + 0 * tt],
+             np.c_[-0.7 * np.cos(tt / 2.9), 0.5 * np.sin(tt / 1.3), 0.03 + 0 * tt]]
+        uv = np.stack([project(cam.theta, P[s], cam.cx, cam.cy) for s in range(2)], 1)
+        z2, z = np.zeros((F, 2)), np.zeros(F)
+        tr = TrackResult(cam.name, t, uv, z2 + 400, z2.astype(bool), z2.astype(bool), z2, z2 + 1, np.zeros((F, 2, 2)), z2,
+                         z, z, np.zeros((F, 2)), z, 640, 360)
+        tr.meta["calib"] = Calibration(cam.name, "sim", 640, 360, cam.theta.copy(), np.eye(9) * 1e-6, FLOOR, 1.0, 20)
+        tracks[cam.name] = tr
+    lags, notes = sync_offsets(tracks, cams[0].name, z=0.03)
+    assert abs(lags[cams[1].name] - 1.02) < 1.5 / 60, (lags, notes)
 
 
 @pytest.mark.skipif(__import__("os").name == "nt", reason="process groups are POSIX here")

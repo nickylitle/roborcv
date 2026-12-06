@@ -508,7 +508,9 @@ def high_lifts(out: "FightResult", min_rise_m: float = 0.10, max_miss_m: float =
         return []
     A, res = out.tracks[out.anchor], []
     for cam, B in out.tracks.items():
-        if cam == out.anchor or len(B.t) < 2:
+        # a camera whose clock could not be matched to the anchor's sees the robot somewhere else at the
+        # same clock time, and the two rays can then meet off the floor: no lift from it
+        if cam == out.anchor or len(B.t) < 2 or "video_lag_s" not in B.meta:
             continue
         for s_ in range(2):
             t, X, miss = triangulate(A, B, s_)
@@ -711,7 +713,7 @@ def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inli
     A = out.tracks[anchor]
     # camera videos of one fight are offset by up to a second (neither audio nor file times show it):
     # put every camera on the anchor's clock first, from the floor motion both cameras see
-    lags, sync_notes = sync_offsets(out.tracks, anchor)
+    lags, sync_notes = sync_offsets(out.tracks, anchor, z=z)
     out.notes += sync_notes
     for c in cams:
         if c == anchor:
