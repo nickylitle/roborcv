@@ -138,7 +138,7 @@ def cmd_process(a, s):
     if not any(x.calib for x in sources):
         print(f"no calibrated cameras for {key}; run `roborcv calibrate` first. Events from audio and BrettZone only.")
     res = process_fight(rec, sources, s, audio_source=audio_src,
-                        specs=(specs.get(rec.clean[0]), specs.get(rec.clean[1])), fine=a.fine)
+                        specs=(specs.get(rec.clean[0]), specs.get(rec.clean[1])), fine=a.fine, contact=a.contact)
     con = store.connect(s.db_path)
     store.save_fight(con, res)
     for f in s.tracks_dir.glob(f"{a.tournament}__{a.game}__*.npz"):
@@ -212,9 +212,9 @@ def export_fight(s, tournament: str, game: str, out: Path, res=None) -> None:
     row = con.execute("SELECT * FROM fights WHERE fight_id = ?", (fid,)).fetchone()
     summary = dict(fight=dict(zip(cols, row)) if row else None, hits=[], events=[])
     samples = {}
-    for hid, t, dv, cams, b0, b1, valid, flags in con.execute(
-            "SELECT hit_id, t, coarse_dv, cameras, birge_slot0, birge_slot1, valid, flags FROM hits WHERE fight_id = ? "
-            "ORDER BY t", (fid,)):
+    for hid, t, dv, cams, b0, b1, valid, flags, contact_s in con.execute(
+            "SELECT hit_id, t, coarse_dv, cameras, birge_slot0, birge_slot1, valid, flags, contact_s FROM hits "
+            "WHERE fight_id = ? ORDER BY t", (fid,)):
         qs = {}
         for name, slot, unit, p5, p50, p95, mean, sd, blob in con.execute(
                 "SELECT name, slot, unit, p5, p50, p95, mean, sd, samples FROM quantities WHERE hit_id = ?", (hid,)):
@@ -222,7 +222,8 @@ def export_fight(s, tournament: str, game: str, out: Path, res=None) -> None:
             qs[key] = dict(unit=unit, p5=p5, p50=p50, p95=p95, mean=mean, sd=sd)
             samples[f"hit{hid}.{key}"] = store.samples_from_blob(blob).astype(np.float32)
         summary["hits"].append(dict(hit_id=hid, t=t, coarse_dv=dv, cameras=json.loads(cams), birge=[b0, b1],
-                                    valid=bool(valid), flags=json.loads(flags or "[]"), quantities=qs))
+                                    valid=bool(valid), flags=json.loads(flags or "[]"), contact_s=contact_s,
+                                    quantities=qs))
     for kind, slot, robot, t0, t1, p, ev in con.execute(
             "SELECT kind, slot, robot, t_start, t_end, probability, evidence_json FROM events WHERE fight_id = ? "
             "ORDER BY t_start", (fid,)):
@@ -518,6 +519,8 @@ def main(argv=None):
     q.add_argument("--local-dir"); q.add_argument("--cameras", nargs="*"); q.add_argument("--robots", default=None)
     q.add_argument("--export", help="also write results-only output to this folder")
     q.add_argument("--fine", action="store_true", help="measure hits on 4K windows of the originals (streamed)")
+    q.add_argument("--contact", action="store_true",
+                   help="resolve both robots through each contact from every camera's hit window (needs --fine)")
     q.set_defaults(fn=cmd_process)
     q = sub.add_parser("rpm"); q.add_argument("robot", help="robot name (underscores for spaces)")
     q.add_argument("--weight-class", type=int); q.add_argument("--max-fights", type=int, default=12)

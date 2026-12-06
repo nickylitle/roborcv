@@ -393,6 +393,42 @@ def test_lost_robot_never_settles_on_the_parked_house_bot(lit_from_start):
     assert np.mean(good) > 0.9 and not [t for t in on_box if t > back + 2.0], (np.mean(good), on_box)
 
 
+def test_hit_window_keeps_the_contact_for_the_resolver():
+    """A hit window keeps, for each frame where the robots touch or nearly do, the foreground around them
+    at half resolution, and a colour map learned from the frames where they were apart that says which
+    robot each pixel looks like (positive: robot 0)."""
+    from roborcv.camera import project
+    from roborcv.pipeline import ContactGrab
+    from roborcv.track import RobotTracker, run_tracker
+    rng = np.random.default_rng(4)
+    robots, (t0, t1), T = synth.random_shove_scenario(rng, colors="distinct", contact_s=0.5)
+    cam = synth.standard_cameras(FLOOR, 960, 540, rng)[0]
+    cam.fps = 30.0
+    corners, edges = synth.simulated_clicks(cam, FLOOR, rng)
+    cal = calibrate(cam.name, "sim", cam.width, cam.height, FLOOR, corners, edges, height_prior_m=(1.3, 0.15))
+    bg = synth.render_background(cam, FLOOR)
+    tr = RobotTracker(cal, bg, np.array([r.state(t0)[0][0] for r in robots]), 0.04, centroid_z=0.03)
+    grab = ContactGrab(tr)
+    frames = ((ts - cam.clock_offset, f) for ts, f in synth.render_frames(cam, bg, robots, 0.0, t0, t1, rng))
+    res = run_tracker(frames, tr, cam.name, on_frame=grab)
+    w = grab.window(cal, cam.name, res)
+    assert w is not None and w["llr"] is not None and w["calib"].width == cam.width // 2
+    touching = (w["t"] > 0.05) & (w["t"] < T - 0.05)
+    assert touching.sum() >= 0.8 * T * cam.fps
+    sides = []
+    for k in np.flatnonzero(touching):
+        x0, y0 = w["offsets"][k]
+        for s, r in enumerate(robots):
+            p = r.state(w["t"][k])[0][0]
+            u, v = project(w["calib"].theta, np.array([[p[0], p[1], 0.03]]), w["calib"].cx, w["calib"].cy)[0]
+            i, j = int(round(v)) - y0, int(round(u)) - x0
+            assert w["masks"][k][i, j]                          # the robot is inside the kept foreground
+            sides.append((s, float(w["llr"][k][max(i - 1, 0):i + 2, max(j - 1, 0):j + 2].mean())))
+    for s in range(2):
+        vals = np.array([v for k, v in sides if k == s])
+        assert np.mean(vals > 0 if s == 0 else vals < 0) > 0.9, (s, vals)
+
+
 def test_lost_robot_does_not_take_a_light_streak():
     """The stage light turns red, which one gain cannot undo, so colours say nothing, and a light streak on
     the rail shows as a robot-sized blob that stays put. Robot 1 is out of sight when the streak appears:
@@ -695,3 +731,13 @@ def test_overlay_video_draws_the_tracks(tmp_path):
     P = cal.to_image(np.c_[robots[0].state(t0)[0][0] + ring, np.full(16, 0.03)]).astype(int)
     hues = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)[P[:, 1], P[:, 0]]
     assert np.mean((np.abs(hues[:, 0].astype(int) - 165) < 12) & (hues[:, 1] > 80)) > 0.4     # the pink ring is drawn there
+
+
+def test_push_hit_is_measured_at_first_touch():
+    """A head-on hit that turns into a 0.6 s shove (the old fit can only call that a push): through the
+    contact the impact is found at first touch and both robots' velocity changes are measured."""
+    from roborcv.validate import run_contact_trial
+    r = run_contact_trial(2, n_draws=300)
+    assert r["valid"] and -0.04 < r["gap"][0] <= r["gap"][1] < 0.04
+    for q in ("slot0.dv", "slot1.dv"):
+        assert abs(r[q]["p50"] - r[q]["truth"]) < 0.25 * r[q]["truth"]

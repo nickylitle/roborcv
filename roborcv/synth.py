@@ -239,6 +239,41 @@ def random_hit_scenario(rng: np.random.Generator, floor_m=(2.4384, 2.4384), weig
     return [rA, rB], truth
 
 
+def random_push_hit_scenario(rng: np.random.Generator, floor_m=(2.4384, 2.4384), weight_class: int = 3,
+                             push_s: float = 0.6):
+    """Two robots collide and do not part: after the impact they push on together at one velocity
+    (a perfectly inelastic hit) for push_s, then separate. The velocity change at the impact is the
+    truth; the blobs stay merged for the whole push, so it can only be measured through the contact."""
+    from .config import class_limit_kg
+    lim = class_limit_kg(weight_class)
+    m = lim * rng.uniform(0.95, 1.0, 2)
+    size = {3: (0.22, 0.18, 0.06), 12: (0.38, 0.30, 0.10), 30: (0.55, 0.45, 0.14)}[weight_class]
+    dims = [np.array(size) * rng.uniform(0.9, 1.1, 3) for _ in range(2)]
+    d = rng.uniform(0, 2 * np.pi)
+    u = np.array([np.cos(d), np.sin(d)])                 # A -> B at the impact
+    yaw = d + rng.normal(0, 0.15)                        # roughly head on: long sides face each other
+    gap = 0.5 * (dims[0][0] + dims[1][0]) + 0.005
+    c = rng.uniform(-0.2, 0.2, 2)
+    p_hit = [c - u * gap / 2, c + u * gap / 2]
+    v_pre = [u * rng.uniform(1.5, 3.5) + rng.normal(0, 0.3, 2), -u * rng.uniform(0.0, 1.5) + rng.normal(0, 0.2, 2)]
+    v_c = (m[0] * v_pre[0] + m[1] * v_pre[1]) / m.sum()  # momentum shared after an inelastic hit
+    out = rng.uniform(0.8, 1.5) * np.array([-u[1], u[0]]) # they part sideways at the end of the push
+    robots, truth = [], {}
+    looks = ((40, 40, 210), (30, 30, 120)), ((210, 160, 40), (120, 90, 30))
+    for k in range(2):
+        p_end = p_hit[k] + v_c * push_s
+        keys = [[-0.6, *(p_hit[k] - v_pre[k] * 0.6), yaw], [0.0, *p_hit[k], yaw], [push_s, *p_end, yaw],
+                [push_s + 0.5, *(p_end + (1 if k else -1) * out * 0.5), yaw]]
+        robots.append(SynthPathRobot(*dims[k], float(m[k]), *looks[k], np.array(keys)))
+        dv = v_c - v_pre[k]
+        truth[f"slot{k}.dv"] = float(np.linalg.norm(dv))
+        truth[f"slot{k}.impulse"] = float(m[k] * np.linalg.norm(dv))
+        truth[f"slot{k}.speed_pre"] = float(np.linalg.norm(v_pre[k]))
+        truth[f"slot{k}.speed_post"] = float(np.linalg.norm(v_c))
+    truth["momentum_ratio"] = 1.0
+    return robots, truth
+
+
 def standard_cameras(floor_m=(2.4384, 2.4384), width=1920, height=1080, rng=None, cage="small"):
     """Overhead plus two opposite corner cameras, roughly like an NHRL 3 lb cage."""
     rng = rng or np.random.default_rng(0)

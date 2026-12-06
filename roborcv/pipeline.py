@@ -19,7 +19,7 @@ from . import audio as audio_mod
 from . import config, events
 from .api import FightRecord, Recording
 from .camera import Calibration, backproject, rodrigues, rotation_to_rvec
-from .hits import ViewTrack, contact_gap, fit_hit, harmonize_identities, hit_candidates
+from .hits import ViewTrack, _metres_per_px, contact_gap, fit_hit, harmonize_identities, hit_candidates
 from .identity import contact_segments, label_runs, reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
 from .track import run_tracker as _run_tracker  # noqa: F401
@@ -30,6 +30,7 @@ log = logging.getLogger("roborcv")
 
 ROBOT_AREA_M2 = {3: 0.04, 12: 0.10, 30: 0.22}
 ROBOT_RADIUS_M = {3: 0.13, 12: 0.21, 30: 0.30}
+ROBOT_SIZE_M = {3: (0.22, 0.18), 12: (0.38, 0.30), 30: (0.55, 0.45)}      # typical footprint (L, W)
 # blobs bigger than this are the house bot (Fluffy / Flo footprint ~0.32 m2). The 3 lb house bot (the
 # "BRETT" box) is a tall box: from the low 3 lb overhead its blob reads 0.36 to 0.53 m2 of floor while it
 # drives, against 0.05 to 0.07 m2 for a beetle and about 0.15 m2 for two in contact
@@ -426,7 +427,7 @@ def check_bump(cal: Calibration, bgs: list, max_rot_deg: float = 3.0) -> tuple[C
 
 
 def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, weight_class: int,
-               window: float = 0.4, scale: float = 0.5, z: float = 0.045) -> list[ViewTrack] | None:
+               window: float = 0.4, scale: float = 0.5, z: float = 0.045, grab: bool = False):
     """Track both robots in a short window of the full-resolution original, with its true timestamps.
 
     Background: the coarse block background nearest the hit, upsampled; frame and background are both
@@ -455,14 +456,202 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     tr = RobotTracker(cal_f, bg, start, ROBOT_AREA_M2[weight_class], centroid_z=z, blur_sigma=1.5 / scale)
     frames = ((t - src.offset_s, stab.warp(t, f) if stab is not None else f)
               for t, f in iter_frames(url, t_hit - window + src.offset_s, t_hit + window + src.offset_s, scale=scale))
-    res = run_tracker(frames, tr, src.recording.camera)
+    grab = ContactGrab(tr) if grab else None       # the contact resolver's view of the window (--contact)
+    res = run_tracker(frames, tr, src.recording.camera, on_frame=grab)
     reidentify(res, ref_window=(res.t[0], res.t[0] + 0.15)) if len(res.t) > 10 else None
     views = []
     for s_ in range(2):
         g = ~res.missing[:, s_] & ~res.merged[:, s_] & np.isfinite(res.uv[:, s_]).all(1) & steady(coarse, res.t)
         views.append(ViewTrack(src.recording.camera, cal_f, res.t, res.uv[:, s_], g, sync_sd_s=src.sync_sd_s,
                                px_sd=1.0, theta=res.theta[:, s_]))
-    return views
+    return views, grab.window(cal_f, src.recording.camera, res) if grab else None
+
+
+PRE_KEEP_S = 0.25     # s of approach kept before each contact: the hit fit's before-contact segment
+
+
+class ContactGrab:
+    """What the contact resolver needs from one camera's hit window, kept small enough to send back from
+    the camera's process: the foreground around the two robots in each frame where they touch or nearly
+    do, and each robot's colours from frames where they are well apart (which tell their pixels apart
+    inside a shared blob). Kept at half the window's resolution."""
+
+    def __init__(self, tracker: RobotTracker, ds: int = 2):
+        self.tr, self.ds = tracker, ds
+        self.clean: list = []
+        self.rows: list = []
+        self.trail: list = []          # the last PRE_KEEP_S of frames before the robots close in
+        self.last = np.full((2, 2), np.nan)
+        self.shape = (0, 0)
+
+    def __call__(self, t: float, o: dict, frame: np.ndarray) -> None:
+        from .track import lab_hist
+        self.shape = frame.shape[:2]
+        uv = np.where(o["missing"][:, None], np.nan, o["uv"])
+        seen = np.isfinite(uv).all(1)
+        self.last[seen] = uv[seen]
+        if not np.isfinite(self.last).all():
+            return
+        r = max(self.tr._radius_px(self.last[s], s) for s in range(2))
+        sep = float(np.linalg.norm(self.last[0] - self.last[1]))
+        fg = o["fg"]
+        close = sep < 3.0 * r or o["merged"].any()
+        if seen.all() and not close:
+            lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+            pix = [_disc_pixels(fg, uv[s], 0.9 * r) for s in range(2)]
+            if min(len(p) for p in pix) > 20:
+                self.clean.append((t, uv.copy(), [lab_hist(lab, p) for p in pix]))
+        H, W = fg.shape
+        m = 3.0 * r            # a robot length past both robots, so a lost or fast one stays inside
+        x0, y0 = (max(0, int(self.last[:, k].min() - m)) for k in (0, 1))
+        x1, y1 = min(W, int(self.last[:, 0].max() + m) + 1), min(H, int(self.last[:, 1].max() + m) + 1)
+        x0, y0 = x0 // self.ds * self.ds, y0 // self.ds * self.ds
+        if x1 - x0 < 2 * self.ds or y1 - y0 < 2 * self.ds:
+            return
+        row = (t, x0, y0, fg[y0:y1, x0:x1].copy(), cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2LAB))
+        if close:
+            # the approach too, so the hit's before-contact velocity comes from the same positions as the after
+            self.rows += self.trail + [row]
+            self.trail = []
+        else:
+            self.trail = [x for x in self.trail if x[0] > t - PRE_KEEP_S] + [row]
+
+    def window(self, calib: Calibration, camera: str, res: TrackResult) -> dict | None:
+        """The frames kept, with a colour log-likelihood ratio map (robot 0 over robot 1) per frame when
+        both robots' colours were seen apart. The colours go to the slots the window's tracks end up in
+        (the whole-window relabelling may have swapped the tracker's)."""
+        if not self.rows:
+            return None
+        h, n = [np.zeros(512), np.zeros(512)], 0
+        for t, uv, hs in self.clean:
+            i = int(np.argmin(np.abs(res.t - t)))
+            sw = np.allclose(res.uv[i, 0], uv[1]) and np.allclose(res.uv[i, 1], uv[0])
+            h[0] += hs[1 if sw else 0]
+            h[1] += hs[0 if sw else 1]
+            n += 1
+        known = n >= 3
+        h = [x / max(n, 1) for x in h]
+        H, W = self.shape
+        out = dict(camera=camera, calib=calib.scaled(W // self.ds, H // self.ds), t=[], masks=[], offsets=[],
+                   llr=[] if known else None)
+        for t, x0, y0, m, lab in self.rows:
+            w, hh = m.shape[1] // self.ds, m.shape[0] // self.ds
+            out["t"].append(t)
+            out["masks"].append(cv2.resize(m.astype(np.uint8), (w, hh), interpolation=cv2.INTER_AREA) > 0)
+            out["offsets"].append((x0 // self.ds, y0 // self.ds))
+            if known:
+                v = lab.astype(int) * 8 // 256
+                idx = (v[..., 0] * 8 + v[..., 1]) * 8 + v[..., 2]
+                llr = (np.log(h[0][idx]) - np.log(h[1][idx])).astype(np.float32)
+                out["llr"].append(cv2.resize(llr, (w, hh), interpolation=cv2.INTER_AREA).astype(np.float16))
+        out["t"] = np.array(out["t"])
+        return out
+
+
+def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], out: "FightResult", wc: int,
+                    z: float) -> tuple[float, float] | None:
+    """Both robots' floor positions through the contact, from every camera's hit window at once
+    (contact.py), added to the hit as one more view per robot. With them the impact is where the robots'
+    boxes first touch, not where they part again: returns that gap, or None to keep the old one."""
+    from .contact import RobotPrior, ViewWindow, resolve_contact
+    flips = {}
+    for cam, seg in swaps:                 # a camera whose labels the cross-camera check swapped
+        flips.setdefault(cam, set()).add(seg)
+    vws = []
+    for w in wins:
+        f = flips.get(w["camera"], set())
+        llr = w["llr"]
+        if llr is not None and f:
+            # swapped on both sides of the contact: its colours count the other way; on one side only, they
+            # cannot be trusted
+            llr = [-x for x in llr] if {0, 2} <= f else None
+        vws.append(ViewWindow(w["calib"], np.asarray(w["t"]), w["masks"], w["offsets"], llr))
+    ref = next((v for v in views[0] if v.camera == out.anchor), views[0][0])
+    i_ref = [v.camera for v in views[0]].index(ref.camera)
+    tr_ref = out.tracks.get(ref.camera)
+    t_first = min(float(np.min(w["t"])) for w in wins)
+    priors = []
+    for s in range(2):
+        v = views[s][i_ref]
+        before = v.good & (v.t < t_first)
+        if not before.any():
+            return None
+        j = np.flatnonzero(before)[-1]
+        xy0 = backproject(v.calib.theta, v.uv[j][None], z, v.calib.cx, v.calib.cy)[0, :2]
+        L, W = ROBOT_SIZE_M[wc][:2]
+        if tr_ref is not None:
+            fp = tr_ref.footprint[:, s][~tr_ref.missing[:, s] & ~tr_ref.merged[:, s]]
+            fp = fp[np.isfinite(fp).all(1)]
+            if len(fp) >= 30:
+                L, W = np.median(fp, 0)
+        h = out.heights[s] if np.isfinite(out.heights[s]) else 2 * z
+        priors.append(RobotPrior(float(L), float(W), float(h), xy0=xy0, t0=float(v.t[j])))
+    R = resolve_contact(vws, tuple(priors))
+    t = np.asarray(R["t"])
+    if len(t) < 4:
+        return None
+    both = np.flatnonzero(np.asarray(R["robots"][0]["ok"]) & np.asarray(R["robots"][1]["ok"]))
+    if both.size:          # the resolver names the robots by colour: keep the slots' naming
+        P = [np.asarray(R["robots"][s]["xy"][both[0]]) for s in range(2)]
+        if sum(np.linalg.norm(P[1 - s] - priors[s].xy0) for s in range(2)) < sum(
+                np.linalg.norm(P[s] - priors[s].xy0) for s in range(2)):
+            R["robots"], R["sizes"] = R["robots"][::-1], np.asarray(R["sizes"])[::-1]
+    for s in range(2):
+        r = R["robots"][s]
+        xy, ok = np.asarray(r["xy"]), np.asarray(r["ok"]) & np.isfinite(np.asarray(r["xy"])).all(1)
+        uv = ref.calib.to_image(np.c_[xy, np.full(len(xy), z)])
+        # one camera alone states its errors about 1.3 times too small (contact.py's own tests)
+        one = np.asarray(R["n_views"]) <= 1
+        sd = np.sqrt(np.trace(np.asarray(r["xy_cov"]), axis1=1, axis2=2) / 2 + 0.002 ** 2) * np.where(one, 1.3, 1.0)
+        mpp = _metres_per_px(ref.calib, uv, z)
+        views[s].append(ViewTrack("contact", ref.calib, t, uv, ok, sync_sd_s=0.004, readout_max_s=0.0,
+                                  px_sd=sd / mpp, theta=np.asarray(r["yaw"])))
+    # the impact: the first time the two boxes touch after a time they were apart
+    sizes = np.asarray(R["sizes"])
+    ok = np.asarray(R["robots"][0]["ok"]) & np.asarray(R["robots"][1]["ok"])
+    sep = np.array([_box_gap(R["robots"][0]["xy"][k], R["robots"][0]["yaw"][k], sizes[0],
+                             R["robots"][1]["xy"][k], R["robots"][1]["yaw"][k], sizes[1]) if ok[k] else np.nan
+                    for k in range(len(t))])
+    touch = np.flatnonzero(ok & (sep < 0.02))
+    if not touch.size:
+        return None
+    k = touch[0]
+    apart = np.flatnonzero(ok[:k] & (sep[:k] >= 0.02))
+    lo = float(t[apart[-1]]) if apart.size else gap[0]
+    if lo > float(t[k]) or (t[ok & (t > t[k])] <= t[k] + 0.1).all():
+        return None                        # no positions after the touch to measure from
+    # closer than about a third of a robot length the two blobs start to run together at the resolver's
+    # scale and the robots read a centimetre or two off (the striker slows down that never happened):
+    # those last frames of the approach are left out of the before-contact fit
+    near = (t < t[k]) & (sep < 0.3 * float(np.mean(sizes[:, 0])))
+    for s in range(2):
+        views[s][-1].good[near] = False
+    return (lo, float(t[k]))
+
+
+def _box_gap(p0, yaw0, s0, p1, yaw1, s1) -> float:
+    """Distance between two robots' floor footprints (oriented rectangles), negative when they overlap."""
+    def corners(p, yaw, sz):
+        c, s_ = np.cos(yaw), np.sin(yaw)
+        x, y = np.array([1, 1, -1, -1]) * sz[0] / 2, np.array([1, -1, -1, 1]) * sz[1] / 2
+        return np.c_[p[0] + c * x - s_ * y, p[1] + s_ * x + c * y].astype(np.float32)
+    A, B = corners(p0, yaw0, s0), corners(p1, yaw1, s1)
+    def edge_pts(P):
+        return np.concatenate([P[i] + np.linspace(0, 1, 12)[:, None] * (P[(i + 1) % 4] - P[i]) for i in range(4)])
+    d = [cv2.pointPolygonTest(B, (float(x), float(y)), True) for x, y in edge_pts(A)] + \
+        [cv2.pointPolygonTest(A, (float(x), float(y)), True) for x, y in edge_pts(B)]
+    return float(-max(d))      # pointPolygonTest is positive inside: any point inside means overlap
+
+
+def _disc_pixels(mask: np.ndarray, c: np.ndarray, r: float) -> np.ndarray:
+    """(x, y) of the set pixels of mask within r of c."""
+    H, W = mask.shape
+    x0, x1 = max(0, int(c[0] - r)), min(W, int(c[0] + r) + 1)
+    y0, y1 = max(0, int(c[1] - r)), min(H, int(c[1] + r) + 1)
+    yy, xx = np.nonzero(mask[y0:y1, x0:x1])
+    xx, yy = xx + x0, yy + y0
+    near = (xx - c[0]) ** 2 + (yy - c[1]) ** 2 <= r * r
+    return np.c_[xx[near], yy[near]].astype(float)
 
 
 def floor_xy(res: TrackResult, cal: Calibration, z: float) -> np.ndarray:
@@ -636,12 +825,13 @@ def _witness_job(src: "CameraSource", wc: int, t0: float, t1: float, scale: floa
     return wit
 
 
-def _fine_job(src: "CameraSource", coarse: TrackResult, times: list[float], wc: int, window: float) -> dict:
+def _fine_job(src: "CameraSource", coarse: TrackResult, times: list[float], wc: int, window: float,
+              grab: bool = False) -> dict:
     """All 4K hit windows of one camera, in one process (the container and background are reused)."""
     out = {}
     for t in times:
         try:
-            out[t] = fine_views(src, src.recording.url_original, coarse, t, wc, window)
+            out[t] = fine_views(src, src.recording.url_original, coarse, t, wc, window, grab=grab)
         except Exception as e:  # noqa: BLE001
             out[t] = e
     return out
@@ -853,7 +1043,7 @@ def witness_confirms(out: "FightResult", fused: tuple, z: float, near_m: float =
 
 def process_fight(rec: FightRecord, sources: list[CameraSource], settings: config.Settings | None = None,
                   audio_source: str | None = None, specs=(None, None), scale: float = 0.5,
-                  post_s: float = 20.0, fine: bool = False) -> FightResult:
+                  post_s: float = 20.0, fine: bool = False, contact: bool = False) -> FightResult:
     s = settings or config.Settings()
     rng = np.random.default_rng(s.seed)
     wc = rec.weight_class
@@ -966,7 +1156,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             cams = [cam for cam in out.tracks
                     if next(x for x in sources if x.recording.camera == cam).recording.url_original]
             jobs = [(next(x for x in sources if x.recording.camera == cam), out.tracks[cam],
-                     [c["t"] for c in cands], wc, s.hit_window_s) for cam in cams]
+                     [c["t"] for c in cands], wc, s.hit_window_s, contact) for cam in cams]
             for cam, res in zip(cams, run_parallel(_fine_job, jobs)):
                 if isinstance(res, Exception):
                     out.notes.append(f"{cam}: 4K windows failed ({res}); used the proxy")
@@ -975,6 +1165,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         lifted = (launches(list(out.witnesses.values()), out.heights) if out.witnesses else []) + out.lifts
         for c in cands:
             views = [[], []]
+            wins = []
             for cam, r in out.tracks.items():
                 src = next(x for x in sources if x.recording.camera == cam)
                 fv = fine_res.get(cam, {}).get(c["t"])
@@ -982,6 +1173,9 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     out.notes.append(f"{cam}: 4K window at {c['t']:.2f} s failed ({fv}); used the proxy")
                     fv = None
                 if fv is not None:
+                    fv, win = fv
+                    if win is not None:
+                        wins.append(win)
                     for sl in range(2):
                         views[sl].append(fv[sl])
                     continue
@@ -991,8 +1185,15 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     views[sl].append(ViewTrack(cam, r.meta["calib"], r.t[w], r.uv[w, sl], g, sync_sd_s=src.sync_sd_s,
                                                px_sd=1.0, theta=r.theta[w, sl]))
             gap = contact_gap(views, c["t"], prefer=out.anchor)
-            if len(views[0]) > 1:
-                harmonize_identities(views, [gap[0], gap[1]], z=z_nom)
+            contact_s = float(gap[1] - gap[0])       # the robots not seen apart: the contact, or longer
+            swaps = harmonize_identities(views, [gap[0], gap[1]], z=z_nom) if len(views[0]) > 1 else []
+            touch = None
+            if contact and wins:
+                try:
+                    touch = through_contact(views, wins, swaps, gap, out, wc, z_nom)
+                except Exception as e:  # noqa: BLE001
+                    out.notes.append(f"contact at {c['t']:.2f} s not resolved ({e})")
+            gap = touch or gap
             launch = [np.nan, np.nan]
             for a_, b_, sl_, peak_, _ in lifted:      # lift right after the hit, seen by two low cameras
                 if c["t"] - 0.3 <= a_ <= c["t"] + 0.8:
@@ -1000,7 +1201,9 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             hr = fit_hit(views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs=specs,
                          heights=out.heights, launch=launch,
                          n_draws=s.n_draws, rng=rng, prefer=out.anchor)
-            out.hits.append(dict(t=c["t"], coarse_dv=c["dv"], result=hr))
+            if touch:
+                hr.diagnostics.setdefault("flags", []).append("measured through the contact, at first touch")
+            out.hits.append(dict(t=c["t"], coarse_dv=c["dv"], result=hr, contact_s=contact_s))
         out.notes.append("hit physics from 4K windows (true timestamps)" if fine else
                          "hit physics from 720p proxies (constant-rate timestamps); run with --fine for 4K windows")
 
