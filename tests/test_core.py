@@ -392,6 +392,54 @@ def test_lost_robot_never_settles_on_the_parked_house_bot(lit_from_start):
     assert np.mean(good) > 0.9 and not [t for t in on_box if t > back + 2.0], (np.mean(good), on_box)
 
 
+def test_lost_robot_does_not_take_a_light_streak():
+    """The stage light turns red, which one gain cannot undo, so colours say nothing, and a light streak on
+    the rail shows as a robot-sized blob that stays put. Robot 1 is out of sight when the streak appears:
+    its track must never take the streak, and must take robot 1 once that drives about again."""
+    from itertools import chain
+    from roborcv.camera import backproject
+    from roborcv.track import RobotTracker
+    rng = np.random.default_rng(5)
+    cam = synth.standard_cameras(FLOOR, 960, 540, rng)[0]
+    cam.fps = 30.0
+    corners, edges = synth.simulated_clicks(cam, FLOOR, rng)
+    cal = calibrate(cam.name, "sim", cam.width, cam.height, FLOOR, corners, edges, height_prior_m=(1.3, 0.15))
+    looks = ((40, 40, 210), (30, 30, 120)), ((210, 160, 40), (120, 90, 30))
+    streak_xy = np.array([-1.0, -0.5])         # 0.9 m from where robot 1 vanishes
+    streak = synth.SynthPathRobot(0.22, 0.18, 0.02, 1.33, (235, 235, 255), (200, 200, 230),
+                                  np.array([[-9.0, *streak_xy, 0.0], [99.0, *streak_xy, 0.0]]))
+    bg = synth.render_background(cam, FLOOR)
+    a = synth.SynthPathRobot(0.22, 0.18, 0.06, 1.33, *looks[0],
+                             np.array([[0.0, 0.6, 0.6, 0.0], [2.0, 0.6, -0.5, 0.0], [4.0, 0.2, 0.6, 1.0],
+                                       [6.0, 0.7, -0.4, 0.0], [8.0, 0.3, 0.5, 1.0]]))
+    b = synth.SynthPathRobot(0.22, 0.18, 0.06, 1.33, *looks[1],
+                             np.array([[0.0, -0.6, -0.6, 3.0], [2.0, -0.6, 0.3, 3.0], [3.5, -0.4, -0.2, 2.0],
+                                       [5.0, 0.0, -0.7, 2.0], [6.5, -0.5, 0.4, 3.0], [8.0, 0.0, -0.6, 3.0]]))
+    gone, red, back, end = 2.0, 2.4, 3.5, 8.0      # robot 1 is out of sight between gone and back
+    frames = chain(synth.render_frames(cam, bg, [a, b], 0.0, 0.0, gone, rng),
+                   synth.render_frames(cam, bg, [a], 0.0, gone, back, rng),
+                   synth.render_frames(cam, bg, [a, b], 0.0, back, end, rng))
+    tr = RobotTracker(cal, bg, np.array([r.state(0.0)[0][0] for r in (a, b)]), 0.04, centroid_z=0.03)
+    t_prev, on_streak, good, odd = -1.0, [], [], []
+    for ts, fr in frames:
+        t = ts - cam.clock_offset
+        if t - t_prev < 0.5 / cam.fps:
+            continue                          # the frame shared by two stretches
+        t_prev = t
+        if t > red:
+            synth._draw_robot(fr, cam, streak_xy, 0.0, streak)
+            fr = np.clip(fr * np.array([0.55, 0.6, 1.05]), 0, 255).astype(np.uint8)
+        uv = tr.step(fr, 1 / cam.fps)["uv"][1]
+        odd.append(tr.light_changed if t > red + 0.1 else not tr.light_changed)
+        xy = backproject(cal.theta, uv[None], 0.03, cal.cx, cal.cy)[0, :2] if np.isfinite(uv).all() else np.full(2, np.nan)
+        if t > red and np.linalg.norm(xy - streak_xy) < 0.35:
+            on_streak.append(round(t, 2))
+        if t > back + 1.5:
+            good.append(np.linalg.norm(xy - b.state(t)[0][0]) < 0.15)
+    assert np.mean(odd) > 0.95                # the light change is one the tracker cannot undo
+    assert not on_streak and np.mean(good) > 0.8, (on_streak, np.mean(good))
+
+
 def test_worker_runs_jobs_side_by_side(tmp_path, monkeypatch):
     """The laptop worker runs several jobs at once, refuses bad ones, and files every job as done."""
     import json

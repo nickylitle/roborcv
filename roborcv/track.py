@@ -648,6 +648,7 @@ class RobotTracker:
                 # or take a slow creep; vanished and the spot has changed since, so within driving range
                 # of it since the change
                 away = np.zeros((2, len(bl)), bool)
+                driving = None
                 for s_ in range(2):
                     held = self.pin[s_] is not None and np.isnan(self.t_moved[s_])
                     ref = self.pin[s_] if self.pin[s_] is not None else self.prev_uv[s_]
@@ -670,6 +671,20 @@ class RobotTracker:
                             ok[s_] &= sure | (held & (d <= 0.45))
                     else:
                         sure = distinct & (app[s_] < 0.2) & (app[1 - s_] > 0.45)
+                        if self.light_changed and (self.pin[s_] is not None or self.t_since[s_] > 0.5):
+                            # in light one gain cannot undo, colours say nothing, and light streaks on the
+                            # rails show as blobs (a 3 lb robot's track sat on one for the last 5 s of a
+                            # fight). What a robot does that a streak cannot is drive about: lost, or out of
+                            # clean sight for a while, a track continues only onto a blob that has been
+                            # driving about for the last second, or one right where it was last seen; and
+                            # never onto one overlapping the other robot (a robot can show as two blobs)
+                            if driving is None:
+                                driving = self._driving(bxy)
+                            ok[s_] &= driving | (d <= 0.45)
+                            if self.pin[1 - s_] is None and np.isfinite(self.prev_uv[1 - s_]).all():
+                                o_xy = backproject(self.cal.theta, self.prev_uv[1 - s_][None], self.z, self.cal.cx,
+                                                   self.cal.cy)[0, :2]
+                                ok[s_] &= np.linalg.norm(bxy - o_xy, axis=1) > 1.5 * np.sqrt(self.robot_area_m2 / np.pi)
                     # fragments (a wheel, a shadow edge, a piece of debris) are not a whole robot
                     if self.area_ref[s_] is not None:
                         ok[s_] &= barea >= 0.3 * self.area_ref[s_]
@@ -950,13 +965,8 @@ class RobotTracker:
         robot s (not jitter in place, the house bot, static clutter, the wrong size, or surely the other)."""
         out = []
         for c in self.cands:
-            pts = np.array([q[1] for q in c["xy"]])
-            if len(pts) < 10 or c["xy"][-1][0] - c["xy"][0][0] < 0.8:
+            if not _drives(c):
                 continue
-            path = float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
-            disp = float(np.linalg.norm(pts[-1] - pts[0]))
-            if disp < 0.3 or path > 3.0 * disp + 0.3:
-                continue                     # jitter in place (a blinking light, a flickering shadow)
             if self.house_seen is not None and self.clock - self.house_seen[2] < 2.0 and \
                     np.linalg.norm(np.array([bl[c["blob"]].cx, bl[c["blob"]].cy]) - self.house_seen[0]) < 1.5 * self.house_seen[1]:
                 continue                     # part of the house bot
@@ -967,6 +977,14 @@ class RobotTracker:
             if self._llr_ready() and not self.light_changed and ((c["e"] > self.SURE) if s == 1 else (c["e"] < -self.SURE)):
                 continue                     # surely the other robot
             out.append(c)
+        return out
+
+    def _driving(self, xy: np.ndarray) -> np.ndarray:
+        """Which of these floor positions carry on an unclaimed blob that has been driving about."""
+        out = np.zeros(len(xy), bool)
+        for c in self.cands:
+            if _drives(c):
+                out |= np.linalg.norm(xy - c["xy"][-1][1], axis=1) < 0.5
         return out
 
     def _eliminate_both(self, bl, used, meas, pixsets, clut) -> None:
@@ -1094,6 +1112,17 @@ class RobotTracker:
             self._area_key = key
         uv = np.asarray(uv, float).reshape(-1, 2)
         return map_coordinates(self._area_grid, [uv[:, 1] / 2.0, uv[:, 0] / 2.0], order=1, mode="nearest")
+
+
+def _drives(c: dict) -> bool:
+    """Has this followed blob been driving about for the last second, rather than jittering in place
+    (a blinking light, a flickering shadow, a light streak)?"""
+    pts = np.array([q[1] for q in c["xy"]])
+    if len(pts) < 10 or c["xy"][-1][0] - c["xy"][0][0] < 0.8:
+        return False
+    path = float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
+    disp = float(np.linalg.norm(pts[-1] - pts[0]))
+    return disp >= 0.3 and path <= 3.0 * disp + 0.3
 
 
 def _floor_px_area(cal: Calibration, uv: np.ndarray) -> np.ndarray:
