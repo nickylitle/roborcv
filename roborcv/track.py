@@ -332,7 +332,9 @@ def headings(patch: np.ndarray, n_ang: int = 72, max_shift: int = 5, min_conf: f
 PATCH_N = 48      # heading patch size (pixels); it spans 3 robot radii, so about 1 cm per pixel at 12 lb
 
 
-FIRE_HSV_LO = np.array([3, 90, 200], np.uint8)     # orange-yellow, saturated, bright (OpenCV H is 0-180)
+# orange-yellow, saturated, bright (OpenCV H is 0-180). Flames sit at hue 7 to 15 (ARES v Synthesis 30,
+# median 11); deep red (a red robot, the 3 lb house bot's red button) at 0 to 5
+FIRE_HSV_LO = np.array([7, 90, 200], np.uint8)
 FIRE_HSV_HI = np.array([28, 255, 255], np.uint8)
 
 
@@ -476,6 +478,7 @@ class RobotTracker:
         sync = float((cv2.absdiff(raw, self.prev_raw)[self.mask] > 12).mean()) \
             if self.prev_raw is not None and self.prev_raw.shape == raw.shape else np.nan
         self.prev_raw = raw
+        lit = frame                     # as the arena lights left it: a flame makes its own light
         frame = self._match_lighting(frame)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
         mo = self._motion(gray)
@@ -500,7 +503,7 @@ class RobotTracker:
         # the house bot (Fluffy / Flo, about 0.32 m2) is far larger than any robot of the class: it is
         # recorded separately and never assigned to a robot track
         pred = np.array([k.x[:2] for k in self.kf])
-        house = None
+        house, house_boxes = None, []
         if bl and self.house_area_m2:
             areas = np.array([b.area for b in bl]) * self._m2_per_px2(np.array([[b.cx, b.cy] for b in bl]))
             r_px = np.sqrt(self.robot_area_m2 / np.pi / self._m2_per_px2(pred))
@@ -524,6 +527,7 @@ class RobotTracker:
                 if house is None:
                     house = np.array([b.cx, b.cy])
                     self.house_seen = (house, float(np.sqrt(b.area / np.pi)), self.clock)
+                house_boxes.append(b.bbox)
                 keep[i] = False
             bl = [b for i, b in enumerate(bl) if keep[i]]
         lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB) if frame.ndim == 3 else np.dstack([frame] * 3)
@@ -769,7 +773,11 @@ class RobotTracker:
         # fire and smoke colour signals inside the floor
         if frame.ndim == 3:
             hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-            fire = cv2.inRange(hsv, FIRE_HSV_LO, FIRE_HSV_HI).astype(bool) & fg
+            # fire from the frame as lit, not light-matched: a gain that undoes purple stage light turns
+            # bright white floor lettering orange (a 3 lb "fire" for 3 s while the lights were purple)
+            fire = cv2.inRange(cv2.cvtColor(lit, cv2.COLOR_BGR2HSV), FIRE_HSV_LO, FIRE_HSV_HI).astype(bool) & fg
+            for x, y, w, h in house_boxes:      # the 3 lb house bot's big red button is not a fire
+                fire[max(y - 4, 0):y + h + 4, max(x - 4, 0):x + w + 4] = False
             ys, xs = np.nonzero(fire)
             out["fire_px"] = int(len(xs))
             out["fire_xy"] = np.array([xs.mean(), ys.mean()]) if len(xs) else np.full(2, np.nan)
