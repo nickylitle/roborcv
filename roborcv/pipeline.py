@@ -352,6 +352,13 @@ def settle_labels(out: "FightResult") -> None:
                and -np.asarray(v)[np.asarray(v) < 0].sum() > np.asarray(v)[np.asarray(v) > 0].sum()]
     if not swapped:
         return
+    # a robot's own unbroken stretch is one identity: if part of it is the wrong way round, all of it is
+    for _ in range(3):
+        grown = [(ta, tb) for (ta, tb, k) in out.votes if k >= 0 and (ta, tb) not in swapped
+                 and any(ta <= b and tb >= a for a, b in swapped)]
+        if not grown:
+            break
+        swapped += grown
     # runs overlap (a robot's own stretch spans the other's comings and goings): every decided run says
     # the labels there are the wrong way round, so the swap covers their union, applied once
     for x in list(out.tracks.values()) + list(out.witnesses.values()):

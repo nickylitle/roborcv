@@ -34,7 +34,7 @@ def contact_segments(tr: TrackResult, min_len: int = 5) -> list[tuple[int, int]]
     return segs
 
 
-def label_runs(tr: TrackResult, min_len: int = 5) -> list[tuple[int, int, int]]:
+def label_runs(tr: TrackResult, min_len: int = 5, max_gap_s: float = 0.25) -> list[tuple[int, int, int]]:
     """Index ranges [i0, i1) over which a track's labels are either all right or all wrong: (i0, i1, -1)
     for runs where both robots are seen apart, and (i0, i1, k) for unbroken stretches where robot k is
     seen apart from the other, whatever the other does meanwhile (a track takes the wrong robot only
@@ -52,7 +52,19 @@ def label_runs(tr: TrackResult, min_len: int = 5) -> list[tuple[int, int, int]]:
             i += 1
         return out
     alone = ~tr.missing & ~tr.merged
-    return [(a, b, -1) for a, b in runs(alone.all(1))] + [(a, b, k) for k in range(2) for a, b in runs(alone[:, k])]
+    out = [(a, b, -1) for a, b in runs(alone.all(1))]
+    # a robot's own stretch bridges short losses where it reappears where it was (as the tracker
+    # does); a contact always ends it
+    jump = 0.04 * (tr.width or 640)
+    for k in range(2):
+        st = runs(alone[:, k])
+        while st:
+            a, b = st.pop(0)
+            while st and tr.t[st[0][0]] - tr.t[b - 1] <= max_gap_s and not tr.merged[b:st[0][0]].any() \
+                    and np.linalg.norm(tr.uv[st[0][0], k] - tr.uv[b - 1, k]) <= jump:
+                b = st.pop(0)[1]
+            out.append((a, b, k))
+    return out
 
 
 def _mean_sig(app: np.ndarray) -> np.ndarray | None:
