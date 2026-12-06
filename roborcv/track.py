@@ -206,18 +206,23 @@ class TrackResult:
                             house_uv=(self.house_uv if self.house_uv is not None else np.full((len(self.t), 2), np.nan)),
                             motion=(self.motion if self.motion is not None else np.full(len(self.t), np.nan)).astype(np.float32),
                             theta_conf=(self.theta_conf if self.theta_conf is not None else np.zeros((len(self.t), 2))).astype(np.float32),
-                            held=(self.held if self.held is not None else np.zeros((len(self.t), 2), bool)))
+                            held=(self.held if self.held is not None else np.zeros((len(self.t), 2), bool)),
+                            # t is on the anchor camera's clock: how far this camera's own video runs behind it
+                            video_lag_s=float(self.meta.get("video_lag_s", np.nan)))
 
     @classmethod
     def load(cls, path) -> "TrackResult":
         z = np.load(path, allow_pickle=False)
-        return cls(str(z["camera"]), z["t"], z["uv"], z["area"], z["merged"], z["missing"], z["theta"], z["elong"],
-                   z["footprint"], z["activity"], z["fire_px"], z["smoke_px"], z["fire_xy"], z["n_other"],
-                   int(z["width"]), int(z["height"]), z["app"].astype(np.float32) if "app" in z else None,
-                   z["house_uv"] if "house_uv" in z else None,
-                   z["motion"].astype(float) if "motion" in z else None,
-                   z["theta_conf"].astype(float) if "theta_conf" in z else None,
-                   z["held"] if "held" in z else None)
+        tr = cls(str(z["camera"]), z["t"], z["uv"], z["area"], z["merged"], z["missing"], z["theta"], z["elong"],
+                 z["footprint"], z["activity"], z["fire_px"], z["smoke_px"], z["fire_xy"], z["n_other"],
+                 int(z["width"]), int(z["height"]), z["app"].astype(np.float32) if "app" in z else None,
+                 z["house_uv"] if "house_uv" in z else None,
+                 z["motion"].astype(float) if "motion" in z else None,
+                 z["theta_conf"].astype(float) if "theta_conf" in z else None,
+                 z["held"] if "held" in z else None)
+        if "video_lag_s" in z and np.isfinite(float(z["video_lag_s"])):
+            tr.meta["video_lag_s"] = float(z["video_lag_s"])
+        return tr
 
     def swap_slots(self, mask: np.ndarray) -> None:
         """Exchange slot 0 and slot 1 data on the frames in mask (identity correction)."""
