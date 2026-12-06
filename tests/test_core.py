@@ -138,6 +138,29 @@ def test_identity_survives_shoving_match():
         assert np.linalg.norm(est - tru, axis=1).sum() < np.linalg.norm(est - tru[::-1], axis=1).sum(), colors
 
 
+def test_heading_follows_a_spinning_square_robot():
+    """Square robots (no long axis) with a marked top, turning at known rates: the heading must follow."""
+    from roborcv.track import RobotTracker, run_tracker
+    rng = np.random.default_rng(7)
+    cam = synth.standard_cameras(FLOOR, 960, 540, rng)[0]
+    cam.clock_offset = 0.0
+    corners, edges = synth.simulated_clicks(cam, FLOOR, rng)
+    cal = calibrate(cam.name, "sim", cam.width, cam.height, FLOOR, corners, edges, height_prior_m=(1.3, 0.15))
+    bg = synth.render_background(cam, FLOOR)
+    rates = (6.0, -25.0)                                   # rad/s; the second turns 24 degrees per frame
+    robots = [synth.SynthRobot(0.2, 0.2, 0.05, 1.3, col, (30, 30, 30), np.array(p), np.zeros(2), np.zeros(2),
+                               np.zeros(2), 0.0, 0.3, w, w)
+              for col, p, w in (((40, 90, 200), [-0.6, -0.5], rates[0]), ((200, 120, 40), [-0.6, 0.5], rates[1]))]
+    start = np.array([r.state(0.0, 9.0)[0][0] for r in robots])
+    res = run_tracker(synth.render_frames(cam, bg, robots, 9.0, 0.0, 1.5, rng), RobotTracker(cal, bg, start, 0.04, centroid_z=0.04),
+                      cam.name)
+    for s, w in enumerate(rates):
+        ok = np.isfinite(res.theta[:, s])
+        err = res.theta[ok, s] - w * res.t[ok]             # constant if right: the heading's zero is arbitrary
+        assert ok.mean() > 0.8 and np.std(err) < np.radians(4), (s, ok.mean(), np.degrees(np.std(err)))
+        assert abs(np.polyfit(res.t[ok], res.theta[ok, s], 1)[0] - w) < 0.02 * abs(w)
+
+
 def test_unresolved_velocity_change_is_an_upper_limit():
     from roborcv.hits import is_resolved
     rng = np.random.default_rng(3)

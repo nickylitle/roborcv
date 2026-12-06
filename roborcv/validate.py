@@ -39,7 +39,7 @@ def run_trial(seed: int, width: int = 960, height: int = 540, weight_class: int 
             good = ~res.merged[:, s] & ~res.missing[:, s] & np.isfinite(res.uv[:, s]).all(1)
             views[s].append(ViewTrack(cam.name, cal, t_fight, res.uv[:, s], good, sync_sd_s=sync_sd,
                                       readout_max_s=readout_max, readout_sign=0, px_sd=1.0,
-                                      theta=res.theta[:, s], elong=res.elong[:, s]))
+                                      theta=res.theta[:, s]))
     gap = contact_gap(views, 0.0)
     swaps = harmonize_identities(views, [gap[0], gap[1]], z=float(np.mean([r.H for r in robots])) * 0.8)
     if verbose and swaps:

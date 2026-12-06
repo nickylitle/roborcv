@@ -23,7 +23,7 @@ from .hits import ViewTrack, contact_gap, fit_hit, harmonize_identities, hit_can
 from .identity import contact_segments, reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
 from .track import run_tracker as _run_tracker  # noqa: F401
-from .track import SIG_BINS, RobotTracker, TrackResult, foreground, median_background, run_tracker
+from .track import SIG_BINS, RobotTracker, TrackResult, foreground, heading_tracks, median_background, run_tracker
 from .witness import fused_floor, identity_votes, is_low, launch_evidence, standing_heights
 
 log = logging.getLogger("roborcv")
@@ -96,7 +96,7 @@ class _SwitchingBackgroundTracker(RobotTracker):
         if len(bgs) >= 3:
             self.bg_global = np.median(np.stack([b for _, b in bgs]), axis=0).astype(bgs[0][1].dtype)
 
-    def step_at(self, t: float, frame: np.ndarray, dt: float) -> dict:
+    def step_at(self, t: float, frame: np.ndarray, dt: float, full: np.ndarray | None = None) -> dict:
         i = int(np.argmin(np.abs(self._centres - t)))
         self.bg = self.bgs[i][1]
         if self.bg_global is not None:
@@ -106,7 +106,7 @@ class _SwitchingBackgroundTracker(RobotTracker):
                 fg, _ = foreground(self.bg, self.bg_global, self.mask, blur_sigma=self.blur)
                 self._parked[i] = cv2.dilate(fg.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
             self.parked = self._parked[i]
-        return self.step(frame, dt)
+        return self.step(frame, dt, full)
 
 
 def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: float,
@@ -125,15 +125,16 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
                                      centroid_z=z, house_area_m2=HOUSE_AREA_M2.get(weight_class))
 
     def frames():
-        for t, fr in iter_frames(src.path, max(0.0, f0), f1, scale=scale):
+        for t, fr in iter_frames(src.path, max(0.0, f0), f1):
             yield t, fr
 
     rows = []
     t_prev = None
-    for t, fr in frames():
+    for t, full in frames():
         dt = (t - t_prev) if t_prev is not None else 1 / 60
         t_prev = t
-        o = tr.step_at(t, fr, max(dt, 1e-4))
+        fr = cv2.resize(full, (w, h), interpolation=cv2.INTER_AREA) if scale != 1.0 else full
+        o = tr.step_at(t, fr, max(dt, 1e-4), full)
         o.pop("fg", None)
         rows.append((t - src.offset_s, o))
     F = len(rows)
@@ -144,10 +145,10 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
             a[i] = o[key]
         return a
 
-    from .track import _unwrap_axis
+    theta, conf = heading_tracks(rows)
     res = TrackResult(camera=src.recording.camera, t=np.array([r[0] for r in rows]), uv=col("uv", (2, 2)),
                       area=col("area", (2,), float, 0.0), merged=col("merged", (2,), bool, False),
-                      missing=col("missing", (2,), bool, False), theta=_unwrap_axis(col("theta", (2,))),
+                      missing=col("missing", (2,), bool, False), theta=theta, theta_conf=conf,
                       elong=col("elong", (2,)), footprint=col("footprint", (2, 2)), activity=col("activity", (2,)),
                       fire_px=col("fire_px", (), float, 0.0), smoke_px=col("smoke_px", (), float, 0.0),
                       fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=w, height=h,
@@ -222,7 +223,7 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     for s_ in range(2):
         g = ~res.missing[:, s_] & ~res.merged[:, s_] & np.isfinite(res.uv[:, s_]).all(1)
         views.append(ViewTrack(src.recording.camera, cal_f, res.t, res.uv[:, s_], g, sync_sd_s=src.sync_sd_s,
-                               px_sd=1.0, theta=res.theta[:, s_], elong=res.elong[:, s_]))
+                               px_sd=1.0, theta=res.theta[:, s_]))
     return views
 
 
@@ -581,7 +582,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                 for sl in range(2):
                     g = ~r.missing[w, sl] & ~r.merged[w, sl] & np.isfinite(r.uv[w, sl]).all(1)
                     views[sl].append(ViewTrack(cam, r.meta["calib"], r.t[w], r.uv[w, sl], g, sync_sd_s=src.sync_sd_s,
-                                               px_sd=1.0, theta=r.theta[w, sl], elong=r.elong[w, sl]))
+                                               px_sd=1.0, theta=r.theta[w, sl]))
             gap = contact_gap(views, c["t"], prefer=out.anchor)
             if len(views[0]) > 1:
                 harmonize_identities(views, [gap[0], gap[1]], z=z_nom)
