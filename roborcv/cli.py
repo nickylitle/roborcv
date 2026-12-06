@@ -352,6 +352,43 @@ def cmd_sheet(a, s):
     print(f"wrote {dst.name}")
 
 
+def cmd_overlay(a, s):
+    """Diagnostic video of a processed fight: one camera's stretch with tracks, headings, hits and events
+    drawn on it, plus a CSV of every frame's numbers."""
+    from .api import BrettZone
+    from .camera import Calibration
+    from .pipeline import ROBOT_RADIUS_M
+    from .track import TrackResult
+    from . import overlay, store
+    rec = _record(BrettZone(s), a.tournament, a.game)
+    cams = [r for r in rec.recordings if r.role == "fixed" and (s.tracks_dir / f"{a.tournament}__{a.game}__{r.camera}.npz").exists()]
+    cams = [r for r in cams if a.camera in r.camera] if a.camera else \
+        sorted(cams, key=lambda r: [n in r.camera for n in ("Overhead-High", "Ceiling-High")], reverse=True)
+    if not cams:
+        print("no saved track for that camera: run `roborcv process` first")
+        return 1
+    r = cams[0]
+    tr = TrackResult.load(s.tracks_dir / f"{a.tournament}__{a.game}__{r.camera}.npz")
+    calp = find_calibration(s, event_key(a.tournament, rec.cage), r.camera)
+    if calp is None:
+        print(f"no calibration for {r.camera}")
+        return 1
+    wc = rec.weight_class
+    pri = config.league()["priors"]["centroid_height_m"][wc]
+    con = store.connect(s.db_path)
+    fid = f"{a.tournament}/{a.game}"
+    t1 = a.end if a.end is not None else a.start + 20.0
+    src = _local(a.local_dir, a.tournament, a.game, r.camera) or (r.url_original if a.full_res else (r.url_720 or r.url_original))
+    out = Path(a.out) if a.out else s.data_dir / "figures"
+    out.mkdir(parents=True, exist_ok=True)
+    dst = out / f"{a.tournament}__{a.game}__{config.short_camera_name(r.camera)}__{a.start:.1f}-{t1:.1f}s.mp4"
+    info = overlay.render_overlay(src, float(rec.fight_start_offset or 0), tr, Calibration.load(calp).scaled(tr.width, tr.height),
+                                  rec.names, 0.5 * (pri["low"] + pri["high"]), ROBOT_RADIUS_M[wc], a.start, t1, dst,
+                                  overlay.stored_hits(con, fid, rec.names), overlay.stored_events(con, fid),
+                                  tuple(a.show) if a.show else overlay.SHOW)
+    print(f"wrote {dst.name} ({info['frames']} frames) and its CSV")
+
+
 def cmd_calibrate_marks(a, s):
     """Calibrate one camera from a marks file (rough edges and corners) on an exported frame."""
     import cv2
@@ -490,6 +527,11 @@ def main(argv=None):
     q = sub.add_parser("sheet"); q.add_argument("tournament"); q.add_argument("game"); q.add_argument("--camera")
     q.add_argument("--times", type=float, nargs="+"); q.add_argument("--local-dir"); q.add_argument("--out")
     q.set_defaults(fn=cmd_sheet)
+    q = sub.add_parser("overlay"); q.add_argument("tournament"); q.add_argument("game"); q.add_argument("--camera")
+    q.add_argument("--start", type=float, default=0.0, help="fight-clock seconds"); q.add_argument("--end", type=float)
+    q.add_argument("--show", nargs="*", help="any of: rings heading trail speed hits events clock (default: all)")
+    q.add_argument("--full-res", action="store_true", help="draw on the 4K original instead of the 720p proxy")
+    q.add_argument("--local-dir"); q.add_argument("--out"); q.set_defaults(fn=cmd_overlay)
     q = sub.add_parser("frames"); q.add_argument("tournament"); q.add_argument("game")
     q.add_argument("--local-dir"); q.add_argument("--out"); q.set_defaults(fn=cmd_frames)
     q = sub.add_parser("calibrate-marks"); q.add_argument("tournament"); q.add_argument("game")
