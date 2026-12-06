@@ -194,6 +194,10 @@ def test_launch_near_hit_drops_the_airborne_robot_only():
     unknown = hit(52.7)
     flag_launches(SimpleNamespace(record=rec, hits=[unknown], events=[Event("launch", None, 52.4, 57.8, 0.6, [])]))
     assert unknown["result"].diagnostics["valid"] is False
+    pushed = hit(52.7)                                      # a push already not measured stays not measured
+    pushed["result"].diagnostics["valid"] = False
+    flag_launches(SimpleNamespace(record=rec, hits=[pushed], events=[Event("launch", 0, 52.4, 57.8, 0.6, [])]))
+    assert pushed["result"].diagnostics["valid"] is False
     # one event gathered throws seen at 34.4 and 48.5 s, an AI moment the first explains (35.5 s) and a
     # commentary claim no seen lift explains (29.0 s): a hit at 41 s, between the throws, is on the floor
     ev = [Evidence("vision", "launch", t_, 0, 1.0, "lift") for t_ in (34.4, 48.5)] + \

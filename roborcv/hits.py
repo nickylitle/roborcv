@@ -40,7 +40,7 @@ def drop_robot(res: HitResult, slot: int, why: str) -> None:
     dropped = d.setdefault("dropped_slots", [])
     if slot not in dropped:
         dropped.append(slot)
-    d["valid"] = len(dropped) < 2
+    d["valid"] = bool(d.get("valid", True)) and len(dropped) < 2     # never makes an unmeasured hit valid
 
 
 def is_resolved(dv: np.ndarray, level_chi2: float | None = None) -> bool:
