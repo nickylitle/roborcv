@@ -433,3 +433,18 @@ def test_relabelling_uses_stretches_where_one_robot_is_lost():
     assert near(tr.app[i, 0], 1) < near(tr.app[i, 0], 0)                 # slot 0 holds robot 1 here
     reidentify(tr, ref_window=(0.3, 2.5))
     assert near(tr.app[i, 1], 1) < near(tr.app[i, 1], 0) and tr.missing[i, 0]   # now slot 1 does
+
+
+def test_witness_column_near_a_low_camera_stays_in_bounds():
+    """Columns near a low camera's own plane: overflowed pixel coordinates once made each polygon fill
+    take seconds, hanging a fight. Every column is either skipped or lies within reach of the image."""
+    from roborcv.camera import Calibration, rodrigues
+    from roborcv.witness import COLUMN_TOP_M, column
+    cam = synth.standard_cameras(FLOOR, 640, 360, np.random.default_rng(2))[1]
+    cal = Calibration("Red", "sim", 640, 360, cam.theta.copy(), np.eye(9) * 1e-6, FLOOR, 1.0, 20)
+    R = rodrigues(cal.theta[3:6])
+    C = -R.T @ cal.theta[6:9]
+    along = R[2, :2] / np.linalg.norm(R[2, :2])                # across the camera plane, on the floor
+    for s_ in np.linspace(-1.5, 1.5, 3001):
+        hull = column(cal, C[:2] + s_ * along, 0.26, -0.05, COLUMN_TOP_M)
+        assert hull is None or np.abs(hull).max() <= 4 * 640

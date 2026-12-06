@@ -96,8 +96,14 @@ def column(cal: Calibration, p: np.ndarray, r: float, z0: float, z1: float) -> n
     """Image outline (convex, float32) of an upright cylinder of radius r from height z0 to z1 at p."""
     a = np.linspace(0.0, 2 * np.pi, 12, endpoint=False)
     ring = p + r * np.c_[np.cos(a), np.sin(a)]
-    uv = cal.to_image(np.r_[np.c_[ring, np.full(12, z0)], np.c_[ring, np.full(12, z1)]])
-    return cv2.convexHull(uv.astype(np.float32)) if np.isfinite(uv).all() else None
+    X = np.r_[np.c_[ring, np.full(12, z0)], np.c_[ring, np.full(12, z1)]]
+    depth = (X @ rodrigues(cal.theta[3:6]).T + cal.theta[6:9])[:, 2]
+    if not np.isfinite(depth).all() or depth.min() < 0.05:
+        return None             # reaches the camera's own plane (a robot right under a low camera)
+    uv = cal.to_image(X)
+    if not np.isfinite(uv).all() or np.abs(uv).max() > 4 * max(cal.width, cal.height):
+        return None
+    return cv2.convexHull(uv.astype(np.float32))
 
 
 def measure(fg: np.ndarray, cal: Calibration, rays: np.ndarray, p: np.ndarray, r: float, h: float):
