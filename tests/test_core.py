@@ -807,3 +807,21 @@ def test_heading_turned_to_the_front_learned_from_driving():
     assert len(hf[0]["stretches"]) == 2
     err = np.angle(np.exp(1j * (tr.theta[:, 0] - heading)))
     assert abs(np.median(err[t < 9.8])) < 0.05 and abs(np.median(err[t > 10.2])) < 0.05
+
+
+def test_contact_ends_when_one_robot_is_seen_alone_again():
+    """Larg thrown out of view at 11.3 s: Supernova is alone and its usual size 0.1 s later, so the contact
+    ends there (not when Larg is found again) and only Larg goes unmeasured. A blob twice a robot's size is
+    both robots (one on the other): that does not end it."""
+    from roborcv.hits import ViewTrack, contact_gap
+    t = np.arange(0, 2, 1 / 30)
+    g0 = ~((t > 1.0) & (t < 1.1))
+    g1 = ~((t > 1.0) & (t < 1.6))
+    area = np.full(len(t), 100.0)
+    views = [[ViewTrack("oh", None, t, np.zeros((len(t), 2)), g0, area=area)],
+             [ViewTrack("oh", None, t, np.zeros((len(t), 2)), g1, area=area)]]
+    lo, hi = contact_gap(views, 1.05, prefer="oh")
+    assert lo <= 1.0 and abs(hi - 1.1) < 0.04
+    area[(t >= 1.1) & (t < 1.3)] = 200.0                     # carrying the other robot: one blob, twice the size
+    lo, hi = contact_gap(views, 1.05, prefer="oh")
+    assert abs(hi - 1.3) < 0.04

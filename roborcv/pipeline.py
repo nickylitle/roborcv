@@ -472,7 +472,7 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     for s_ in range(2):
         g = ~res.missing[:, s_] & ~res.merged[:, s_] & np.isfinite(res.uv[:, s_]).all(1) & steady(coarse, res.t)
         views.append(ViewTrack(src.recording.camera, cal_f, res.t, res.uv[:, s_], g, sync_sd_s=src.sync_sd_s,
-                               px_sd=1.0, theta=res.theta[:, s_]))
+                               px_sd=1.0, theta=res.theta[:, s_], area=res.area[:, s_]))
     return views, grab.window(cal_f, src.recording.camera, res) if grab else None
 
 
@@ -1346,7 +1346,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                 for sl in range(2):
                     g = ~r.missing[w, sl] & ~r.merged[w, sl] & np.isfinite(r.uv[w, sl]).all(1) & steady(r, r.t[w])
                     views[sl].append(ViewTrack(cam, r.meta["calib"], r.t[w], r.uv[w, sl], g, sync_sd_s=src.sync_sd_s,
-                                               px_sd=1.0, theta=r.theta[w, sl]))
+                                               px_sd=1.0, theta=r.theta[w, sl], area=r.area[w, sl]))
             gap = contact_gap(views, c["t"], prefer=out.anchor)
             contact_s = float(gap[1] - gap[0])       # the robots not seen apart: the contact, or longer
             swaps = harmonize_identities(views, [gap[0], gap[1]], z=z_nom) if len(views[0]) > 1 else []

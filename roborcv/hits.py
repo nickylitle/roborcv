@@ -79,6 +79,7 @@ class ViewTrack:
     readout_sign: int = 0         # +1 top-to-bottom known, -1 reversed, 0 unknown
     px_sd: Any = 1.0              # centroid noise in pixels, one number or one per frame (scaled by residuals)
     theta: np.ndarray | None = None   # (n,) floor-plane heading (rad, unwrapped, NaN where not confident)
+    area: np.ndarray | None = None    # (n,) blob area (any unit): a blob far bigger than usual holds both robots
 
 
 @dataclass
@@ -500,7 +501,12 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         cosang = np.einsum("ij,ij->i", j0, j1) / (n0 * n1)
         q["impulse_opposition"] = Quantity("impulse_opposition", "-", -cosang,
                                            notes=pre + "1 = exactly opposite impulses")
-    for slot, why in implausible.items():
+    for slot in range(2):
+        first = [float(v.t[v.good & (v.t > hi)].min()) for v in views[slot] if (v.good & (v.t > hi)).any()]
+        if slot not in implausible and (not first or min(first) > hi + max_contact_s):
+            implausible[slot] = (f"{'not seen' if not first else 'first seen again ' + format(min(first) - hi, '.2f') + ' s'} "
+                                 f"after the contact: thrown, hidden or carried, not measured")
+    for slot, why in sorted(implausible.items()):
         drop_robot(res, slot, why)
     res.diagnostics.update(cameras=cams, n_draws=D)
     return res
@@ -652,6 +658,16 @@ def contact_gap(views: Sequence[Sequence[ViewTrack]], t_center: float, search: f
     after = good & (t > b)
     lo = float(t[before].max()) if before.any() else float(a)
     hi = float(t[after].min()) if after.any() else float(b)
+    # one robot seen alone again, at its usual size, ends the contact even while the other is still out of
+    # sight (thrown out of view, hidden): only the robot that stayed down is measured then (fit_hit)
+    for q in range(2):
+        v = next(v for v in views[q] if v.camera == cam)
+        alone = v.good & (t > a)
+        if v.area is not None:
+            usual = np.nanmedian(v.area[v.good]) if v.good.any() else np.nan
+            alone &= ~(v.area > 1.3 * usual)
+        if alone.any():
+            hi = min(hi, float(t[alone].min()))
     if not hi > lo:
         return (t_center - 1 / 120, t_center + 1 / 120)
     return (lo, hi)
