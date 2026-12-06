@@ -768,7 +768,8 @@ def test_push_hit_is_measured_at_first_touch():
 
 def test_heading_turned_to_the_front_learned_from_driving():
     """The look template's zero is arbitrary: the robot's front comes from how it drives (along its heading,
-    mostly forwards), so the heading drawn is where the robot points, not 60 degrees off it."""
+    mostly forwards), so the heading drawn is where the robot points, not 60 degrees off it. A flip in a
+    contact halfway (the underside matches the template at another angle) starts a new stretch."""
     from roborcv.camera import Calibration
     from roborcv.pipeline import forward_heading
     from roborcv.track import TrackResult
@@ -783,12 +784,16 @@ def test_heading_turned_to_the_front_learned_from_driving():
     xy = np.stack([p0, np.zeros((F, 2))], 1)
     uv = np.stack([cal.to_image(np.c_[xy[:, s], np.full(F, 0.05)]) for s in range(2)], 1)
     rng = np.random.default_rng(4)
-    theta = np.stack([heading + 1.0 + rng.normal(0, 0.1, F), np.zeros(F)], 1)   # template zero 1 rad off
+    zero = np.where(t < 10, 1.0, 3.0)                         # the template's zero: 1 rad off, 3 after the flip
+    theta = np.stack([heading + zero + rng.normal(0, 0.1, F), np.zeros(F)], 1)
+    merged = np.zeros((F, 2), bool)
+    merged[(t > 9.8) & (t < 10.2)] = True                     # the contact the flip happened in
     z2, z = np.zeros((F, 2)), np.zeros(F)
-    tr = TrackResult("cam", t, uv, z2 + 400, np.zeros((F, 2), bool), np.zeros((F, 2), bool), theta, z2 + 1,
+    tr = TrackResult("cam", t, uv, z2 + 400, merged, np.zeros((F, 2), bool), theta, z2 + 1,
                      np.zeros((F, 2, 2)), z2, z, z, np.zeros((F, 2)), z, 640, 360)
     tr.meta["calib"] = cal
     hf = forward_heading(tr, 0.05)
     assert hf[0]["ok"] and not hf[1]["ok"]                    # the parked robot never drove: no front
+    assert len(hf[0]["stretches"]) == 2
     err = np.angle(np.exp(1j * (tr.theta[:, 0] - heading)))
-    assert abs(np.median(err)) < 0.05
+    assert abs(np.median(err[t < 9.8])) < 0.05 and abs(np.median(err[t > 10.2])) < 0.05
