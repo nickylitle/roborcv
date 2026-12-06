@@ -194,27 +194,36 @@ def stabilize(samples: list, cal: Calibration, jump_px: float = 1.0,
         (dx, dy), r = cv2.phaseCorrelate(g[starts[-1]], g[i], win)
         if np.hypot(dx, dy) > jump_px and r > 0.2:
             starts.append(i)
-    bounds = starts + [len(samples)]
-    meds = [median_background([f for _, f in samples[a:b]]) for a, b in zip(bounds[:-1], bounds[1:])]
-    ref = int(np.argmax(np.diff(bounds)))
-    turned, _ = search_rotation(cal, meds[ref])
-    c = turned if turned is not None else cal
-    fit, _ = refine_from_edges(c, meds[ref])
-    c = fit if fit is not None else c
+    while True:
+        bounds = starts + [len(samples)]
+        meds = [median_background([f for _, f in samples[a:b]]) for a, b in zip(bounds[:-1], bounds[1:])]
+        ref = int(np.argmax(np.diff(bounds)))
+        turned, _ = search_rotation(cal, meds[ref])
+        c = turned if turned is not None else cal
+        fit, _ = refine_from_edges(c, meds[ref])
+        c = fit if fit is not None else c
+        if len(meds) == 1:
+            break
+        cals, how = [], []
+        for k, m in enumerate(meds):
+            if k == ref:
+                cals.append(c)
+                continue
+            reg = reregister(c, meds[ref], m, max_rot_deg=15.0)
+            cals.append(reg.calibration if reg.ok else c)
+            how.append(f"{reg.rotation_deg:.1f} deg" if reg.ok else f"not measured ({reg.reason})")
+        # a jump whose two sides register to the same pose was the picture changing (a big robot, smoke,
+        # the lights), or a turn too small to matter: no knock there
+        same = {j for j in range(1, len(cals)) if _turn_deg(cals[j], cals[j - 1]) < 0.1}
+        if not same:
+            break
+        starts = [s_ for j, s_ in enumerate(starts) if j not in same]
     notes = []
     if turned is not None:
         notes.append(f"camera re-aimed since its calibration: turned {_turn_deg(c, cal):.1f} deg to fit this "
                      f"fight's cage edges")
     if len(meds) == 1:
         return (Stabilizer([], [c], 0), notes) if turned is not None else (None, notes)
-    cals, how = [], []
-    for k, m in enumerate(meds):
-        if k == ref:
-            cals.append(c)
-            continue
-        reg = reregister(c, meds[ref], m, max_rot_deg=15.0)
-        cals.append(reg.calibration if reg.ok else c)
-        how.append(f"{reg.rotation_deg:.1f} deg" if reg.ok else f"not measured ({reg.reason})")
     # what a turn about the lens leaves (the mount pivots off the lens): a smooth shift field per stretch
     stab = Stabilizer([0.5 * (samples[i - 1][0] + samples[i][0]) for i in starts[1:]], cals, ref)
     h, w = meds[ref].shape[:2]

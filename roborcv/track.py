@@ -469,7 +469,7 @@ class RobotTracker:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
         mo = self._motion(gray)
         self._hold_pins(mo, dt)
-        fg, _ = foreground(frame, self.bg, self.mask, blur_sigma=self.blur, tol_px=self.fg_tol)
+        fg, thr = foreground(frame, self.bg, self.mask, blur_sigma=self.blur, tol_px=self.fg_tol)
         fg_block = fg
         # a robot that stops for long enough sinks into the rolling background and vanishes (exactly the
         # dead or stuck robots that matter). Where something stood still this block, and around a robot
@@ -520,6 +520,10 @@ class RobotTracker:
             ff = [self._floor_frac(lab, b.pixels) for b in bl]
             ghost = [f > 0.85 or (f > 0.75 and not (self._llr_ready() and abs(self._llr(lab, b.pixels)) > self.SURE))
                      for b, f in zip(bl, ff)]
+            # floor colours alone do not make a ghost: a bare aluminium robot on a grey floor has them too.
+            # A ghost shows the usual floor of that spot; a robot differs from the whole fight's background
+            if self.bg_global is not None:
+                ghost = [g and not self._unusual(frame, b.pixels, thr) for b, g in zip(bl, ghost)]
             bl = [b for b, g in zip(bl, ghost) if not g]
         meas: list[np.ndarray | None] = [None, None]
         pixsets: list[np.ndarray | None] = [None, None]
@@ -957,6 +961,14 @@ class RobotTracker:
         m = np.zeros(bins ** 3, bool)
         m[keep] = True
         return m
+
+    def _unusual(self, frame: np.ndarray, pix: np.ndarray, thr: float) -> bool:
+        """Do most of these pixels differ from the whole fight's background (not the usual floor there)?"""
+        xy = np.round(pix).astype(int)
+        H, W = frame.shape[:2]
+        y, x = np.clip(xy[:, 1], 0, H - 1), np.clip(xy[:, 0], 0, W - 1)
+        d = np.abs(frame[y, x].astype(np.int16) - self.bg_global[y, x].astype(np.int16))
+        return bool(((d.max(-1) if d.ndim > 1 else d) > thr).mean() > 0.5)
 
     def _floor_frac(self, lab: np.ndarray, pix: np.ndarray, bins: int = 8) -> float:
         if self.floor_bins is None or not len(pix):
