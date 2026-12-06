@@ -41,9 +41,18 @@ def fight_text(res) -> str:
         for s in range(2):
             parts = []
             dv = q.get(f"slot{s}.dv")
+            launch = ""
+            if f"slot{s}.ke_launch" in q:
+                hl, el = q[f"slot{s}.launch_height"].summary(), q[f"slot{s}.ke_launch"].summary()
+                launch = (f"launched: bottom {hl['p50']:.2f} [{hl['p5']:.2f}, {hl['p95']:.2f}] m up, "
+                          f"m g h {el['p50']:.3g} [{el['p5']:.3g}, {el['p95']:.3g}] J")
             if dv is not None and "unresolved" in dv.notes and dv.summary()["p95"] > V_PLAUSIBLE_MPS:
                 lines.append(f"   {rec.names[s]:>16s}: not measured (too uncertain: the bound on dv is above "
-                             f"{V_PLAUSIBLE_MPS:.0f} m/s)")
+                             f"{V_PLAUSIBLE_MPS:.0f} m/s)" + (f" | {launch}" if launch else ""))
+                continue
+            if dv is not None and "unresolved" not in dv.notes and dv.summary()["p50"] > V_PLAUSIBLE_MPS:
+                lines.append(f"   {rec.names[s]:>16s}: not measured (a dv of {dv.summary()['p50']:.0f} m/s is not "
+                             f"physical: the track slipped or the robot was in the air)" + (f" | {launch}" if launch else ""))
                 continue
             for k, label in (("dv", "dv"), ("impulse", "J"), ("ke_total_delivered", "KE")):
                 key = f"slot{s}.{k}"
@@ -57,7 +66,8 @@ def fight_text(res) -> str:
                         parts.append(f"{label} {sm['p50']:.3g} [{sm['p5']:.3g}, {sm['p95']:.3g}] {q[key].unit}")
             why = "; ".join(hr.diagnostics.get("flags", [])) or "robot not tracked cleanly before and after"
             tag = "  (unresolved: upper limits)" if s in hr.diagnostics.get("unresolved_slots", []) and parts else ""
-            lines.append(f"   {rec.names[s]:>16s}: " + (" | ".join(parts) + tag if parts else f"not measured ({why})"))
+            lines.append(f"   {rec.names[s]:>16s}: " + (" | ".join(parts) + tag if parts else f"not measured ({why})")
+                         + (f" | {launch}" if launch else ""))
     for e in res.events:
         who = rec.names[e.slot] if e.slot is not None else "?"
         src = ", ".join(sorted({x.source for x in e.evidence}))

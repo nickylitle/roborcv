@@ -649,7 +649,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                 harmonize_identities(views, [gap[0], gap[1]], z=z_nom)
             launch = [np.nan, np.nan]
             for a_, b_, sl_, peak_, _ in lifted:      # lift right after the hit, seen by two low cameras
-                if c["t"] - 0.1 <= a_ <= c["t"] + 0.8:
+                if c["t"] - 0.3 <= a_ <= c["t"] + 0.8:
                     launch[sl_] = np.nanmax([launch[sl_], peak_])
             hr = fit_hit(views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs=specs,
                          heights=out.heights, launch=launch,
