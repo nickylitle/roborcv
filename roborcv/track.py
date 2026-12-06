@@ -434,6 +434,8 @@ class RobotTracker:
         # track has travelled from there: a robot drives, a look-alike piece of the scenery does not
         self.unproven: list[np.ndarray | None] = [None, None]
         self.fg_tol = 0                              # alignment slack in px (a knocked, turned-back camera)
+        self.one_size_s = 0.0                        # how long both tracks have shared one robot-sized blob
+        self.pre_merge_uv: np.ndarray | None = None
         self.prefight_s = 0.0                        # seconds of video before the fight starts (set by the caller)
 
     def _split_merged(self, b: Blob, lab: np.ndarray, pred: np.ndarray) -> list[np.ndarray]:
@@ -576,13 +578,21 @@ class RobotTracker:
                             2.5 * self._radius_px(self.prev_uv[s], s):
                         pos[s, best[0]] = np.inf
                 best = pos.argmin(1)
-            if best[0] == best[1] and self._one_robot(bl[best[0]], e[best[0]], app[:, best[0]], look):
+            one = best[0] == best[1] and self._one_size(bl[best[0]], 1.15)
+            self.one_size_s = self.one_size_s + dt if one else 0.0
+            if best[0] == best[1] and (self._one_robot(bl[best[0]], e[best[0]], app[:, best[0]], look)
+                                       or self.one_size_s > 2.0):
                 # the shared blob is the size of one robot: it is one robot, and the other track has lost
                 # its robot (stopped and faded into the background, hidden, or the track wandered off).
                 # Give the blob to the robot it looks like; the other goes missing and gets searched for.
+                # Colours that cannot say which robot it is do not keep two tracks on a blob no bigger than
+                # one robot for long: after two seconds, the colours' lean decides, and the other track is
+                # put back where it was before the contact (a robot killed in a scrum stays where it died)
                 s_own = (0 if e[best[0]] > 0 else 1) if self._llr_ready() else int(np.argmin(app[:, best[0]]))
                 pos[1 - s_own, best[0]] = np.inf
                 best = pos.argmin(1)
+                if self.one_size_s > 2.0 and self.pre_merge_uv is not None:
+                    self.prev_uv[1 - s_own] = self.pre_merge_uv[1 - s_own]
             if best[0] == best[1] and pos[0, best[0]] < self.gate * 4 and pos[1, best[1]] < self.gate * 4:
                 others = [j for j in range(len(bl)) if j != best[0]]
                 alt = [min(others, key=lambda j: pos[s, j]) if others else None for s in range(2)]
@@ -691,6 +701,8 @@ class RobotTracker:
                             am = bmatch[0].area * float(self._m2_per_px2(meas[s][None])[0])
                             self.area_ref[s] = am if self.area_ref[s] is None else 0.95 * self.area_ref[s] + 0.05 * am
         if any(merged):
+            if self.since_merge > 0:
+                self.pre_merge_uv = self.prev_uv.copy()     # where each was last seen apart
             self.since_merge = 0
             for k in self.kf:      # a hit may have changed the velocity: forget the old one
                 k.P[2:, 2:] = np.maximum(k.P[2:, 2:], np.eye(2) * 1e5)
@@ -1031,13 +1043,20 @@ class RobotTracker:
         l1 = np.log(self.ref_hist[1] + 2e-4)
         return float(np.mean(l0[idx] - l1[idx])) if len(idx) else 0.0
 
-    def _one_robot(self, b: Blob, e_b: float, app_b: np.ndarray, look: list) -> bool:
-        """Is a blob claimed by both tracks really just one robot? Its floor area is well under the two
-        robots' areas together, and its colours clearly say which robot it is."""
+    def _one_size(self, b: Blob, of_larger: float | None = None) -> bool:
+        """Is a blob's floor area well under the two robots' areas together (or, given of_larger, no more
+        than that multiple of the larger robot's)?"""
         if any(a is None for a in self.area_ref):
             return False
         a = b.area * float(self._m2_per_px2(np.array([[b.cx, b.cy]]))[0])
-        if a > 0.65 * (self.area_ref[0] + self.area_ref[1]):
+        if of_larger is not None:
+            return a <= of_larger * max(self.area_ref)
+        return a <= 0.65 * (self.area_ref[0] + self.area_ref[1])
+
+    def _one_robot(self, b: Blob, e_b: float, app_b: np.ndarray, look: list) -> bool:
+        """Is a blob claimed by both tracks really just one robot? Its floor area is well under the two
+        robots' areas together, and its colours clearly say which robot it is."""
+        if not self._one_size(b):
             return False
         if self._llr_ready():
             return abs(e_b) > self.SURE
