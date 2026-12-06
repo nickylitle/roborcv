@@ -147,7 +147,8 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
                       elong=col("elong", (2,)), footprint=col("footprint", (2, 2)), activity=col("activity", (2,)),
                       fire_px=col("fire_px", (), float, 0.0), smoke_px=col("smoke_px", (), float, 0.0),
                       fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=w, height=h,
-                      app=col("app", (2, SIG_BINS), np.float32, 0.0), house_uv=col("house_uv", (2,)))
+                      app=col("app", (2, SIG_BINS), np.float32, 0.0), house_uv=col("house_uv", (2,)),
+                      motion=col("motion", (), float, np.nan))
     res.meta = dict(scale=scale, calib=cal_s, bgs=bgs, bump=bump)
     return res
 
@@ -304,15 +305,16 @@ def reference_track(out: "FightResult") -> TrackResult:
     return max(out.tracks.values(), key=lambda r: (~r.missing & ~r.merged).sum())
 
 
-def pick_anchor(cams: list[str], calibs: dict) -> str:
+def pick_anchor(cams: list[str], calibs: dict, tracks: dict | None = None) -> str:
     """The reference camera for the multi-camera checks: among calibrations that were checked by eye
-    (shipped in the repo) if there are any, a known high view by name first (auto-calibrated low cameras
-    can report a wrong height), otherwise the highest calibrated camera."""
+    (shipped in the repo) if there are any, one of the known high views (auto-calibrated low cameras can
+    report a wrong height), the one that saw both robots apart most often; otherwise the highest camera."""
     pool = [c for c in cams if "checked" in calibs[c].notes] or cams
-    for pref in ANCHOR_PREFERENCE:
-        for c in pool:
-            if config.short_camera_name(c) == pref:
-                return c
+    high = [c for c in pool if config.short_camera_name(c) in ANCHOR_PREFERENCE]
+    if high:
+        if tracks is None:
+            return min(high, key=lambda c: ANCHOR_PREFERENCE.index(config.short_camera_name(c)))
+        return max(high, key=lambda c: int((~tracks[c].missing.any(1) & ~tracks[c].merged.any(1)).sum()))
     return max(pool, key=lambda c: calibs[c].center[2])
 
 
@@ -322,13 +324,28 @@ def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inli
     and it is dropped if its geometry still disagrees. Then every camera, the anchor included, keeps
     only robot positions that another camera confirms (crosscal.consensus): wall rails, the house bot,
     debris and bad merge splits are seen by one camera at a time, so they fall out."""
-    from .crosscal import cross_check
+    from .crosscal import cross_check, video_lag
     from .identity import contact_segments
     cams = list(out.tracks)
-    anchor = pick_anchor(cams, {c: out.tracks[c].meta["calib"] for c in cams})
+    anchor = pick_anchor(cams, {c: out.tracks[c].meta["calib"] for c in cams}, out.tracks)
     out.anchor = anchor
     A = out.tracks[anchor]
+    # camera videos of one fight are offset by up to a second (neither audio nor file times show it):
+    # put every camera on the anchor's clock first, from the floor motion both cameras see
+    for c in cams:
+        if c == anchor:
+            continue
+        lag, peak = video_lag(A, out.tracks[c])
+        if np.isfinite(lag):
+            out.tracks[c].t = out.tracks[c].t - lag
+            out.tracks[c].meta["video_lag_s"] = lag
+            if abs(lag) > 0.02:
+                out.notes.append(f"{c}: video runs {lag:+.2f} s against {anchor}; moved onto its clock "
+                                 f"(motion match {peak:.2f})")
+        else:
+            out.notes.append(f"{c}: video sync with {anchor} not measurable (motion match {peak:.2f}); clocks taken as given")
     cal_a = A.meta["calib"]
+    checks = {}
     for c in cams:
         if c == anchor:
             continue
@@ -356,6 +373,29 @@ def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inli
             out.dropped[c] = out.tracks.pop(c)
             continue
         B.meta["calib"] = cal
+        checks[c] = (info, outl, chk, swp, paired)
+    # the anchor can swap the robots too (after a contact): where most other cameras say its labels are
+    # the wrong way round, it is the odd one out and is corrected first (one other camera is no majority)
+    n_fix = 0
+    for i0_, i1_ in contact_segments(A, min_len=3):
+        say = []
+        for c, (info, outl, chk, swp, paired) in checks.items():
+            B = out.tracks[c]
+            w = (B.t >= A.t[i0_]) & (B.t < A.t[i1_ - 1] + 1e-6) & paired & ~outl.any(1)
+            if w.sum() >= 5:
+                say.append(bool(swp[w].mean() > 0.5))
+        if len(say) >= 2 and sum(say) > len(say) / 2:
+            m = np.zeros(len(A.t), bool)
+            m[i0_:i1_] = True
+            A.swap_slots(m)
+            n_fix += 1
+            for c, (info, outl, chk, swp, paired) in checks.items():
+                B = out.tracks[c]
+                swp[(B.t >= A.t[i0_]) & (B.t < A.t[i1_ - 1] + 1e-6)] ^= True
+    if n_fix:
+        out.notes.append(f"{anchor}: {n_fix} segments relabelled because most other cameras disagreed")
+    for c, (info, outl, chk, swp, paired) in checks.items():
+        B = out.tracks[c]
         # labels: each of this camera's clean segments follows the anchor's labelling by majority
         nsw = 0
         for i0_, i1_ in contact_segments(B, min_len=3):
@@ -430,7 +470,11 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                          + (" (weak: robots look alike)" if rep.get('weak') else ""))
         out.tracks[src.recording.camera] = tr
     if len(out.tracks) >= 2:
-        gate_cameras(out, z_nom)          # also puts every kept camera on the anchor's robot labels
+        gate_cameras(out, z_nom)          # also puts every kept camera on the anchor's clock and robot labels
+        for src in sources:               # the 4K windows are cut on each camera's own clock
+            tr_ = out.tracks.get(src.recording.camera)
+            if tr_ is not None:
+                src.offset_s += float(tr_.meta.get("video_lag_s", 0.0))
 
     # 2. hit candidates from the camera with the most clean frames
     if out.tracks:

@@ -163,6 +163,7 @@ class TrackResult:
     height: int = 0
     app: np.ndarray | None = None  # (F, 2, 108) colour signature per robot (color_signature), 0 when merged
     house_uv: np.ndarray | None = None  # (F, 2) house-bot blob centroid when it is moving, nan otherwise
+    motion: np.ndarray | None = None    # (F,) share of the floor changing since the last frame (camera sync)
     meta: dict = field(default_factory=dict)
 
     def save(self, path) -> None:
@@ -171,7 +172,8 @@ class TrackResult:
                             activity=self.activity, fire_px=self.fire_px, smoke_px=self.smoke_px,
                             fire_xy=self.fire_xy, n_other=self.n_other, width=self.width, height=self.height,
                             app=(self.app if self.app is not None else np.zeros((len(self.t), 2, SIG_BINS))).astype(np.float16),
-                            house_uv=(self.house_uv if self.house_uv is not None else np.full((len(self.t), 2), np.nan)))
+                            house_uv=(self.house_uv if self.house_uv is not None else np.full((len(self.t), 2), np.nan)),
+                            motion=(self.motion if self.motion is not None else np.full(len(self.t), np.nan)).astype(np.float32))
 
     @classmethod
     def load(cls, path) -> "TrackResult":
@@ -179,7 +181,8 @@ class TrackResult:
         return cls(str(z["camera"]), z["t"], z["uv"], z["area"], z["merged"], z["missing"], z["theta"], z["elong"],
                    z["footprint"], z["activity"], z["fire_px"], z["smoke_px"], z["fire_xy"], z["n_other"],
                    int(z["width"]), int(z["height"]), z["app"].astype(np.float32) if "app" in z else None,
-                   z["house_uv"] if "house_uv" in z else None)
+                   z["house_uv"] if "house_uv" in z else None,
+                   z["motion"].astype(float) if "motion" in z else None)
 
     def swap_slots(self, mask: np.ndarray) -> None:
         """Exchange slot 0 and slot 1 data on the frames in mask (identity correction)."""
@@ -309,6 +312,7 @@ class RobotTracker:
         # is the other robot (process of elimination; parked house bots and debris do not drive about)
         self.cands: list[dict] = []
         self.clock = 0.0
+        self.prev_raw: np.ndarray | None = None
         self.house_seen: tuple | None = None         # (image position, radius px, clock) of the house bot
 
     def _split_merged(self, b: Blob, lab: np.ndarray, pred: np.ndarray) -> list[np.ndarray]:
@@ -332,9 +336,16 @@ class RobotTracker:
         self.clock += dt
         for k in self.kf:
             k.predict(dt, self.q)
+        # share of the floor that changed since the last frame, before any light correction: robots
+        # moving and the arena lights switching, which every camera sees at the same instant (sync)
+        raw = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+        sync = float((cv2.absdiff(raw, self.prev_raw)[self.mask] > 12).mean()) \
+            if self.prev_raw is not None and self.prev_raw.shape == raw.shape else np.nan
+        self.prev_raw = raw
         frame = self._match_lighting(frame)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
-        self._hold_pins(self._motion(gray), dt)
+        mo = self._motion(gray)
+        self._hold_pins(mo, dt)
         fg, _ = foreground(frame, self.bg, self.mask, blur_sigma=self.blur)
         # a robot that stops for long enough sinks into the rolling background and vanishes (exactly the
         # dead or stuck robots that matter). Where something stood still this block, and around a robot
@@ -589,6 +600,7 @@ class RobotTracker:
         else:
             out["fire_px"], out["fire_xy"], out["smoke_px"] = 0, np.full(2, np.nan), 0
         out["n_other"] = int(len(bl) - len(used))
+        out["motion"] = sync
         out["house_uv"] = house if house is not None else np.full(2, np.nan)
         out["fg"] = fg
         return out
@@ -812,6 +824,7 @@ def run_tracker(frames: Iterable[tuple[float, np.ndarray]], tracker: RobotTracke
         elong=col("elong", (2,)), footprint=col("footprint", (2, 2)), activity=col("activity", (2,)),
         fire_px=col("fire_px", (), float, 0.0), smoke_px=col("smoke_px", (), float, 0.0),
         fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=W, height=H,
+        motion=col("motion", (), float, np.nan),
         app=col("app", (2, SIG_BINS), np.float32, 0.0), house_uv=col("house_uv", (2,)))
 
 

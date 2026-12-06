@@ -219,3 +219,51 @@ def keep_mask(tr: TrackResult, status: np.ndarray, reach_s: float = 0.5) -> np.n
         ok &= (t[un] - t[cf[jj - 1]] <= reach_s) & (t[cf[jj]] - t[un] <= reach_s)
         keep[un[ok], s] = True
     return keep
+
+
+def video_lag(ref: TrackResult, other: TrackResult, max_lag_s: float = 2.5, fps: float = 60.0,
+              window_s: float = 40.0) -> tuple[float, float]:
+    """How many seconds later than `ref` the `other` camera's video shows the same moment, from the share
+    of the floor that changes in each frame (both cameras see the robots move and the arena lights
+    switch). Camera videos of one fight can be offset by most of a second, and neither the audio nor
+    the file times say by how much. Estimated in windows; the median of the windows that line up
+    clearly, if they agree. Returns (lag, best peak correlation); lag is nan if no clear answer."""
+    if ref.motion is None or other.motion is None:
+        return float("nan"), 0.0
+    t0, t1 = max(ref.t[0], other.t[0]) + max_lag_s, min(ref.t[-1], other.t[-1]) - max_lag_s
+    if t1 - t0 < 15.0:
+        return float("nan"), 0.0
+    n = int(max_lag_s * fps)
+    lags, peaks = [], []
+    starts = np.arange(t0, max(t1 - window_s, t0) + 1e-9, window_s / 2)
+    for w0 in starts:
+        grid = np.arange(w0, min(w0 + window_s, t1), 1.0 / fps)
+        if len(grid) < 10 * fps:
+            continue
+
+        def norm(tr):
+            m = np.interp(grid, tr.t, np.nan_to_num(tr.motion, nan=float(np.nanmedian(tr.motion))))
+            m = np.clip(m, None, np.percentile(m, 99.5))
+            return (m - m.mean()) / (m.std() + 1e-12)
+
+        a, b = norm(ref), norm(other)
+        c = np.array([np.mean(a[max(0, k):len(a) + min(0, k)] * b[max(0, -k):len(b) - max(0, k)])
+                      for k in range(-n, n + 1)])
+        k = int(np.argmax(c))
+        far = np.abs(np.arange(-n, n + 1) - (k - n)) > 0.5 * fps
+        if c[k] < 0.25 or c[k] < 1.3 * max(float(c[far].max()), 0.0):
+            continue
+        sub = 0.0
+        if 0 < k < len(c) - 1:
+            den = c[k - 1] - 2 * c[k] + c[k + 1]
+            sub = 0.5 * (c[k - 1] - c[k + 1]) / den if den < 0 else 0.0
+        # c at shift k-n compares a(t + (k-n)/fps) with b(t): a positive shift means `other` runs ahead
+        lags.append(-(k - n + sub) / fps)
+        peaks.append(float(c[k]))
+    if not lags:
+        return float("nan"), 0.0
+    lags = np.array(lags)
+    lag = float(np.median(lags))
+    if np.sum(np.abs(lags - lag) <= 0.05) < max(1, 0.5 * len(lags)):
+        return float("nan"), max(peaks)                 # windows disagree: no single offset
+    return lag, max(peaks)
