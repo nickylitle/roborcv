@@ -362,8 +362,19 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
                       motion=col("motion", (), float, np.nan))
     from . import media
     res.meta = dict(scale=scale, calib=cal_s, bgs=bgs, bump=bump, decoder=media.DECODER["used"], stab=stab,
-                    stab_notes=stab_notes, own_bgs=own)
+                    stab_notes=stab_notes, own_bgs=own,
+                    knocks=[c - src.offset_s for c in stab.cuts] if stab is not None else [])
     return res
+
+
+KNOCK_S = 0.15       # around a knock the picture shakes and the turned-back view is not yet right
+
+
+def steady(tr: TrackResult, t: np.ndarray) -> np.ndarray:
+    """False at times (fight clock) when this track's camera was being knocked."""
+    k = np.asarray((tr.meta or {}).get("knocks") or [], float)
+    t = np.asarray(t, float)
+    return ~(np.abs(t[:, None] - k[None]) < KNOCK_S).any(1) if k.size else np.ones(t.shape, bool)
 
 
 def check_bump(cal: Calibration, bgs: list, max_rot_deg: float = 3.0) -> tuple[Calibration, dict]:
@@ -432,7 +443,7 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     reidentify(res, ref_window=(res.t[0], res.t[0] + 0.15)) if len(res.t) > 10 else None
     views = []
     for s_ in range(2):
-        g = ~res.missing[:, s_] & ~res.merged[:, s_] & np.isfinite(res.uv[:, s_]).all(1)
+        g = ~res.missing[:, s_] & ~res.merged[:, s_] & np.isfinite(res.uv[:, s_]).all(1) & steady(coarse, res.t)
         views.append(ViewTrack(src.recording.camera, cal_f, res.t, res.uv[:, s_], g, sync_sd_s=src.sync_sd_s,
                                px_sd=1.0, theta=res.theta[:, s_]))
     return views
@@ -867,7 +878,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         ref = reference_track(out)
         cal = ref.meta["calib"]
         xy = floor_xy(ref, cal, z_nom)
-        good = ~ref.missing & ~ref.merged & np.isfinite(xy).all(2)
+        good = ~ref.missing & ~ref.merged & np.isfinite(xy).all(2) & steady(ref, ref.t)[:, None]
         cands = [c for c in hit_candidates(ref.t, xy, good, ROBOT_RADIUS_M[wc], dv_thresh=1.0) if 0 <= c["t"] <= dur]
         # 3. physics per candidate, from every camera (4K windows when asked, else the coarse track)
         fine_res: dict[str, dict] = {}
@@ -896,7 +907,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     continue
                 w = np.abs(r.t - c["t"]) <= s.hit_window_s
                 for sl in range(2):
-                    g = ~r.missing[w, sl] & ~r.merged[w, sl] & np.isfinite(r.uv[w, sl]).all(1)
+                    g = ~r.missing[w, sl] & ~r.merged[w, sl] & np.isfinite(r.uv[w, sl]).all(1) & steady(r, r.t[w])
                     views[sl].append(ViewTrack(cam, r.meta["calib"], r.t[w], r.uv[w, sl], g, sync_sd_s=src.sync_sd_s,
                                                px_sd=1.0, theta=r.theta[w, sl]))
             gap = contact_gap(views, c["t"], prefer=out.anchor)
