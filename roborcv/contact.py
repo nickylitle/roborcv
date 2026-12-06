@@ -270,19 +270,24 @@ def _fresh_starts(obs: list, prev: np.ndarray, sizes) -> list:
     return [x for x in out if np.isfinite(x).all()]
 
 
-def _support(obs: list, x: np.ndarray, sizes) -> tuple[np.ndarray, np.ndarray, _Obs]:
-    """Share of each robot's silhouette that lies on foreground (0 if no view shows the box), and the
-    foreground that neither box explains in the view with most of it."""
-    on, area, left = np.zeros(2), np.zeros(2), (0.0, None, None)
+def _support(obs: list, x: np.ndarray, sizes):
+    """Share of each robot's silhouette that lies on foreground (0 if no view shows the box), how far
+    the colour map sides with each robot over the foreground in its box (1 surely its own, -1 surely
+    the other's, nan without a colour map), and the foreground neither box explains in the view with
+    most of it."""
+    on, area, col, lit, left = np.zeros(2), np.zeros(2), np.zeros(2), np.zeros(2), (0.0, None, None)
     for ob in obs:
         S = [_render(ob, x[3 * k:3 * k + 3], sizes[k]) for k in range(2)]
         for k in range(2):
             on[k] += float((S[k] * ob.M).sum())
             area[k] += float(S[k].sum())
+            if ob.Q is not None:
+                col[k] += (1 - 2 * k) * float((S[k] * (1 - S[1 - k]) * ob.Q).sum())
+                lit[k] += float((S[k] * (1 - S[1 - k]) * ob.M).sum())
         un = ob.M * (1 - S[0]) * (1 - S[1])
         if un.sum() > left[0]:
             left = (float(un.sum()), un, ob)
-    return on / np.maximum(area, 1.0), left[1], left[2]
+    return on / np.maximum(area, 1.0), np.where(lit > 0, col / np.maximum(lit, 1e-9), np.nan), left[1], left[2]
 
 
 def _groups(views: list, t_out) -> list:
@@ -331,7 +336,7 @@ def _fit_group(views, group, starts: list, sizes, size_cov=None):
     x, r = _lm(fun, starts[order[0]], h)
     # a box standing on bare floor while foreground lies unexplained has lost its robot: move it there
     for k in range(2):
-        seen, left, ob = _support(obs, x, sizes)
+        seen, _, left, ob = _support(obs, x, sizes)
         if seen[k] < 0.35 and left is not None and left.sum() > 0.3 * ob.M.sum() * min(1.0, sizes[k][0] * sizes[k][1] / (sizes[1 - k][0] * sizes[1 - k][1])) / 2:
             x2 = x.copy()
             x2[3 * k:3 * k + 2] = _on_floor(ob, _centroid(left), sizes[k][2] / 2)
@@ -379,7 +384,7 @@ def _fit_group(views, group, starts: list, sizes, size_cov=None):
         A, R = _calibration_shift(ob, x, sizes)
         cal += Hi @ P @ A @ R @ A.T @ P.T @ Hi.T
     area = sum(float(o.M.sum()) for o in obs)
-    fit.update(x=x, t=t, lag=lag, cov=cov, sys=sys, cal=cal, seen=_support(obs, x, sizes)[0], miss=float(r @ r) / max(area, 1.0))
+    fit.update(x=x, t=t, lag=lag, cov=cov, sys=sys, cal=cal, seen=_support(obs, x, sizes)[0], colour=_support(obs, x, sizes)[1], miss=float(r @ r) / max(area, 1.0))
     return fit
 
 
@@ -442,7 +447,7 @@ def _sweep(views, groups, start_at: int, starts0: list, sizes, size_cov=None, se
 def _result(fits: list, sizes: np.ndarray) -> dict:
     get = lambda key, shape: np.array([f[key] for f in fits]).reshape((len(fits),) + shape)
     t, X, cov, sys, miss = get("t", ()), get("x", (6,)), get("cov", (6, 6)), get("sys", (6, 6)), get("miss", ())
-    cal, seen = get("cal", (6, 6)), get("seen", (2,))
+    cal, seen, colour = get("cal", (6, 6)), get("seen", (2,)), get("colour", (2,))
     # rough speeds, only to size the time-skew term of the covariance: the faster of the two one-sided
     # differences, so that a step next to the impact is not averaged away
     V = np.zeros_like(X)
@@ -461,7 +466,7 @@ def _result(fits: list, sizes: np.ndarray) -> dict:
         sd = np.sqrt(np.linalg.eigvalsh(cov[:, i, i] + sys[:, i, i])[:, -1])
         out["robots"].append(dict(xy=X[:, i], xy_cov=cov[:, i, i], xy_sys=sys[:, i, i], xy_cal=cal[:, i, i],
                                   yaw=np.unwrap(2 * X[:, 3 * k + 2]) / 2,      # a box's heading is known up to half a turn
-                                  yaw_sd=np.sqrt(cov[:, 3 * k + 2, 3 * k + 2]), ok=good & (sd < OK_SD) & (seen[:, k] > 0.5)))
+                                  yaw_sd=np.sqrt(cov[:, 3 * k + 2, 3 * k + 2]), ok=good & (sd < OK_SD) & (seen[:, k] > 0.5) & ~(colour[:, k] < 0.05)))
     return out
 
 
@@ -483,7 +488,7 @@ def resolve_contact(views: list, robots: tuple, t_out: np.ndarray | None = None,
     yaw is the box's long axis, known up to half a turn (a quarter turn for a near-square robot).
     ok is false where two different answers explain the masks about equally well, where the fit does
     not explain them, where less than half of the box lies on foreground (a robot in the air, out of
-    the ROI or hidden), where the two boxes stand inside each other, or where the position (xy_cov +
+    the ROI or hidden), where the colour map does not side with the robot over its box, where the two boxes stand inside each other, or where the position (xy_cov +
     xy_sys) is worse than OK_SD; xy is still given there."""
     sizes = np.array([[r.L, r.W, r.h] for r in robots], float)
     groups = _groups(views, t_out)
