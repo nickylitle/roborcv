@@ -670,49 +670,26 @@ def _disc_pixels(mask: np.ndarray, c: np.ndarray, r: float) -> np.ndarray:
     return np.c_[xx[near], yy[near]].astype(float)
 
 
-HEADING_STATES = 36       # axial offsets tried, 5 degrees apart
 FRONT_SURE = 0.65         # share of driving (or attacking) one way along the axis that makes that end the front
-HEADING_SWITCH = 25.0     # nats against the look changing its offset (a flip, damage): rare, and only on evidence
-
-
-def _offset_regimes(d: np.ndarray, kappa: float = 4.0, eps: float = 0.3) -> np.ndarray:
-    """Which axial offset (index into HEADING_STATES) holds at each driving frame: Viterbi over the angle
-    between travel and the look's heading (d, rad). Each frame is a von Mises on the doubled angle around
-    the offset plus a uniform share eps (slides and skids); the offset only changes, at a cost, where a run
-    of frames says so (the robot flipped over, or lost the part its look was keyed on)."""
-    phi = np.arange(HEADING_STATES) * np.pi / HEADING_STATES
-    from scipy.special import i0
-    ll = np.log((1 - eps) * np.exp(kappa * np.cos(2 * (d[:, None] - phi[None]))) / (np.pi * i0(kappa)) + eps / np.pi)
-    cost = -ll[0]
-    back = np.zeros((len(d), HEADING_STATES), int)
-    for n in range(1, len(d)):
-        j = int(np.argmin(cost))
-        stay = cost
-        switch = cost[j] + HEADING_SWITCH
-        back[n] = np.where(stay <= switch, np.arange(HEADING_STATES), j)
-        cost = np.minimum(stay, switch) - ll[n]
-    st = np.zeros(len(d), int)
-    st[-1] = int(np.argmin(cost))
-    for n in range(len(d) - 1, 0, -1):
-        st[n - 1] = back[n, st[n]]
-    return st
 
 
 def forward_heading(tr: TrackResult, z: float, min_speed: float = 0.8, span_s: float = 0.1) -> list[dict]:
     """Turn each robot's heading from its look template's arbitrary zero to the robot's front, in place.
 
     A robot drives along its heading, so the direction it travels at speed fixes the axis to within a half
-    turn, and the end it drives at the other robot with is its front. Slides after a hit say nothing (the
-    half second after a jump in velocity is left out). The offset can change during a fight: a robot
-    flipped over shows its underside, which the template matches at another angle (Larg after its 52 s
-    launch, by 115 degrees). So the offset is found per stretch between such changes. A stretch whose travel
-    does not line up with its look (a spinning shell, a shuffler, too little driving) keeps the template's
-    zero: its heading still gives turns and spin rates, not where the robot points.
-    Sets tr.meta["heading_front_rad"] (F, 2): the turn applied per frame, nan where the front is unknown."""
+    turn, and the end it mostly drives (at the other robot) with is its front. The axis is the peak of the
+    travel-minus-heading angle over the fight, not its mean: a robot knocked sideways, sliding or crabbing on
+    a damaged drive spreads that angle widely (Larg v Supernova: the mean put Larg's front 14 degrees off,
+    the peak 5, against 139 hand-labelled frames). The half second after a jump in velocity (a hit) is left
+    out. One turn holds for the whole fight: against the labels, both robots' template offsets held within
+    a few degrees through Larg's four flips (a left-right symmetric robot looks the same upside down) and
+    Supernova's 40 s upside down. Without a clear peak (chance would give one as high in under 1% of fights)
+    or a clear front, the heading stays relative: turns and spin rates only, no front.
+    Sets tr.meta["heading_front_rad"] (F, 2): the turn applied, nan where the front is unknown."""
     F = len(tr.t)
     turn_f = np.full((F, 2), np.nan)
     tr.meta["heading_front_rad"] = turn_f
-    out = [dict(ok=False, n=0, stretches=[]) for _ in range(2)]
+    out = [dict(ok=False, n=0) for _ in range(2)]
     if tr.theta is None or F < 10:
         return out
     xy = floor_xy(tr, tr.meta["calib"], z)
@@ -722,6 +699,7 @@ def forward_heading(tr: TrackResult, z: float, min_speed: float = 0.8, span_s: f
     k = max(1, int(round(span_s / dt)))
     i = np.arange(k, F - k)
     a, b = i - k, i + k
+    grid = np.radians(np.arange(0.0, 180.0, 1.0))
     for s in range(2):
         v = np.full((F, 2), np.nan)
         v[i] = (xy[b, s] - xy[a, s]) / (t[b] - t[a])[:, None]
@@ -737,51 +715,28 @@ def forward_heading(tr: TrackResult, z: float, min_speed: float = 0.8, span_s: f
         use = (clean[a, s] & clean[b, s] & clean[i, s] & np.isfinite(tr.theta[i, s]) & (t[b] - t[a] < 3 * k * dt)
                & (sp[i] > min_speed) & straight & ~slide[i])
         idx = i[use]
-        out[s]["n"] = int(len(idx))
-        if len(idx) < 30:
+        n = len(idx)
+        out[s]["n"] = n
+        if n < 30:
             continue
-        psi = np.arctan2(v[idx, 1], v[idx, 0])
-        d = psi - tr.theta[idx, s]
-        st = _offset_regimes(d)
-        cuts = np.flatnonzero(np.diff(st)) + 1
-        bounds = np.r_[0, cuts, len(idx)]
-        prev_end = 0
-        for r0, r1 in zip(bounds[:-1], bounds[1:]):
-            # the stretch runs from the first not-clean frame after the previous stretch's last driving
-            # frame (a flip happens in a contact or in the air) to the next stretch's
-            f0 = prev_end
-            if r1 < len(idx):
-                gap = np.flatnonzero(~clean[idx[r1 - 1]:idx[r1], s])
-                f1 = idx[r1 - 1] + (int(gap[0]) if gap.size else (idx[r1] - idx[r1 - 1]) // 2)
-            else:
-                f1 = F
-            prev_end = f1
-            dd = d[r0:r1]
-            m = np.exp(2j * dd).mean()
-            R, phi = float(abs(m)), float(np.angle(m) / 2)
-            info = dict(t0=float(t[f0]), t1=float(t[min(f1, F - 1)]), n=int(r1 - r0), R=R)
-            if r1 - r0 < 20 or R < 0.5:
-                out[s]["stretches"].append(info)
-                continue
-            fwd = np.cos(dd - phi) > 0
-            seg = idx[r0:r1]
-            o = xy[seg, 1 - s] - xy[seg, s]
-            dist = np.linalg.norm(o, axis=1)
-            attack = np.isfinite(dist) & (dist < 1.5) & ((v[seg] * o).sum(1) > 0.7 * sp[seg] * dist)
-            basis = attack if attack.sum() >= 10 else np.ones(len(fwd), bool)
-            frac = float(fwd[basis].mean())
-            if max(frac, 1 - frac) < FRONT_SURE:      # drove both ways about equally: the axis, not the front
-                info.update(front=max(frac, 1 - frac))
-                out[s]["stretches"].append(info)
-                continue
-            turn = phi + (0.0 if frac >= 0.5 else np.pi)
-            turn_f[f0:f1, s] = turn
-            info.update(turn_deg=float(np.degrees(turn) % 360), front=max(frac, 1 - frac),
-                        front_from="driving at the other robot" if attack.sum() >= 10 else "driving")
-            out[s]["stretches"].append(info)
-        ok = np.isfinite(turn_f[:, s])
-        tr.theta[ok, s] += turn_f[ok, s]
-        out[s]["ok"] = bool(ok.any())
+        d = np.arctan2(v[idx, 1], v[idx, 0]) - tr.theta[idx, s]
+        dens = np.exp(8.0 * np.cos(2 * (d[:, None] - grid[None]))).sum(0)
+        phi, peak = float(grid[int(np.argmax(dens))]), float(dens.max() / dens.mean())
+        out[s]["peak"] = peak
+        if peak < 1 + 7 / np.sqrt(n):              # no clearer than chance: the axis is not known
+            continue
+        o = xy[idx, 1 - s] - xy[idx, s]
+        dist = np.linalg.norm(o, axis=1)
+        attack = np.isfinite(dist) & (dist < 1.5) & ((v[idx] * o).sum(1) > 0.7 * sp[idx] * dist)
+        basis = attack if attack.sum() >= 10 else np.ones(n, bool)
+        frac = float((np.cos(d[basis] - phi) > 0).mean())
+        out[s].update(front=max(frac, 1 - frac), front_from="driving at the other robot" if attack.sum() >= 10 else "driving")
+        if max(frac, 1 - frac) < FRONT_SURE:        # drove both ways about equally: the axis, not the front
+            continue
+        turn = phi + (0.0 if frac >= 0.5 else np.pi)
+        turn_f[:, s] = turn
+        tr.theta[:, s] += turn
+        out[s].update(ok=True, turn_deg=float(np.degrees(turn) % 360))
     return out
 
 
@@ -1297,11 +1252,11 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
     for cam, tr_ in out.tracks.items():          # headings from each look template's own zero to the front
         hf = forward_heading(tr_, z_nom)
         out.notes.append(f"{cam}: heading front " + "; ".join(
-            f"{rec.names[s_]} " + (", ".join(
-                f"{x['t0']:.0f}-{x['t1']:.0f} s " + (f"turned {x['turn_deg']:.0f} deg ({x['n']} frames, axis "
-                                                     f"agreement {x['R']:.2f}, {100 * x['front']:.0f}% one way)"
-                                                     if "turn_deg" in x else "unknown")
-                for x in h["stretches"]) or f"unknown ({h['n']} frames of straight driving)")
+            f"{rec.names[s_]} " + (f"from {h['front_from']} ({h['n']} frames, peak {h['peak']:.1f}x the mean, "
+                                   f"{100 * h['front']:.0f}% one way)" if h["ok"] else
+                                   f"unknown ({h['n']} frames of straight driving"
+                                   + (f", peak {h['peak']:.1f}x the mean" if "peak" in h else "")
+                                   + (f", {100 * h['front']:.0f}% one way" if "front" in h else "") + "): relative only")
             for s_, h in enumerate(hf)))
 
     # 2. hit candidates from the camera with the most clean frames
