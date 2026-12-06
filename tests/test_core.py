@@ -230,3 +230,56 @@ def test_stopped_robot_keeps_its_track(whole_fight_bg, same_look):
                 n_seen += s == 0
     if whole_fight_bg:
         assert n_seen > 0.8 * len(rows)       # and found again against the whole-fight background
+
+
+@pytest.mark.parametrize("lit_from_start", [True, False])
+def test_lost_robot_never_settles_on_the_parked_house_bot(lit_from_start):
+    """A house bot is parked all fight, so it is part of the background; only a light on it shows up as
+    foreground, and that light looks exactly like robot 1 (the worst case). Robot 1 drops out of sight,
+    then drives about in plain view.
+    Light blinking from the start: the tracker has seen it is scenery, so the track never goes there.
+    Light coming on only once robot 1 is lost: nothing tells it from robot 1 lying there, but the track
+    must go back to the real robot once that drives, and never return to the house bot."""
+    from itertools import chain
+    from roborcv.camera import backproject
+    from roborcv.track import RobotTracker
+    rng = np.random.default_rng(11)
+    cam = synth.standard_cameras(FLOOR, 960, 540, rng)[0]
+    cam.fps = 30.0
+    corners, edges = synth.simulated_clicks(cam, FLOOR, rng)
+    cal = calibrate(cam.name, "sim", cam.width, cam.height, FLOOR, corners, edges, height_prior_m=(1.3, 0.15))
+    box_xy = np.array([-0.8, 0.8])
+    still = lambda xy: np.array([[-9.0, *xy, 0.0], [99.0, *xy, 0.0]])
+    box = synth.SynthPathRobot(0.5, 0.5, 0.12, 20.0, (150, 150, 155), (90, 90, 95), still(box_xy))
+    looks = ((40, 40, 210), (30, 30, 120)), ((210, 160, 40), (120, 90, 30))
+    lamp = synth.SynthPathRobot(0.22, 0.18, 0.06, 1.33, *looks[1], still(box_xy))
+    bg = synth.render_background(cam, FLOOR)
+    synth._draw_robot(bg, cam, box_xy, 0.0, box)
+    a = synth.SynthPathRobot(0.22, 0.18, 0.06, 1.33, *looks[0],
+                             np.array([[0.0, -0.9, -0.9, 0.0], [1.5, 0.2, -0.9, 0.0], [3.0, -0.6, -0.5, 1.0],
+                                       [5.0, 0.0, -0.9, 0.0], [8.0, -0.7, -0.6, 1.0]]))
+    b = synth.SynthPathRobot(0.22, 0.18, 0.06, 1.33, *looks[1],
+                             np.array([[0.0, 0.9, 0.9, 3.0], [1.5, 0.9, -0.3, 3.0], [3.0, 0.3, 0.6, 2.0],
+                                       [4.5, 0.9, 0.3, 2.0], [6.0, 0.2, 0.2, 3.0], [8.0, 0.9, -0.8, 3.0]]))
+    gone, back, end = 3.0, 4.5, 8.0           # robot 1 is out of sight between gone and back
+    frames = chain(synth.render_frames(cam, bg, [a, b], 0.0, 0.0, gone, rng),
+                   synth.render_frames(cam, bg, [a], 0.0, gone, back, rng),
+                   synth.render_frames(cam, bg, [a, b], 0.0, back, end, rng))
+    tr = RobotTracker(cal, bg, np.array([r.state(0.0)[0][0] for r in (a, b)]), 0.04, centroid_z=0.03)
+    t_prev, on_box, good = -1.0, [], []
+    for ts, fr in frames:
+        t = ts - cam.clock_offset
+        if t - t_prev < 0.5 / cam.fps:
+            continue                          # the frame shared by two stretches
+        t_prev = t
+        if (t % 0.5 < 0.4) if lit_from_start else (t > gone + 0.2):
+            synth._draw_robot(fr, cam, box_xy, 0.0, lamp)
+        uv = tr.step(fr, 1 / cam.fps)["uv"][1]
+        xy = backproject(cal.theta, uv[None], 0.03, cal.cx, cal.cy)[0, :2] if np.isfinite(uv).all() else np.full(2, np.nan)
+        if t > gone + 0.2 and np.linalg.norm(xy - box_xy) < 0.35:
+            on_box.append(round(t, 2))
+        if t > back + 2.0:
+            good.append(np.linalg.norm(xy - b.state(t)[0][0]) < 0.15)
+    if lit_from_start:
+        assert not on_box, on_box
+    assert np.mean(good) > 0.9 and not [t for t in on_box if t > back + 2.0], (np.mean(good), on_box)
