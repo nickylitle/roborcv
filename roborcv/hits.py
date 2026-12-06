@@ -226,13 +226,16 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             weight_class: int, floor_m: tuple[float, float], floor_sd_m: float,
             specs: Sequence[Any] = (None, None), n_draws: int = 2000, t_pre: float = 0.20,
             t_post: float = 0.20, post_limits: Sequence[float] | None = None,
-            rng: np.random.Generator | None = None, prefer: str | None = None) -> HitResult:
+            rng: np.random.Generator | None = None, prefer: str | None = None,
+            heights: Sequence[float] | None = None, launch: Sequence[float] | None = None) -> HitResult:
     """Fit one hit for both robots.
 
     views[slot] is the list of ViewTrack for that robot (one per camera).
     gap is (last clean frame before contact, first clean frame after), on the fight clock.
     post_limits[slot] cuts the post-hit segment (e.g. before the robot reaches a wall).
     prefer names the camera to keep when cameras disagree and no majority settles it (the anchor).
+    heights[slot]: each robot's measured height (m, low cameras), replacing the centroid-height prior.
+    launch[slot]: how high the robot's bottom rose after the hit (m, low cameras), nan if it stayed down.
     """
     rng = rng or np.random.default_rng()
     D = n_draws
@@ -246,6 +249,8 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
     robot = []
     for slot in range(2):
         m, h, k = _robot_samples(weight_class, specs[slot] if specs else None, D, rng)
+        if heights is not None and np.isfinite(heights[slot]):
+            h = np.clip(rng.normal(heights[slot] / 2, 0.015, D), 0.01, None)   # blob centroid ~ mid-height
         robot.append(dict(m=m, h=h, k=k))
 
     # per-camera systematic draws, shared between the two robots seen by the same camera
@@ -407,6 +412,16 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             tot = ke_t
         q[f"{tag}.ke_total_delivered"] = Quantity(f"{tag}.ke_total_delivered", "J", tot,
                                                   notes="horizontal translation + yaw; launch energy not included")
+    # a launch: the energy that went into lifting the robot, m g h at the top of its flight (the
+    # vertical part of the launch; a lower bound if it left the low cameras' view)
+    for slot in range(2):
+        if launch is not None and np.isfinite(launch[slot]):
+            tag = f"slot{slot}"
+            hl = np.clip(rng.normal(launch[slot], 0.03, D), 0.0, None)
+            q[f"{tag}.launch_height"] = Quantity(f"{tag}.launch_height", "m", hl,
+                                                 notes="rise of the robot's bottom, from the low cameras")
+            q[f"{tag}.ke_launch"] = Quantity(f"{tag}.ke_launch", "J", robot[slot]["m"] * 9.81 * hl,
+                                             notes="m g h at the top of the flight: the vertical part of the launch")
     # physical plausibility: floor-plane speeds far above anything a robot of this class reaches mean
     # the robot was airborne (its projection onto the floor is meaningless) or tracking failed
     unresolved = []

@@ -268,18 +268,26 @@ def lifts(w: Witness, s: int, heights: np.ndarray, clear_m: float = 0.4, min_fra
     return runs
 
 
-def launch_evidence(ws: list[Witness], heights: np.ndarray, tol_s: float = 0.1) -> list[Evidence]:
-    """A robot thrown into the air: at least two low cameras see it off the floor at the same time.
-    One piece of evidence per camera that agrees."""
-    ev = []
+def launches(ws: list[Witness], heights: np.ndarray, tol_s: float = 0.1) -> list[tuple]:
+    """Lifts seen by at least two low cameras at the same time: (t_start, t_end, slot, peak height of
+    the robot's bottom, cameras)."""
+    out = []
     for s in range(2):
         runs = {w.camera: lifts(w, s, heights) for w in ws}
         for cam, rs in runs.items():
             for a, b, peak in rs:
-                others = [c for c, ro in runs.items() if c != cam and
-                          any(a2 <= b + tol_s and b2 >= a - tol_s for a2, b2, _ in ro)]
-                if others:
-                    ev.append(Evidence("vision", "launch", a, s, 0.8,
-                                       f"{cam}: off the floor for {b - a:.2f} s, bottom up to {peak:.2f} m "
-                                       f"(also seen by {', '.join(others)})"))
-    return ev
+                agree = {c: [p for a2, b2, p in ro if a2 <= b + tol_s and b2 >= a - tol_s]
+                         for c, ro in runs.items() if c != cam}
+                agree = {c: v for c, v in agree.items() if v}
+                if agree:
+                    pk = sorted([peak] + [max(v) for v in agree.values()])
+                    # two cameras: the lower (a crowd pixel can only add height); more: the median
+                    out.append((a, b, s, float(pk[0] if len(pk) == 2 else np.median(pk)), [cam] + sorted(agree)))
+    return out
+
+
+def launch_evidence(ws: list[Witness], heights: np.ndarray) -> list[Evidence]:
+    """A robot thrown into the air: one piece of evidence per low camera that sees the lift together
+    with another."""
+    return [Evidence("vision", "launch", a, s, 0.8, f"{cams[0]}: off the floor for {b - a:.2f} s, bottom up to "
+                     f"{peak:.2f} m (also seen by {', '.join(cams[1:])})") for a, b, s, peak, cams in launches(ws, heights)]

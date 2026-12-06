@@ -24,7 +24,7 @@ from .identity import contact_segments, label_runs, reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
 from .track import run_tracker as _run_tracker  # noqa: F401
 from .track import SIG_BINS, RobotTracker, TrackResult, foreground, heading_tracks, median_background, run_tracker
-from .witness import fused_floor, identity_votes, is_low, launch_evidence, standing_heights
+from .witness import fused_floor, identity_votes, is_low, launch_evidence, launches, standing_heights
 
 log = logging.getLogger("roborcv")
 
@@ -626,6 +626,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     out.notes.append(f"{cam}: 4K windows failed ({res}); used the proxy")
                 else:
                     fine_res[cam] = res
+        lifted = launches(list(out.witnesses.values()), out.heights) if out.witnesses else []
         for c in cands:
             views = [[], []]
             for cam, r in out.tracks.items():
@@ -646,7 +647,12 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             gap = contact_gap(views, c["t"], prefer=out.anchor)
             if len(views[0]) > 1:
                 harmonize_identities(views, [gap[0], gap[1]], z=z_nom)
+            launch = [np.nan, np.nan]
+            for a_, b_, sl_, peak_, _ in lifted:      # lift right after the hit, seen by two low cameras
+                if c["t"] - 0.1 <= a_ <= c["t"] + 0.8:
+                    launch[sl_] = np.nanmax([launch[sl_], peak_])
             hr = fit_hit(views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs=specs,
+                         heights=out.heights, launch=launch,
                          n_draws=s.n_draws, rng=rng, prefer=out.anchor)
             out.hits.append(dict(t=c["t"], coarse_dv=c["dv"], result=hr))
         out.notes.append("hit physics from 4K windows (true timestamps)" if fine else
