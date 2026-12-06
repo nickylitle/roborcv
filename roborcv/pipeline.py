@@ -671,6 +671,7 @@ def _disc_pixels(mask: np.ndarray, c: np.ndarray, r: float) -> np.ndarray:
 
 
 HEADING_STATES = 36       # axial offsets tried, 5 degrees apart
+FRONT_SURE = 0.65         # share of driving (or attacking) one way along the axis that makes that end the front
 HEADING_SWITCH = 25.0     # nats against the look changing its offset (a flip, damage): rare, and only on evidence
 
 
@@ -769,6 +770,10 @@ def forward_heading(tr: TrackResult, z: float, min_speed: float = 0.8, span_s: f
             attack = np.isfinite(dist) & (dist < 1.5) & ((v[seg] * o).sum(1) > 0.7 * sp[seg] * dist)
             basis = attack if attack.sum() >= 10 else np.ones(len(fwd), bool)
             frac = float(fwd[basis].mean())
+            if max(frac, 1 - frac) < FRONT_SURE:      # drove both ways about equally: the axis, not the front
+                info.update(front=max(frac, 1 - frac))
+                out[s]["stretches"].append(info)
+                continue
             turn = phi + (0.0 if frac >= 0.5 else np.pi)
             turn_f[f0:f1, s] = turn
             info.update(turn_deg=float(np.degrees(turn) % 360), front=max(frac, 1 - frac),
@@ -1294,7 +1299,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         out.notes.append(f"{cam}: heading front " + "; ".join(
             f"{rec.names[s_]} " + (", ".join(
                 f"{x['t0']:.0f}-{x['t1']:.0f} s " + (f"turned {x['turn_deg']:.0f} deg ({x['n']} frames, axis "
-                                                     f"agreement {x['R']:.2f})" if "turn_deg" in x else "unknown")
+                                                     f"agreement {x['R']:.2f}, {100 * x['front']:.0f}% one way)"
+                                                     if "turn_deg" in x else "unknown")
                 for x in h["stretches"]) or f"unknown ({h['n']} frames of straight driving)")
             for s_, h in enumerate(hf)))
 
