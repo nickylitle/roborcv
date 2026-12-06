@@ -371,11 +371,12 @@ def pick_anchor(cams: list[str], calibs: dict, tracks: dict | None = None) -> st
 
 
 def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inlier_frac: float = 0.15) -> None:
-    """Check the cameras against each other using the robots themselves. Each camera is first lined up
-    with the anchor (crosscal.cross_check): its pose is refined, its robot labels follow the anchor's,
-    and it is dropped if its geometry still disagrees. Then every camera, the anchor included, keeps
-    only robot positions that another camera confirms (crosscal.consensus): wall rails, the house bot,
-    debris and bad merge splits are seen by one camera at a time, so they fall out."""
+    """Check the cameras against each other using the robots themselves. Each camera is put on the
+    anchor's clock, then lined up with the anchor (crosscal.cross_check): its pose is refined, its robot
+    labels follow the anchor's, and it is dropped if its geometry still disagrees. Each also votes on
+    whether the anchor has the robots the right way round (settle_labels decides). confirm_detections
+    then keeps only positions another camera confirms: wall rails, the house bot, debris and bad merge
+    splits are seen by one camera at a time, so they fall out."""
     from .crosscal import cross_check, sync_offsets
     cams = list(out.tracks)
     anchor = pick_anchor(cams, {c: out.tracks[c].meta["calib"] for c in cams}, out.tracks)
@@ -453,19 +454,47 @@ def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inli
                 nsw += 1
         out.notes.append(f"{c}: geometry matches {anchor} to {info['median_px_640']:.1f} px (median, 640 px wide); "
                          f"{nsw} segments relabelled to match it -> kept")
-    # every camera, the anchor included, keeps only detections another camera confirms (plus short
-    # unchecked stretches between confirmed ones): no single camera is taken as truth
-    if len(out.tracks) >= 2:
-        from .crosscal import CONFIRMED, DISPUTED, consensus, keep_mask
-        st = consensus(out.tracks, {c: t.meta["calib"] for c, t in out.tracks.items()}, z)
-        for c, tr in out.tracks.items():
-            clean = ~tr.missing
-            keep = keep_mask(tr, st[c])
-            drop = clean & ~keep
-            tr.missing |= drop
-            n = max(int(clean.sum()), 1)
-            out.notes.append(f"{c}: {int((st[c] == CONFIRMED).sum()) / n:.0%} of detections confirmed by another camera, "
-                             f"{int((st[c] == DISPUTED).sum()) / n:.0%} disputed; {int(drop.sum())} dropped")
+
+
+def confirm_detections(out: "FightResult", z: float, extra: dict | None = None) -> None:
+    """Every camera, the anchor included, keeps only detections another camera confirms (plus short
+    unchecked stretches between confirmed ones): no single camera is taken as truth. `extra` marks
+    detections a low camera confirmed (it found the robot there)."""
+    from .crosscal import CONFIRMED, DISPUTED, consensus, keep_mask
+    st = consensus(out.tracks, {c: t.meta["calib"] for c, t in out.tracks.items()}, z) if len(out.tracks) >= 2 \
+        else {c: np.zeros(t.missing.shape, np.int8) for c, t in out.tracks.items()}
+    for c, tr in out.tracks.items():
+        if extra and c in extra:
+            st[c][extra[c] & ~tr.missing] = CONFIRMED
+        clean = ~tr.missing
+        keep = keep_mask(tr, st[c])
+        drop = clean & ~keep
+        tr.missing |= drop
+        n = max(int(clean.sum()), 1)
+        out.notes.append(f"{c}: {int((st[c] == CONFIRMED).sum()) / n:.0%} of detections confirmed by another camera, "
+                         f"{int((st[c] == DISPUTED).sum()) / n:.0%} disputed; {int(drop.sum())} dropped")
+
+
+def witness_confirms(out: "FightResult", fused: tuple, z: float, near_m: float = 0.35) -> dict[str, np.ndarray]:
+    """Detections of each high camera that a low camera backs: at that moment a low camera found the
+    robot where the high cameras put it, and this camera has it within near_m of there."""
+    t_f, xy_f, ok_f = fused
+
+    def nearest(t):
+        k = np.clip(np.searchsorted(t_f, t), 1, len(t_f) - 1)
+        k = np.where(np.abs(t_f[k - 1] - t) < np.abs(t_f[k] - t), k - 1, k)
+        return k, np.abs(t_f[k] - t) <= 1 / 30
+
+    seen = np.zeros(ok_f.shape, bool)
+    for w in out.witnesses.values():
+        k, v = nearest(w.t)
+        seen[k[v]] |= w.seen[v]
+    res = {}
+    for c, tr in out.tracks.items():
+        k, v = nearest(tr.t)
+        d = np.linalg.norm(floor_xy(tr, tr.meta["calib"], z) - xy_f[k], axis=2)
+        res[c] = v[:, None] & seen[k] & (d <= near_m)
+    return res
 
 
 # ---------------------------------------------------------------- the fight
@@ -517,7 +546,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                          + (" (weak: robots look alike)" if rep.get('weak') else ""))
         out.tracks[src.recording.camera] = tr
     if len(out.tracks) >= 2:
-        gate_cameras(out, z_nom)          # also puts every kept camera on the anchor's clock and robot labels
+        gate_cameras(out, z_nom)          # puts every kept camera on the anchor's clock and robot labels
         for src in sources:               # the 4K windows are cut on each camera's own clock
             tr_ = out.tracks.get(src.recording.camera)
             if tr_ is not None:
@@ -529,6 +558,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         ref = reference_track(out)
         for i0_, i1_ in contact_segments(ref, min_len=3):
             out.votes.setdefault((float(ref.t[i0_]), float(ref.t[i1_ - 1])), [1])
+        extra = None
         if low:
             fused = fused_floor(out.tracks, ref.camera, z_nom)
             jobs = [(x, wc, -1.0, dur + post_s, scale, ref.t, ref.motion, fused, 2 * z_nom) for x in low]
@@ -541,11 +571,14 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                 for seg, v in identity_votes(res, list(out.votes)).items():
                     if v:
                         out.votes[seg].append(v)
+            extra = witness_confirms(out, fused, z_nom)
             out.heights = standing_heights(list(out.witnesses.values()))
             if np.isfinite(out.heights).any():
                 out.notes.append("robot heights from the low cameras: " + ", ".join(
                     f"{rec.names[s_]} {out.heights[s_]:.2f} m" for s_ in range(2) if np.isfinite(out.heights[s_])))
         settle_labels(out)
+        if len(out.tracks) >= 2:
+            confirm_detections(out, z_nom, extra)
 
     # 2. hit candidates from the camera with the most clean frames
     if out.tracks:
