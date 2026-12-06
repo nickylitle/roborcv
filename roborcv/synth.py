@@ -235,6 +235,7 @@ def random_hit_scenario(rng: np.random.Generator, floor_m=(2.4384, 2.4384), weig
         truth[f"slot{k}.ke_trans_delivered"] = float(0.5 * r.mass * (dv @ dv))
         truth[f"slot{k}.speed_pre"] = float(np.linalg.norm(r.v_pre))
         truth[f"slot{k}.speed_post"] = float(np.linalg.norm(r.v_post))
+        truth[f"slot{k}.d_yaw_rate"] = float(r.w_post - r.w_pre)
     truth["momentum_ratio"] = 1.0
     return [rA, rB], truth
 

@@ -9,7 +9,8 @@ from .hits import ViewTrack, contact_gap, fit_hit, harmonize_identities
 from .track import RobotTracker, run_tracker
 
 QUANTITIES = ["slot0.dv", "slot1.dv", "slot0.impulse", "slot1.impulse", "slot0.ke_trans_delivered",
-              "slot1.ke_trans_delivered", "slot0.speed_post", "slot1.speed_post", "momentum_ratio"]
+              "slot1.ke_trans_delivered", "slot0.speed_post", "slot1.speed_post", "momentum_ratio",
+              "slot0.d_yaw_rate", "slot1.d_yaw_rate"]
 
 
 def run_trial(seed: int, width: int = 960, height: int = 540, weight_class: int = 3, n_draws: int = 600,

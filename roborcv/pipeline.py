@@ -19,7 +19,8 @@ from . import audio as audio_mod
 from . import config, events
 from .api import FightRecord, Recording
 from .camera import Calibration, backproject, rodrigues, rotation_to_rvec
-from .hits import ViewTrack, _metres_per_px, contact_gap, drop_robot, fit_hit, harmonize_identities, hit_candidates
+from .hits import (ROBOT_RADIUS_M, ViewTrack, _metres_per_px, contact_gap, drop_robot, fit_hit, harmonize_identities,
+                   hit_candidates)
 from .identity import contact_segments, label_runs, reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
 from .track import run_tracker as _run_tracker  # noqa: F401
@@ -29,7 +30,6 @@ from .witness import fused_floor, identity_votes, is_low, launch_evidence, launc
 log = logging.getLogger("roborcv")
 
 ROBOT_AREA_M2 = {3: 0.04, 12: 0.10, 30: 0.22}
-ROBOT_RADIUS_M = {3: 0.13, 12: 0.21, 30: 0.30}
 ROBOT_SIZE_M = {3: (0.22, 0.18), 12: (0.38, 0.30), 30: (0.55, 0.45)}      # typical footprint (L, W)
 # blobs bigger than this are the house bot (Fluffy / Flo footprint ~0.32 m2). The 3 lb house bot (the
 # "BRETT" box) is a tall box: from the low 3 lb overhead its blob reads 0.36 to 0.53 m2 of floor while it

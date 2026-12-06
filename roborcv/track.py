@@ -1151,15 +1151,28 @@ def _activity(g1: np.ndarray, g0: np.ndarray, c1: np.ndarray, c0: np.ndarray, ha
     return float(np.mean(np.abs(a - b)))
 
 
+REPEAT_LEVELS = 75     # a copy differs from its frame by encoder noise only: no pixel by more than 25 grey levels
+
+
 def run_tracker(frames: Iterable[tuple[float, np.ndarray]], tracker: RobotTracker, camera: str,
                 on_frame=None) -> TrackResult:
     """Run a tracker over (timestamp, frame) pairs and collect the per-frame arrays. on_frame(t, out,
-    frame), if given, sees each step's output (foreground mask included) before the pixels are dropped."""
+    frame), if given, sees each step's output (foreground mask included) before the pixels are dropped.
+
+    A frame that only repeats the one before is skipped. BrettZone's overhead recordings do this for
+    long stretches (the camera falls to 30 frames a second and the recording fills every other slot with
+    a copy): a copy shows nothing new, and its time stamp is a frame later than what it shows, which
+    puts steps into every track and its velocities."""
     rows = []
     t_prev = None
     W = H = 0
+    last = None
     for t, fr in frames:
         H, W = fr.shape[:2]
+        look = fr[::4, ::4].astype(np.int16).sum(2) if fr.ndim == 3 else fr[::4, ::4].astype(np.int16) * 3
+        if last is not None and look.shape == last.shape and not (np.abs(look - last) > REPEAT_LEVELS).any():
+            continue
+        last = look
         dt = (t - t_prev) if t_prev is not None else 1 / 60
         t_prev = t
         o = tracker.step(fr, max(dt, 1e-4))

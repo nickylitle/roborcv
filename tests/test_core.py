@@ -162,6 +162,34 @@ def test_heading_follows_a_spinning_square_robot():
         assert abs(np.polyfit(res.t[ok], res.theta[ok, s], 1)[0] - w) < 0.02 * abs(w)
 
 
+def test_repeated_frames_are_skipped():
+    """When the camera falls to 30 frames a second the recording fills every other slot with a copy: the
+    tracker must drop the copies, so the track holds only real frames at their own times and stays smooth."""
+    from roborcv.camera import backproject
+    from roborcv.track import RobotTracker, run_tracker
+    rng = np.random.default_rng(11)
+    cam = synth.standard_cameras(FLOOR, 960, 540, rng)[0]
+    cam.clock_offset = 0.0
+    corners, edges = synth.simulated_clicks(cam, FLOOR, rng)
+    cal = calibrate(cam.name, "sim", cam.width, cam.height, FLOOR, corners, edges, height_prior_m=(1.3, 0.15))
+    bg = synth.render_background(cam, FLOOR)
+    vel = ([1.2, 0.3], [0.8, -0.4])
+    robots = [synth.SynthRobot(0.2, 0.18, 0.05, 1.3, col, (30, 30, 30), np.array(p), np.array(v), np.zeros(2),
+                               np.array(v), 0.0, 0.3, 0.0, 0.0)
+              for col, p, v in (((40, 90, 200), [0.3, -0.4], vel[0]), ((200, 120, 40), [0.3, 0.5], vel[1]))]
+    frames = list(synth.render_frames(cam, bg, robots, 0.0, -0.6, -0.05, rng))
+    copied = [(t, frames[i - i % 2][1]) for i, (t, _) in enumerate(frames)]     # odd slots repeat the frame before
+    start = np.array([r.state(-0.6, 0.0)[0][0] for r in robots])
+    res = run_tracker(iter(copied), RobotTracker(cal, bg, start, 0.04, centroid_z=0.04), cam.name)
+    assert np.allclose(res.t, [t for t, _ in frames[::2]])
+    for s, v in enumerate(vel):
+        ok = ~res.missing[:, s] & np.isfinite(res.uv[:, s]).all(1)
+        P = backproject(cal.theta, res.uv[ok, s], 0.04, cal.cx, cal.cy)[:, :2]
+        c = np.polyfit(res.t[ok], P, 1)
+        assert np.linalg.norm(c[0] - v) < 0.05 * np.linalg.norm(v), (s, c[0], v)
+        assert np.abs(P - np.polyval(c[:, 0], res.t[ok])[:, None] * [1, 0] - np.polyval(c[:, 1], res.t[ok])[:, None] * [0, 1]).max() < 0.01
+
+
 def test_unresolved_velocity_change_is_an_upper_limit():
     from roborcv.hits import is_resolved
     rng = np.random.default_rng(3)

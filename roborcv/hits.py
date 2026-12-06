@@ -26,6 +26,8 @@ V_PLAUSIBLE_MPS = 20.0
 MIN_SPAN_S = 0.025        # a segment's frames must span more than one frame time to give a velocity
 UNRESOLVED_NOTE = "unresolved: consistent with no change, read p95 as an upper limit"
 NOT_VALID_NOTE = "not valid"
+ROBOT_RADIUS_M = {3: 0.13, 12: 0.21, 30: 0.30}    # half a typical robot's length, by weight class
+YAW_RATE_SYS = 0.16     # rad/s on each side of a hit; synthetic hits: errors of 0.2 rad/s that the fit called 0.05
 
 
 def drop_robot(res: HitResult, slot: int, why: str) -> None:
@@ -261,10 +263,34 @@ def _yaw_rate(t: np.ndarray, theta: np.ndarray, use: np.ndarray, t_at: np.ndarra
     return d[:, 1] + 2 * d[:, 0] * (t_at - t_at.mean())
 
 
+def _free_runs(t: np.ndarray, good: np.ndarray, P: np.ndarray, lo: float, hi: float, floor_m, reach: float,
+               max_hole: float = 0.1) -> tuple[np.ndarray, np.ndarray]:
+    """The frames before and after a contact in which the robot moves freely: the unbroken run of good
+    frames next to the contact (a hole longer than max_hole s can hide another contact), ended where
+    the robot meets a wall (its centre within reach of a wall it is closing on): it bounces there, and
+    a fit across the bounce would mix the wall's push into the hit's."""
+    half = np.asarray(floor_m, float) / 2
+    runs = []
+    for after in (False, True):
+        i = np.flatnonzero(good & ((t > hi - 1e-9) if after else (t < lo + 1e-9)))
+        i = i if after else i[::-1]                 # walking away from the contact
+        if i.size:
+            stop = np.flatnonzero(np.abs(np.diff(t[i])) > max_hole)
+            i = i[: stop[0] + 1] if stop.size else i
+        if i.size > 1:
+            d = (half - np.abs(P[i])).min(1)       # distance to the nearest wall
+            wall = (d < reach) & np.r_[False, np.diff(d) < 0]
+            i = i[: int(np.argmax(wall))] if wall.any() else i
+        m = np.zeros(len(t), bool)
+        m[i] = True
+        runs.append(m)
+    return runs[0], runs[1]
+
+
 def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float, float],
             weight_class: int, floor_m: tuple[float, float], floor_sd_m: float,
-            specs: Sequence[Any] = (None, None), n_draws: int = 2000, t_pre: float = 0.20,
-            t_post: float = 0.20, post_limits: Sequence[float] | None = None,
+            specs: Sequence[Any] = (None, None), n_draws: int = 2000, t_pre: float = 0.30,
+            t_post: float = 0.30, post_limits: Sequence[float] | None = None,
             rng: np.random.Generator | None = None, prefer: str | None = None,
             heights: Sequence[float] | None = None, launch: Sequence[float] | None = None,
             max_contact_s: float = 0.35, min_side_s: float = 0.1) -> HitResult:
@@ -321,11 +347,13 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         # ---------- nominal per-view and joint fits (statistical error and cross-camera consistency)
         seg_pts = []
         per_view = {}
+        runs = {}
         for v in vs:
             P = backproject(v.calib.theta, v.uv, h_nom, v.calib.cx, v.calib.cy)[:, :2]
             mpp = _metres_per_px(v.calib, v.uv, h_nom)
-            pre = v.good & (v.t < lo) & (v.t >= min(t_hit - t_pre, lo - min_side_s))
-            post = v.good & (v.t > hi) & (v.t <= min(lim, max(t_hit + t_post, hi + min_side_s)))
+            runs[v.camera] = _free_runs(v.t, v.good, P, lo, hi, floor_m, 1.1 * ROBOT_RADIUS_M.get(weight_class, 0.2))
+            pre = runs[v.camera][0] & (v.t >= min(t_hit - t_pre, lo - min_side_s))
+            post = runs[v.camera][1] & (v.t <= min(lim, max(t_hit + t_post, hi + min_side_s)))
             sig = v.px_sd * mpp                  # px_sd: one number, or one per frame
             fp = _segment_fit(v.t[pre] - t_hit, P[pre], sig[pre])
             fq = _segment_fit(v.t[post] - t_hit, P[post], sig[post])
@@ -379,8 +407,8 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             for d in range(D):
                 th_d = t_hit_draws[d]
                 t = td[d]
-                pre = v.good & (v.t < lo + 1e-9) & (t >= min(th_d - t_pre, lo - min_side_s))
-                post = v.good & (v.t > hi - 1e-9) & (t <= min(lim, max(th_d + t_post, hi + min_side_s)))
+                pre = runs[cam][0] & (t >= min(th_d - t_pre, lo - min_side_s))
+                post = runs[cam][1] & (t <= min(lim, max(th_d + t_post, hi + min_side_s)))
                 if pre.sum() < 2 or post.sum() < 2 or np.ptp(t[pre]) < MIN_SPAN_S or np.ptp(t[post]) < MIN_SPAN_S:
                     continue                        # frames too close in time to give a velocity
                 fp = _segment_fit(t[pre] - th_d, Pd[d][pre], sig[pre])
@@ -408,9 +436,10 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         for v in vs:
             if v.theta is None:
                 continue
-            ok = v.good & np.isfinite(v.theta)
-            pre = _yaw_rate(v.t, v.theta, ok & (v.t < lo) & (v.t >= min(t_hit - t_pre, lo - min_side_s)), t_hit_draws, False, rng)
-            post = _yaw_rate(v.t, v.theta, ok & (v.t > hi) & (v.t <= min(lim, max(t_hit + t_post, hi + min_side_s))), t_hit_draws, True, rng)
+            ok = np.isfinite(v.theta)
+            rp, rq = runs.get(v.camera, (v.good & (v.t < lo + 1e-9), v.good & (v.t > hi - 1e-9)))
+            pre = _yaw_rate(v.t, v.theta, ok & rp & (v.t >= min(t_hit - t_pre, lo - min_side_s)), t_hit_draws, False, rng)
+            post = _yaw_rate(v.t, v.theta, ok & rq & (v.t <= min(lim, max(t_hit + t_post, hi + min_side_s))), t_hit_draws, True, rng)
             if pre is not None and post is not None:
                 om_pre.append(pre)
                 om_post.append(post)
@@ -427,6 +456,9 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
                 return mu, np.sqrt(var)
             mu0, s0 = comb(om_pre)
             mu1, s1 = comb(om_post)
+            # a robot's measured heading drifts by a few degrees as it crosses the floor (its sides show
+            # differently to the camera): a slope error that the fit's own residuals cannot see
+            s0, s1 = np.hypot(s0, YAW_RATE_SYS), np.hypot(s1, YAW_RATE_SYS)
             vel[slot]["wpre"] = rng.normal(mu0, s0, D)
             vel[slot]["wpost"] = rng.normal(mu1, s1, D)
 
@@ -460,6 +492,9 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             if np.isfinite(L) and np.isfinite(W):
                 I = r["k"] * m * (L ** 2 + W ** 2) / 12.0
                 ke_r = 0.5 * I * (v["wpost"] - v["wpre"]) ** 2
+                q[f"{tag}.d_ang_mom"] = Quantity(f"{tag}.d_ang_mom", "N m s", I * (v["wpost"] - v["wpre"]),
+                                                 notes="yaw angular momentum change, + counter-clockwise from above; "
+                                                       "yaw inertia from a wide prior")
                 q[f"{tag}.ke_rot_delivered"] = Quantity(f"{tag}.ke_rot_delivered", "J", ke_r,
                                                         notes="yaw inertia from a wide prior")
         if f"{tag}.ke_rot_delivered" in q:
