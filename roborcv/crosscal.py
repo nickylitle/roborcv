@@ -10,6 +10,7 @@ pixels (not floor metres, which exaggerate far-field error for low, grazing view
 from __future__ import annotations
 
 import numpy as np
+from scipy.ndimage import uniform_filter1d
 from scipy.optimize import least_squares
 
 from .camera import Calibration, backproject, project
@@ -221,49 +222,77 @@ def keep_mask(tr: TrackResult, status: np.ndarray, reach_s: float = 0.5) -> np.n
     return keep
 
 
-def video_lag(ref: TrackResult, other: TrackResult, max_lag_s: float = 2.5, fps: float = 60.0,
-              window_s: float = 40.0) -> tuple[float, float]:
+def video_lag(ref: TrackResult, other: TrackResult, max_lag_s: float = 2.5, fps: float = 60.0) -> tuple[float, float]:
     """How many seconds later than `ref` the `other` camera's video shows the same moment, from the share
     of the floor that changes in each frame (both cameras see the robots move and the arena lights
     switch). Camera videos of one fight can be offset by most of a second, and neither the audio nor
-    the file times say by how much. Estimated in windows; the median of the windows that line up
-    clearly, if they agree. Returns (lag, best peak correlation); lag is nan if no clear answer."""
+    the file times say by how much. Changes slower than half a second are filtered out first: the
+    lights flash in a rhythm, and on their own they line up at every flash. Returns (lag, how many
+    times the best match beats the best match more than 0.1 s away); lag is nan if none stands out."""
     if ref.motion is None or other.motion is None:
         return float("nan"), 0.0
     t0, t1 = max(ref.t[0], other.t[0]) + max_lag_s, min(ref.t[-1], other.t[-1]) - max_lag_s
     if t1 - t0 < 15.0:
         return float("nan"), 0.0
+    grid = np.arange(t0, t1, 1.0 / fps)
     n = int(max_lag_s * fps)
-    lags, peaks = [], []
-    starts = np.arange(t0, max(t1 - window_s, t0) + 1e-9, window_s / 2)
-    for w0 in starts:
-        grid = np.arange(w0, min(w0 + window_s, t1), 1.0 / fps)
-        if len(grid) < 10 * fps:
-            continue
 
-        def norm(tr):
-            m = np.interp(grid, tr.t, np.nan_to_num(tr.motion, nan=float(np.nanmedian(tr.motion))))
-            m = np.clip(m, None, np.percentile(m, 99.5))
-            return (m - m.mean()) / (m.std() + 1e-12)
+    def norm(tr):
+        m = np.interp(grid, tr.t, np.nan_to_num(tr.motion, nan=float(np.nanmedian(tr.motion))))
+        m = np.clip(m, None, np.percentile(m, 99.5))
+        m = m - uniform_filter1d(m, int(0.5 * fps))
+        return (m - m.mean()) / (m.std() + 1e-12)
 
-        a, b = norm(ref), norm(other)
-        c = np.array([np.mean(a[max(0, k):len(a) + min(0, k)] * b[max(0, -k):len(b) - max(0, k)])
-                      for k in range(-n, n + 1)])
-        k = int(np.argmax(c))
-        far = np.abs(np.arange(-n, n + 1) - (k - n)) > 0.5 * fps
-        if c[k] < 0.25 or c[k] < 1.3 * max(float(c[far].max()), 0.0):
-            continue
-        sub = 0.0
-        if 0 < k < len(c) - 1:
-            den = c[k - 1] - 2 * c[k] + c[k + 1]
-            sub = 0.5 * (c[k - 1] - c[k + 1]) / den if den < 0 else 0.0
-        # c at shift k-n compares a(t + (k-n)/fps) with b(t): a positive shift means `other` runs ahead
-        lags.append(-(k - n + sub) / fps)
-        peaks.append(float(c[k]))
-    if not lags:
-        return float("nan"), 0.0
-    lags = np.array(lags)
-    lag = float(np.median(lags))
-    if np.sum(np.abs(lags - lag) <= 0.05) < max(1, 0.5 * len(lags)):
-        return float("nan"), max(peaks)                 # windows disagree: no single offset
-    return lag, max(peaks)
+    a, b = norm(ref), norm(other)
+    c = np.array([np.mean(a[max(0, k):len(a) + min(0, k)] * b[max(0, -k):len(b) - max(0, k)])
+                  for k in range(-n, n + 1)])
+    k = int(np.argmax(c))
+    ratio = float(c[k] / max(float(c[np.abs(np.arange(-n, n + 1) - (k - n)) > 0.1 * fps].max()), 1e-9))
+    if c[k] < 4.0 / np.sqrt(len(a)) or ratio < 1.5:
+        return float("nan"), ratio
+    sub = 0.0
+    if 0 < k < len(c) - 1:
+        den = c[k - 1] - 2 * c[k] + c[k + 1]
+        sub = 0.5 * (c[k - 1] - c[k + 1]) / den if den < 0 else 0.0
+    # c at shift k-n compares a(t + (k-n)/fps) with b(t): a positive shift means `other` runs ahead
+    return -(k - n + sub) / fps, ratio
+
+
+def sync_offsets(tracks: dict[str, TrackResult], anchor: str, fps: float = 60.0) -> tuple[dict[str, float], list[str]]:
+    """Every camera's video lag against the anchor, solved from all camera pairs at once (least squares
+    weighted by match strength). A pair more than two frames off the solution is dropped and the rest
+    solved again, so one bad match cannot shift a camera, and a camera whose own match with the anchor
+    is weak is tied in through the others. nan where no pair ties a camera to the anchor."""
+    cams = [anchor] + [c for c in tracks if c != anchor]
+    pairs = []
+    for i in range(len(cams)):
+        for j in range(i + 1, len(cams)):
+            lag, q = video_lag(tracks[cams[i]], tracks[cams[j]], fps=fps)
+            if np.isfinite(lag):
+                pairs.append((i, j, lag, q))
+    notes, x = [], np.full(len(cams), np.nan)
+    for _ in range(2):
+        tied, grew = {0}, True
+        while grew:
+            grew = False
+            for i, j, *_ in pairs:
+                if (i in tied) != (j in tied):
+                    tied |= {i, j}
+                    grew = True
+        cols = sorted(tied - {0})
+        x[:] = np.nan
+        x[0] = 0.0
+        use = [p for p in pairs if p[0] in tied]
+        if cols and use:
+            A = np.zeros((len(use), len(cams)))
+            for r, (i, j, _, q) in enumerate(use):
+                A[r, i], A[r, j] = -np.sqrt(q), np.sqrt(q)
+            y = np.array([lag * np.sqrt(q) for _, _, lag, q in use])
+            x[cols] = np.linalg.lstsq(A[:, cols], y, rcond=None)[0]
+        bad = [p for p in use if abs(x[p[1]] - x[p[0]] - p[2]) > 2.0 / fps]
+        if not bad:
+            break
+        notes += [f"{cams[i]} vs {cams[j]}: sync match {lag:+.2f} s disagrees with the other cameras, not used"
+                  for i, j, lag, _ in bad]
+        pairs = [p for p in pairs if p not in bad]
+    return {c: float(x[k]) for k, c in enumerate(cams)}, notes

@@ -324,7 +324,7 @@ def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inli
     and it is dropped if its geometry still disagrees. Then every camera, the anchor included, keeps
     only robot positions that another camera confirms (crosscal.consensus): wall rails, the house bot,
     debris and bad merge splits are seen by one camera at a time, so they fall out."""
-    from .crosscal import cross_check, video_lag
+    from .crosscal import cross_check, sync_offsets
     from .identity import contact_segments
     cams = list(out.tracks)
     anchor = pick_anchor(cams, {c: out.tracks[c].meta["calib"] for c in cams}, out.tracks)
@@ -332,18 +332,19 @@ def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inli
     A = out.tracks[anchor]
     # camera videos of one fight are offset by up to a second (neither audio nor file times show it):
     # put every camera on the anchor's clock first, from the floor motion both cameras see
+    lags, sync_notes = sync_offsets(out.tracks, anchor)
+    out.notes += sync_notes
     for c in cams:
         if c == anchor:
             continue
-        lag, peak = video_lag(A, out.tracks[c])
+        lag = lags[c]
         if np.isfinite(lag):
             out.tracks[c].t = out.tracks[c].t - lag
             out.tracks[c].meta["video_lag_s"] = lag
             if abs(lag) > 0.02:
-                out.notes.append(f"{c}: video runs {lag:+.2f} s against {anchor}; moved onto its clock "
-                                 f"(motion match {peak:.2f})")
+                out.notes.append(f"{c}: video runs {lag:+.2f} s against {anchor}; moved onto its clock")
         else:
-            out.notes.append(f"{c}: video sync with {anchor} not measurable (motion match {peak:.2f}); clocks taken as given")
+            out.notes.append(f"{c}: video sync with {anchor} not measurable from floor motion; clocks taken as given")
     cal_a = A.meta["calib"]
     checks = {}
     for c in cams:

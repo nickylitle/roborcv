@@ -230,3 +230,21 @@ def test_stopped_robot_keeps_its_track(whole_fight_bg, same_look):
                 n_seen += s == 0
     if whole_fight_bg:
         assert n_seen > 0.8 * len(rows)       # and found again against the whole-fight background
+
+
+def test_video_sync_through_light_rhythm():
+    """Camera videos offset by most of a second are put on one clock from floor motion, even when the
+    arena lights flash in a rhythm (which on its own lines up at every flash)."""
+    from types import SimpleNamespace
+    from roborcv.crosscal import sync_offsets
+    rng = np.random.default_rng(3)
+    fps = 59.94
+    T = np.arange(0.0, 120.0, 1 / fps)
+    bursts = np.convolve(rng.exponential(1.0, len(T)) * (rng.random(len(T)) < 0.02), np.ones(5), "same")
+    lights = 0.6 * (np.sin(2 * np.pi * T / 0.35) > 0.9) + 0.5 * (np.sin(2 * np.pi * T / 40.0) + 1)
+    truth = {"A": 0.0, "B": 0.77, "C": 0.84, "D": 0.86}
+    tracks = {k: SimpleNamespace(t=T, motion=np.interp(T - lag, T, bursts + lights) + 0.05 * rng.random(len(T)))
+              for k, lag in truth.items()}
+    lags, _ = sync_offsets(tracks, "A", fps=fps)
+    for k, lag in truth.items():
+        assert abs(lags[k] - lag) < 1.5 / fps, (k, lags[k], lag)
