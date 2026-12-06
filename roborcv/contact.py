@@ -113,6 +113,8 @@ def _observe(view: ViewWindow, i: int, poses: list, sizes) -> _Obs | None:
     pad = max(6.0, 0.35 * float((hi - lo).max()))
     a = np.maximum(np.floor(lo - pad).astype(int) - (x0, y0), 0)
     b = np.minimum(np.ceil(hi + pad).astype(int) - (x0, y0), (m.shape[1], m.shape[0]))
+    if max(m.shape) <= 2 * N_PX:          # a small ROI is taken whole: a robot lost from its box can be found again
+        a, b = np.zeros(2, int), np.array([m.shape[1], m.shape[0]])
     if (b - a).min() < 8:
         return None
     s = int(np.ceil((b - a).max() / N_PX))
@@ -229,30 +231,63 @@ def _calibration_shift(ob: _Obs, x: np.ndarray, sizes) -> tuple[np.ndarray, np.n
     A = np.zeros((6, 9))
     for k in range(2):
         X = np.r_[x[3 * k:3 * k + 2], sizes[k][2] / 2][None]
-        P = backproject(np.r_[cal.theta + np.diag(sd), cal.theta - np.diag(sd)], cal.to_image(X), X[0, 2], cal.cx, cal.cy)
-        A[3 * k:3 * k + 2] = ((P[:9, 0, :2] - P[9:, 0, :2]) / 2).T
+        # a small step: a wide spread in focal length and height that cancel on the floor must cancel here
+        P = backproject(np.r_[cal.theta + 0.01 * np.diag(sd), cal.theta - 0.01 * np.diag(sd)], cal.to_image(X), X[0, 2],
+                        cal.cx, cal.cy)
+        A[3 * k:3 * k + 2] = ((P[:9, 0, :2] - P[9:, 0, :2]) / 0.02).T
     return A, cal.cov / np.maximum(np.outer(sd, sd), 1e-300)
 
 
-def _blob_start(obs: list, prev: np.ndarray, sizes) -> np.ndarray | None:
-    """Where the highest camera shows two separate blobs, their centres on the floor, each given to the
-    robot it is nearer to: a start for the fit that does not depend on the last step."""
+def _on_floor(ob: _Obs, ij: np.ndarray, z: float) -> np.ndarray:
+    """Floor position (at height z) under a point (x, y) of the reduced window."""
+    return ob.cal.to_floor(((np.asarray(ij, float) + 0.5) * ob.s - 0.5 + (ob.x0, ob.y0))[None], z)[0, :2]
+
+
+def _centroid(w: np.ndarray) -> np.ndarray:
+    ii, jj = np.indices(w.shape)
+    return np.array([(w * jj).sum(), (w * ii).sum()]) / w.sum()
+
+
+def _fresh_starts(obs: list, prev: np.ndarray, sizes) -> list:
+    """Starts for the fit that do not depend on the last step, from the highest camera: where the colour
+    map puts each robot, and where two separate blobs lie (each given to the robot it is nearer to)."""
     ob = max(obs, key=lambda o: o.cal.center[2])
+    out = []
+    if ob.Q is not None:
+        w = [np.clip(ob.Q, 0, None), np.clip(-ob.Q, 0, None)]
+        if min(float(v.sum()) for v in w) > 4:
+            P = [_on_floor(ob, _centroid(w[k]), sizes[k][2] / 2) for k in range(2)]
+            out.append(np.r_[P[0], prev[2], P[1], prev[5]])
     n, _, st, cen = cv2.connectedComponentsWithStats((ob.M > 0.5).astype(np.uint8), connectivity=8)
-    if n < 3:
-        return None
-    big = np.argsort(st[1:, cv2.CC_STAT_AREA])[::-1][:2] + 1
-    if st[big[1], cv2.CC_STAT_AREA] < 0.25 * st[big[0], cv2.CC_STAT_AREA]:
-        return None
-    uv = (cen[big] + 0.5) * ob.s - 0.5 + (ob.x0, ob.y0)
-    z = 0.25 * (sizes[0][2] + sizes[1][2])
-    P = ob.cal.to_floor(uv, z)[:, :2]
-    if not np.isfinite(P).all():
-        return None
-    was = np.stack([prev[0:2], prev[3:5]])
-    if np.linalg.norm(P - was, axis=1).sum() > np.linalg.norm(P[::-1] - was, axis=1).sum():
-        P = P[::-1]
-    return np.r_[P[0], prev[2], P[1], prev[5]]
+    if n >= 3:
+        big = np.argsort(st[1:, cv2.CC_STAT_AREA])[::-1][:2] + 1
+        if st[big[1], cv2.CC_STAT_AREA] >= 0.25 * st[big[0], cv2.CC_STAT_AREA]:
+            P = np.array([_on_floor(ob, c, 0.25 * (sizes[0][2] + sizes[1][2])) for c in cen[big]])
+            was = np.stack([prev[0:2], prev[3:5]])
+            if np.linalg.norm(P - was, axis=1).sum() > np.linalg.norm(P[::-1] - was, axis=1).sum():
+                P = P[::-1]
+            out.append(np.r_[P[0], prev[2], P[1], prev[5]])
+    return [x for x in out if np.isfinite(x).all()]
+
+
+def _support(obs: list, x: np.ndarray, sizes):
+    """Share of each robot's silhouette that lies on foreground (0 if no view shows the box), how far
+    the colour map sides with each robot over the foreground in its box (1 surely its own, -1 surely
+    the other's, nan without a colour map), and the foreground neither box explains in the view with
+    most of it."""
+    on, area, col, lit, left = np.zeros(2), np.zeros(2), np.zeros(2), np.zeros(2), (0.0, None, None)
+    for ob in obs:
+        S = [_render(ob, x[3 * k:3 * k + 3], sizes[k]) for k in range(2)]
+        for k in range(2):
+            on[k] += float((S[k] * ob.M).sum())
+            area[k] += float(S[k].sum())
+            if ob.Q is not None:
+                col[k] += (1 - 2 * k) * float((S[k] * (1 - S[1 - k]) * ob.Q).sum())
+                lit[k] += float((S[k] * (1 - S[1 - k]) * ob.M).sum())
+        un = ob.M * (1 - S[0]) * (1 - S[1])
+        if un.sum() > left[0]:
+            left = (float(un.sum()), un, ob)
+    return on / np.maximum(area, 1.0), np.where(lit > 0, col / np.maximum(lit, 1e-9), np.nan), left[1], left[2]
 
 
 def _groups(views: list, t_out) -> list:
@@ -295,13 +330,25 @@ def _fit_group(views, group, starts: list, sizes, size_cov=None):
         return None
     cache: dict = {}
     fun = lambda x: _residuals(obs, x, sizes, cache)
-    b = _blob_start(obs, starts[0], sizes)
-    starts = starts + ([b] if b is not None else [])
+    starts = starts + _fresh_starts(obs, starts[0], sizes)
     order = np.argsort([float((lambda r: r @ r)(fun(s))) for s in starts])
     h, mpp = _steps(obs, starts[order[0]], sizes)
     x, r = _lm(fun, starts[order[0]], h)
+    # a box standing on bare floor while foreground lies unexplained has lost its robot: move it there
+    for k in range(2):
+        seen, _, left, ob = _support(obs, x, sizes)
+        if seen[k] < 0.35 and left is not None and left.sum() > 0.3 * ob.M.sum() * min(1.0, sizes[k][0] * sizes[k][1] / (sizes[1 - k][0] * sizes[1 - k][1])) / 2:
+            x2 = x.copy()
+            x2[3 * k:3 * k + 2] = _on_floor(ob, _centroid(left), sizes[k][2] / 2)
+            if np.isfinite(x2).all():
+                x2, r2 = _lm(fun, x2, h)
+                if r2 @ r2 < r @ r:
+                    x, r = x2, r2
     ts = np.array([o.t for o in obs])
-    fit = dict(x=x, obs=obs, t=float(ts.mean()), ok=True)
+    # two boxes standing half inside each other explain one robot's blob twice (or one robot is on top
+    # of the other, which a box on the floor cannot describe)
+    apart = np.linalg.norm(x[0:2] - x[3:5]) > 0.45 * (min(sizes[0][:2]) + min(sizes[1][:2]))
+    fit = dict(x=x, obs=obs, t=float(ts.mean()), ok=bool(apart))
     if size_cov is None:
         return fit
     for k in order[1:]:
@@ -314,6 +361,9 @@ def _fit_group(views, group, starts: list, sizes, size_cov=None):
             break
     J = _jac(fun, x, h)
     cov, Hi = _sandwich(J, r, _cells(obs), 1 / np.array([1.0, 1.0, np.pi] * 2) ** 2)
+    # the sandwich is blind to a pose no pixel depends on (a box outside every window): there the plain
+    # s^2 (J'J)^-1, negligible otherwise, is what says so
+    cov += Hi * float(r @ r) / len(r)
     n = np.cumsum([0] + [o.M.size * (2 if o.Q is not None else 1) for o in obs])
     per_view = [J[a:b].T @ J[a:b] for a, b in zip(n[:-1], n[1:])]
     # the group's time: frame times weighted by what each view tells about position, and how far each
@@ -329,11 +379,12 @@ def _fit_group(views, group, starts: list, sizes, size_cov=None):
     Js = _jac(lambda ls: _residuals(obs, x, np.exp(ls).reshape(2, 3), cache), np.log(sizes).ravel(), np.full(6, 0.03))
     D = Hi @ J.T @ Js
     sys += D @ size_cov @ D.T
+    cal = np.zeros((6, 6))
     for ob, P in zip(obs, per_view):
         A, R = _calibration_shift(ob, x, sizes)
-        sys += Hi @ P @ A @ R @ A.T @ P.T @ Hi.T
+        cal += Hi @ P @ A @ R @ A.T @ P.T @ Hi.T
     area = sum(float(o.M.sum()) for o in obs)
-    fit.update(x=x, t=t, lag=lag, cov=cov, sys=sys, miss=float(r @ r) / max(area, 1.0))
+    fit.update(x=x, t=t, lag=lag, cov=cov, sys=sys, cal=cal, seen=_support(obs, x, sizes)[0], colour=_support(obs, x, sizes)[1], miss=float(r @ r) / max(area, 1.0))
     return fit
 
 
@@ -396,6 +447,7 @@ def _sweep(views, groups, start_at: int, starts0: list, sizes, size_cov=None, se
 def _result(fits: list, sizes: np.ndarray) -> dict:
     get = lambda key, shape: np.array([f[key] for f in fits]).reshape((len(fits),) + shape)
     t, X, cov, sys, miss = get("t", ()), get("x", (6,)), get("cov", (6, 6)), get("sys", (6, 6)), get("miss", ())
+    cal, seen, colour = get("cal", (6, 6)), get("seen", (2,)), get("colour", (2,))
     # rough speeds, only to size the time-skew term of the covariance: the faster of the two one-sided
     # differences, so that a step next to the impact is not averaged away
     V = np.zeros_like(X)
@@ -412,9 +464,9 @@ def _result(fits: list, sizes: np.ndarray) -> dict:
     for k in range(2):
         i = slice(3 * k, 3 * k + 2)
         sd = np.sqrt(np.linalg.eigvalsh(cov[:, i, i] + sys[:, i, i])[:, -1])
-        out["robots"].append(dict(xy=X[:, i], xy_cov=cov[:, i, i], xy_sys=sys[:, i, i],
+        out["robots"].append(dict(xy=X[:, i], xy_cov=cov[:, i, i], xy_sys=sys[:, i, i], xy_cal=cal[:, i, i],
                                   yaw=np.unwrap(2 * X[:, 3 * k + 2]) / 2,      # a box's heading is known up to half a turn
-                                  yaw_sd=np.sqrt(cov[:, 3 * k + 2, 3 * k + 2]), ok=good & (sd < OK_SD)))
+                                  yaw_sd=np.sqrt(cov[:, 3 * k + 2, 3 * k + 2]), ok=good & (sd < OK_SD) & (seen[:, k] > 0.5) & ~(colour[:, k] < 0.05)))
     return out
 
 
@@ -427,14 +479,17 @@ def resolve_contact(views: list, robots: tuple, t_out: np.ndarray | None = None,
 
     Returns {"t": (n,) times, "n_views": (n,) views used, "sizes": (2, 3) box sizes used, "miss": (n,)
     squared misfit per foreground pixel, "robots": [per robot dict(xy (n, 2), xy_cov (n, 2, 2),
-    xy_sys (n, 2, 2), yaw (n,), yaw_sd (n,), ok (n,))]}.
+    xy_sys (n, 2, 2), xy_cal (n, 2, 2), yaw (n,), yaw_sd (n,), ok (n,))]}.
     xy_cov is the error of each time on its own: the estimates at different times share nothing but
     their starting guess, so a velocity can be fitted through them on each side of an impact, weighted
-    by xy_cov. xy_sys is what shifts all times of the window much alike (calibration, box size, mask
-    edges): it hardly touches a velocity change, but belongs in the error of a position.
-    yaw is the box's long axis, known up to half a turn. ok is false where two different answers
-    explain the masks about equally well, where the fit does not explain them, or where the position
-    is worse than OK_SD; xy is still given there."""
+    by xy_cov. xy_sys (box size, mask edges) and xy_cal (the cameras' calibration covariance) shift
+    all times of the window much alike: they hardly touch a velocity change, but belong in the error
+    of a position. hits.fit_hit draws calibrations itself, so xy_cal is kept apart.
+    yaw is the box's long axis, known up to half a turn (a quarter turn for a near-square robot).
+    ok is false where two different answers explain the masks about equally well, where the fit does
+    not explain them, where less than half of the box lies on foreground (a robot in the air, out of
+    the ROI or hidden), where the colour map does not side with the robot over its box, where the two boxes stand inside each other, or where the position (xy_cov +
+    xy_sys) is worse than OK_SD; xy is still given there."""
     sizes = np.array([[r.L, r.W, r.h] for r in robots], float)
     groups = _groups(views, t_out)
     if not groups:

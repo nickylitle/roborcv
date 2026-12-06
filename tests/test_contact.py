@@ -130,12 +130,12 @@ def _solved(seed: int, colour: bool):
 
 
 def _errors(robots, res):
-    """Per robot: position error (n, 2), error in units of its sd (statistical and shared together),
+    """Per robot: position error (n, 2), error in units of its sd (xy_cov + xy_sys + xy_cal),
     and whether the robots are within touching distance (merged in the picture) at each time."""
     truth = [r.state(res["t"], 0.0)[0] for r in robots]
     touching = np.linalg.norm(truth[0] - truth[1], axis=1) < 0.5 * (robots[0].L + robots[1].L) + 0.15
     e = [res["robots"][k]["xy"] - truth[k] for k in range(2)]
-    z = [np.sqrt(np.einsum("ni,nij,nj->n", e[k], np.linalg.inv(res["robots"][k]["xy_cov"] + res["robots"][k]["xy_sys"]), e[k]))
+    z = [np.sqrt(np.einsum("ni,nij,nj->n", e[k], np.linalg.inv(sum(res["robots"][k][c] for c in ("xy_cov", "xy_sys", "xy_cal"))), e[k]))
          for k in range(2)]
     return np.array(e), np.array(z), touching
 
@@ -184,7 +184,7 @@ def test_same_colour_robots_are_separated_by_shape_and_geometry():
 
 
 def test_uncertainties_are_honest():
-    """Errors in units of the stated sd (xy_cov + xy_sys), all frames of five windows. For a 2-d error
+    """Errors in units of the stated sd (xy_cov + xy_sys + xy_cal), all frames of five windows. For a 2-d error
     half should fall within 1.18 sd and 95% within 2.45; a little cautious is fine, bold is not."""
     z = np.concatenate([_errors(*_solved(seed, colour))[1].ravel() for seed, colour in
                         ((0, True), (1, True), (2, True), (0, False), (1, False))])
@@ -247,7 +247,7 @@ def test_one_camera_alone_is_usable_and_says_what_it_cannot_see():
     robots = _impact(5, (RED, RED), along=0.1)
     low = resolve_contact(_views(robots, use=(2,), colour=False, seed=5), _priors(robots, 5))
     e, z, touching = _errors(robots, low)
-    sd = lambda res, k: np.sqrt(np.trace(res["robots"][k]["xy_cov"] + res["robots"][k]["xy_sys"], axis1=1, axis2=2))
+    sd = lambda res, k: np.sqrt(np.trace(sum(res["robots"][k][c] for c in ("xy_cov", "xy_sys", "xy_cal")), axis1=1, axis2=2))
     d = np.linalg.norm(e, axis=2)
     print(f"Red-Low alone, robots in line: near robot median error {1e3 * np.median(d[0, touching]):.0f} mm "
           f"(sd {1e3 * np.median(sd(low, 0)[touching]):.0f}), ok {low['robots'][0]['ok'][touching].mean():.2f}; far robot "
