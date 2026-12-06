@@ -60,7 +60,7 @@ class ViewTrack:
     sync_sd_s: float = 0.004
     readout_max_s: float = 0.015  # |rolling-shutter readout| bound; sign unknown unless readout_sign set
     readout_sign: int = 0         # +1 top-to-bottom known, -1 reversed, 0 unknown
-    px_sd: float = 1.0            # centroid noise in pixels (replaced by residual estimate)
+    px_sd: Any = 1.0              # centroid noise in pixels, one number or one per frame (scaled by residuals)
     theta: np.ndarray | None = None   # (n,) floor-plane heading (rad, unwrapped, NaN where not confident)
 
 
@@ -307,8 +307,9 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             mpp = _metres_per_px(v.calib, v.uv, h_nom)
             pre = v.good & (v.t < lo) & (v.t >= min(t_hit - t_pre, lo - min_side_s))
             post = v.good & (v.t > hi) & (v.t <= min(lim, max(t_hit + t_post, hi + min_side_s)))
-            fp = _segment_fit(v.t[pre] - t_hit, P[pre], v.px_sd * mpp[pre])
-            fq = _segment_fit(v.t[post] - t_hit, P[post], v.px_sd * mpp[post])
+            sig = v.px_sd * mpp                  # px_sd: one number, or one per frame
+            fp = _segment_fit(v.t[pre] - t_hit, P[pre], sig[pre])
+            fq = _segment_fit(v.t[post] - t_hit, P[post], sig[post])
             if fp and fq:
                 cov_b = lambda f: f["cov_unit"][1, 1] * max(1.0, f["chi2"] / max(f["dof"], 1))
                 dv = fq["coef"][1] - fp["coef"][1]
