@@ -399,6 +399,20 @@ camera is dropped (19% agreement) and Overhead loses Grandeur near both contacts
 and colour learning for robots that meet at once are what limit these fights. Pooled with
 `roborcv_data/stats/ufights.py`.
 
+### 11. Driving behaviour per robot (7 to 8 Dec; first version)
+
+`roborcv/behaviour.py` and `scripts/driving_stats.py` turn every processed fight's best high-camera track
+into per-robot driving numbers (speed, share of time driving at the opponent, time near it, wall use,
+cage-centre control, facing, and per hit: who drove in, run-in speed, where the opponent sat off the
+front, pinned at a wall). Output `roborcv_data/stats/driving.csv` and `driving_hits.csv`. A fight won by
+KO, TKO or tap-out is measured only up to the loser's last drive (`last_driven`), so a dead robot does not
+read as a slow driver. First 17 fights: winners spend more time driving at the opponent (34% against 23%
+of the time, higher in 13 of 15 fights). Limits: about half of each fight is clean track (contacts are
+merged blobs), heading fronts are missing for many robots (undercutters worst), and the horizontal
+spinners' attack angles (opponent 77 deg off the front) may be a front-finding artefact: check against
+overlays before use. Wanted from the pipeline: the fight's own refitted calibration and contact-resolved
+positions in the export, and how each front was decided.
+
 ## Gold set
 
 `gold/larg_supernova/`: 520 blind labels and a hand-checked overhead track for Larg v Supernova, with
