@@ -101,8 +101,13 @@ Gold set check: at 20.0 and 20.5 s Larg is labelled airborne ("edge-on mid-flip"
 real flip, only not a 3.25 m one. At 14.0 s the gold set has no Larg crop (the overhead lost it), and
 at 13.0 and 13.5 s Larg is "half outside camera view": it neither confirms nor rules out the 1 m throw.
 At 22.49 s Larg is "not airborne, forks on Supernova's front frame": a 1 m arc the replay finds at
-22.37 s (4 readings, kept out by the gate) is doubtful. Job `c0-overlay-larg-13s` (ceiling view,
-13.2 to 14.8 s) is queued to settle 13.5 s by eye.
+22.37 s (4 readings, kept out by the gate) is doubtful.
+
+13.5 s checked by eye on the ceiling view (`outbox/c0-overlay-larg-13s`): Larg leaves the floor right
+after the hit, is against the far glass by 13.65 s, tumbles near its top at 13.9 to 14.1 s and lands
+at about 14.42 s. About 0.87 s in the air (frames read 0.067 s apart) gives about 4.3 m/s and a 0.9 m
+top; the fit's 4.7 [4.3, 5.9] m/s and 1.0 m hold it. The low cameras missed the landing, which would
+have narrowed the interval.
 
 ### 3. 3 lb cage 2 low cameras are not calibrated
 
