@@ -421,8 +421,9 @@ result decides it.
     builds the per-robot weapon table and the per-fight owners from the `weapon_owners` table, and
     `refresh.py` runs it in place of `weapon_owners.py`. Five refits are queued through the batch
     (`r1l-owners`, `r4-owners`, `s-owners`, `sl-owners`, `zz-owners`). At 446 fights: 47 tones owned at
-    p > 0.9, 271 given a weapon, 102 robots. Speeds per family are still too thin and octave-confused
-    to design from (a hammer reads 25,900 rpm-equivalent).
+    p > 0.9, 271 given a weapon, 102 robots. Speeds per family are still too thin to design from (8
+    robots at 3 lb). A tone is whatever spins: for a geared weapon or a hammer it is likely the motor
+    (Termination Shock, a 3 lb hammer, reads 25,900 rpm-equivalent: a plausible motor speed).
 
 ### 5. Weapon tones split by an octave
 
