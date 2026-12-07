@@ -705,11 +705,15 @@ def _contact_prep(views, wins: list[dict], swaps, out: "FightResult", wc: int, z
 
 
 def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], out: "FightResult", wc: int,
-                    z: float, R: dict | None = None) -> tuple[float, float] | None:
+                    z: float, R: dict | None = None) -> tuple[float, float, float] | None:
     """Both robots' floor positions through the contact, from every camera's hit window at once
     (contact.py), added to the hit as one more view per robot. With them the impact is where the robots'
-    boxes first touch, not where they part again: returns that gap, or None to keep the old one.
-    R: the resolver's answer when it was already worked out (in another process)."""
+    boxes first touch, and the after-hit segment starts where the boxes are apart again: robots often stay
+    touching 0.1 to 0.25 s with the weapon exchange inside (Larg v Supernova: 7 of 11 contacts), and frames
+    still in contact are not the hit's result. A contact too long for one impact is a shove after the hit,
+    whose result shows from first touch on: there the after-hit segment starts at first touch. Returns
+    (last apart before the touch, where the after-hit segment starts, first touch), or None to keep the
+    old gap. R: the resolver's answer when it was already worked out (in another process)."""
     from .contact import resolve_contact
 
     def why(reason: str) -> None:            # the hit keeps its old gap; the note says what stopped this
@@ -780,7 +784,25 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
     near = (t < t[k]) & (sep < 0.3 * float(np.mean(sizes[:, 0])))
     for s in range(2):
         views[s][-1].good[near] = False
-    return (lo, float(t[k]))
+    return (lo, after_contact(t, sep, ok, float(t[k]), lo, float(gap[1])), float(t[k]))
+
+
+def after_contact(t: np.ndarray, sep: np.ndarray, ok: np.ndarray, t_touch: float, lo: float, t_end: float,
+                  max_contact_s: float = 0.35) -> float:
+    """Where a hit's after-hit segment starts, given the box gap sep (m) at the resolver's times t: the
+    first sure time after the touch with the boxes apart again, or the tracker's own contact end t_end when
+    the resolver never sees them part. A contact longer than max_contact_s (fit_hit's limit for one
+    impact) is a shove after the hit, whose result shows from first touch on: the segment starts there."""
+    part = np.flatnonzero(ok & (t > t_touch) & (sep >= 0.02))
+    hi = float(t[part[0]]) if part.size else max(t_end, t_touch)
+    return t_touch if hi - lo > max_contact_s else hi
+
+
+def touch_time(gap: tuple[float, float], touch: tuple[float, float, float]) -> tuple[float, float]:
+    """The impact time through_contact found, as the (mean, sd) fit_hit draws it from: evenly between the
+    last frame the boxes were apart and the first they touched."""
+    a, b = gap[0], touch[2]
+    return 0.5 * (a + b), max(b - a, 1e-3) / np.sqrt(12)
 
 
 def _box_gap(p0, yaw0, s0, p1, yaw1, s1) -> float:
@@ -1540,7 +1562,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     touch = through_contact(views, wins, swaps, gap, out, wc, z_nom, R=resolved.get(i))
                 except Exception as e:  # noqa: BLE001
                     out.notes.append(f"contact at {c['t']:.2f} s not resolved ({e})")
-            gap = touch or gap
+            gap = touch[:2] if touch else gap
             launch = [np.nan, np.nan]
             for a_, b_, sl_, peak_, _ in lifted:      # lift right after the hit, seen by two low cameras
                 if c["t"] - 0.3 <= a_ <= c["t"] + 0.8:
@@ -1571,7 +1593,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             heights = [bottom_heights(list(out.witnesses.values()), sl_, gap[0] - 0.5, gap[1] + 1.5)
                        if out.witnesses else None for sl_ in range(2)]
             jobs.append((views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs, out.heights, launch, heights,
-                         s.n_draws, (s.seed, i), out.anchor, (click.t, click.sd) if timed else None))
+                         s.n_draws, (s.seed, i), out.anchor, (click.t, click.sd) if timed else
+                         touch_time(gap, touch) if touch else None))
         fits = run_parallel(_fit_job, jobs)
         for (c, views, gap, touch, contact_s, launch), click, fit in zip(ready, clicks, fits):
             if isinstance(fit, Exception):
@@ -1584,7 +1607,9 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     flags.append(f"{rec.names[sl_]} thrown {fl_['peak']:.2f} m up (launch speed "
                                  f"{np.median(fl_['v0']):.1f} m/s from {fl_['n_air']} heights in the air): measured in 3-D")
             if touch:
-                flags.append("measured through the contact, at first touch")
+                flags.append("measured through the contact, at first touch" + (
+                    f", after-hit from when the robots parted ({touch[1] - touch[2]:.2f} s later)"
+                    if touch[1] > touch[2] else ""))
             if timed:
                 flags.append(f"impact time from the audio click: {click.t:.3f} s (sd {1000 * click.sd:.0f} ms)")
             p_id = identity_risk(ref, c["t"])

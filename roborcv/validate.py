@@ -65,7 +65,7 @@ def run_contact_trial(seed: int, weight_class: int = 12, push_s: float = 0.6, wi
     resolved through the contact from every camera at once and the impact put where their boxes touch."""
     from types import SimpleNamespace
     from .camera import camera_center
-    from .pipeline import ContactGrab, through_contact
+    from .pipeline import ContactGrab, through_contact, touch_time
     rng = np.random.default_rng(seed)
     floor = (2.4384, 2.4384) if weight_class == 3 else (4.8768, 4.8768)
     robots, truth = synth.random_push_hit_scenario(rng, floor, weight_class, push_s)
@@ -94,10 +94,13 @@ def run_contact_trial(seed: int, weight_class: int = 12, push_s: float = 0.6, wi
             wins.append(w)
     gap = contact_gap(views, 0.0)
     swaps = harmonize_identities(views, [gap[0], gap[1]], z=z)
+    t_impact = None
     if contact and wins:
         out = SimpleNamespace(anchor=views[0][0].camera, tracks={}, heights=np.full(2, np.nan))
-        gap = through_contact(views, wins, swaps, gap, out, weight_class, z) or gap
-    hr = fit_hit(views, 0.0, gap, weight_class, floor, 0.0127, n_draws=n_draws, rng=rng)
+        touch = through_contact(views, wins, swaps, gap, out, weight_class, z)
+        if touch:
+            gap, t_impact = touch[:2], touch_time(touch[:2], touch)
+    hr = fit_hit(views, 0.0, gap, weight_class, floor, 0.0127, n_draws=n_draws, rng=rng, t_impact=t_impact)
     out = {"seed": seed, "gap": gap, "truth": truth, "valid": hr.diagnostics.get("valid", True),
            "flags": hr.diagnostics.get("flags", []), "per_view": hr.per_view}
     for qn in QUANTITIES:

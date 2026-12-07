@@ -1279,3 +1279,18 @@ def test_overlay_fills_a_blurred_fast_robots_heading_from_its_travel():
     assert np.allclose(np.cos(out[rev, 0]), 1, atol=1e-6)               # reversing: still points at the front
     assert np.isnan(out[t > 2.8, 0]).all()                              # too slow, and over 1 s from a reading
     assert np.isnan(out[:, 1]).all()                                     # never read: no front to keep
+
+
+def test_hit_after_segment_starts_when_the_robots_part_unless_it_is_a_shove():
+    """Robots often stay touching a while with the weapon exchange inside (Larg v Supernova 70.79 s: touch at
+    70.70 s, apart at 70.87 s): frames still in contact are not the hit's result, so the after-hit fit starts
+    when the boxes part. A contact too long for one impact is a shove after the hit: it starts at first touch."""
+    from roborcv.pipeline import after_contact
+    t = np.round(np.arange(70.437, 71.11, 1 / 30), 3)
+    sep = np.interp(t, [70.437, 70.703, 70.77, 70.87, 71.1], [0.7, 0.015, -0.047, 0.20, 1.4])
+    ok = np.ones(len(t), bool)
+    ok[(t > 70.79) & (t < 70.85)] = False                         # blurred at the weapon strike: not sure
+    hi = after_contact(t, sep, ok, 70.703, 70.67, 70.87)
+    assert 70.84 < hi < 70.9
+    assert after_contact(t, sep, ok, 70.703, 70.67, 70.87, max_contact_s=0.1) == 70.703      # a shove
+    assert after_contact(t, np.where(t > 70.703, -0.01, sep), ok, 70.703, 70.67, 70.95) == 70.95   # never parts

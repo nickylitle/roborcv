@@ -154,9 +154,14 @@ click). No evidence yet that it is better: needs clicks or labels on the contact
 The 70.79 s miss is not the boxes' size: the robots really touch at 70.70 s and stay touching until
 70.87 s, with the weapon exchange inside. The hit's "after" segment starts at first touch, so it fits
 frames still in contact. Across e4's contacts the robots stay touching 0.13 to 0.24 s after first touch in
-7 of 11 (17 sure in-contact frames inside the "after" segment at 20.25 s, 14 at 36.74 s). Proposed (core,
-for the owner): impact time stays at first touch, but the "after" fit starts when the boxes are apart again,
-so the velocity change covers the whole exchange.
+7 of 11 (17 sure in-contact frames inside the "after" segment at 20.25 s, 14 at 36.74 s). Done (owner's go-ahead, 7 Dec):
+the impact time stays at first touch (fit_hit's t_impact, unless an audio click gives one), but the "after" fit
+starts when the boxes are apart again (`after_contact`), so the velocity change covers the whole exchange.
+A contact longer than 0.35 s is a shove after the hit and keeps the after fit from first touch (the synthetic
+push trials are all of that kind). e4's windows refitted offline, against the hand-checked track (before the
+contact to after the robots part): 7 robot-hits, median error 2.60 to 0.95 m/s, 90% intervals holding the
+reference 0.29 to 0.50; 70.79 s now reads 5.0 and 5.5 m/s against 3.4 and 4.0 (was 0.6 and 1.4). Small
+sample: check on the next Larg run (scratch: gold_part.py).
 
 d batch so far: d2 (Buzzzz-Kill v Bigheera) gives the same hits and velocity changes as b2 to the
 digit; that fight had no label swaps, so the relabelling leaves a clean fight alone.
