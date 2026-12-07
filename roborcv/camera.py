@@ -479,19 +479,37 @@ def calibrate(camera: str, cage: str, width: int, height: int, floor_m: tuple[fl
 
 # ---------------------------------------------------------------- automatic floor detection
 
-def floor_region(img: np.ndarray, seed: tuple[int, int] | None = None, tol: float = 22.0) -> np.ndarray:
+def floor_region(img: np.ndarray, seed: tuple[int, int] | None = None, tol: float = 22.0,
+                 uneven_light: bool = False) -> np.ndarray:
     """Floor-coloured region connected to a seed point: painted grey floor plus the pink and cyan
-    corner zones and white logos, bounded by the dark skirt. Holes (robots, debris) are filled."""
+    corner zones and white logos, bounded by the dark skirt. Holes (robots, debris) are filled.
+
+    The floor's colour is read from a small patch at the seed. uneven_light is for a view where that
+    fails: the patch sits on a logo, or the light falls off across the floor so that one colour covers
+    only part of it. The colour is then the usual colour of a wide box round the seed, fitted as a
+    smooth function of position to the floor found so far, and the floor found again from that. For
+    high cameras, where the floor fills the picture: on a low camera's view it takes in the skirt."""
     import cv2
     H, W = img.shape[:2]
     lab = cv2.cvtColor(cv2.GaussianBlur(img, (0, 0), 2), cv2.COLOR_BGR2LAB).astype(np.float32)
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     if seed is None:
         seed = (W // 2, int(H * 0.6))
-    y0, y1 = max(seed[1] - 30, 0), min(seed[1] + 30, H)
-    x0, x1 = max(seed[0] - 30, 0), min(seed[0] + 30, W)
+    r = (W // 4, H // 4) if uneven_light else (30, 30)
+    y0, y1 = max(seed[1] - r[1], 0), min(seed[1] + r[1], H)
+    x0, x1 = max(seed[0] - r[0], 0), min(seed[0] + r[0], W)
     ref = np.median(lab[y0:y1, x0:x1].reshape(-1, 3), axis=0)
     gray_floor = np.linalg.norm(lab - ref, axis=2) < tol
+    if uneven_light:
+        y, x = np.mgrid[0:H, 0:W].astype(np.float32)
+        x, y = x / W - 0.5, y / H - 0.5
+        A = np.stack([np.ones_like(x), x, y, x * x, x * y, y * y], -1)
+        for _ in range(3):
+            m = gray_floor[::4, ::4]
+            if m.sum() < 100:
+                break
+            coef = np.linalg.lstsq(A[::4, ::4][m], lab[::4, ::4][m], rcond=None)[0]
+            gray_floor = np.linalg.norm(lab - A @ coef, axis=2) < tol
     pink = (hsv[..., 0] > 140) & (hsv[..., 1] > 70) & (hsv[..., 2] > 100)
     cyan = (hsv[..., 0] > 75) & (hsv[..., 0] < 105) & (hsv[..., 1] > 70) & (hsv[..., 2] > 100)
     white = (hsv[..., 1] < 40) & (hsv[..., 2] > 170)
@@ -543,13 +561,13 @@ def _ransac_lines(P: np.ndarray, n_lines: int = 6, thr: float = 2.0, min_inl: in
     return out
 
 
-def auto_floor_edges(img: np.ndarray, seed: tuple[int, int] | None = None) -> dict:
+def auto_floor_edges(img: np.ndarray, seed: tuple[int, int] | None = None, uneven_light: bool = False) -> dict:
     """Propose floor edges e0..e3 (c_i -> c_i+1) from one frame, using the pink (red, c0) and cyan
     (blue, c2) corner zones to name the corners. Returns edge segments (p0, p1) or None per edge,
     plus diagnostics. A proposal, not a calibration: check the overlay before trusting it."""
     import cv2
     H, W = img.shape[:2]
-    floor, pink, cyan = floor_region(img, seed)
+    floor, pink, cyan = floor_region(img, seed, uneven_light=uneven_light)
     cnts, _ = cv2.findContours(floor.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     if not cnts:
         return dict(edges=[None] * 4, reason="no floor region")
@@ -583,7 +601,21 @@ def auto_floor_edges(img: np.ndarray, seed: tuple[int, int] | None = None) -> di
     # of the colour segmentation (shadow, logo, image border) is not
     for l in keep:
         l["snap_frac"] = len(snap_edge_points(img, l["p0"], l["p1"], n=14, search_px=6)) / 14.0
-    keep = [l for l in keep if l["snap_frac"] >= 0.5][:4]
+    # floor edges meet only at corners, at their ends: a line that meets a better supported edge in the
+    # middle of its visible stretch is something standing against the skirt (the house bot). Only with
+    # uneven_light, so for high cameras: a low camera's far edges meet at a shallow angle and overshoot
+    # their corner by a long way.
+    def cuts(a, b):
+        A_ = np.array([a["p1"] - a["p0"], b["p0"] - b["p1"]]).T
+        if abs(np.linalg.det(A_)) < 1e-6:
+            return False
+        return 0.25 < np.linalg.solve(A_, b["p0"] - a["p0"])[0] < 0.75
+
+    kept = []
+    for l in (l for l in keep if l["snap_frac"] >= 0.5):
+        if not (uneven_light and any(cuts(k, l) for k in kept)):
+            kept.append(l)
+    keep = kept[:4]
     if len(keep) < 2:
         return dict(edges=[None] * 4, reason="fewer than 2 floor edges found")
     fc = np.argwhere(floor)[:, ::-1].mean(0)
@@ -708,16 +740,17 @@ def _name_corners(K: list, lines: list, zones: dict, diag: float) -> int | None:
 
 def auto_calibrate(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float, float],
                    height_prior_m: tuple[float, float] | None = None, max_rms_px: float = 3.0,
-                   min_iou: float = 0.6, lens_prior=LENS_IPHONE_15_PRO_ULTRAWIDE) -> tuple[Calibration | None, dict]:
+                   min_iou: float = 0.6, lens_prior=LENS_IPHONE_15_PRO_ULTRAWIDE,
+                   uneven_light: bool = False) -> tuple[Calibration | None, dict]:
     """Calibrate a camera from one image with no clicks.
 
     Needs three or four floor edges (corners may be off-screen) and at least one corner zone (pink =
     red corner c0, cyan = blue corner c2) to name the corners. With three edges the fourth edge is out
     of view; the fit is started from several guesses of where it lies and the best plausible one kept.
     Accepted only if the fit is tight, the camera sits somewhere sensible, and the fitted floor covers
-    the floor region found in the image."""
+    the floor region found in the image. uneven_light: see floor_region; try it when the plain fit fails."""
     import cv2
-    det = auto_floor_edges(img)
+    det = auto_floor_edges(img, uneven_light=uneven_light)
     n = det.get("n_lines", 0)
     info = {"n_lines": n, "reason": det.get("reason")}
     if n not in (3, 4):
@@ -909,13 +942,16 @@ def marks_from_corners(corners: list, W: int, H: int, visible: list | None = Non
     return dict(edges=edges, corners=corners)
 
 
+def is_high_camera(camera: str) -> bool:
+    from .config import short_camera_name
+    return short_camera_name(camera) in ("Ceiling-High", "Overhead-High", "Overhead")
+
+
 def height_prior(camera: str, floor_m: tuple[float, float]) -> tuple[float, float]:
     """(mean, sd) camera height by role, scaled with the cage: large-cage overheads sit near 2.5 m,
     small-cage (8 ft) overheads near 1.1 m."""
-    from .config import short_camera_name
     k = float(floor_m[0]) / 4.8768
-    high = short_camera_name(camera) in ("Ceiling-High", "Overhead-High", "Overhead")
-    return (2.5 * k, 1.0 * k) if high else (0.8 * k, 0.6 * k)
+    return (2.5 * k, 1.0 * k) if is_high_camera(camera) else (0.8 * k, 0.6 * k)
 
 
 def resnap_fit(img: np.ndarray, cal: "Calibration", search_px: int = 10, n_per_edge: int = 28,

@@ -563,6 +563,19 @@ has an earlier run's local fit set aside (`.yaml.rejected`), so a stale bad fit 
 fits checked by eye tonight it keeps the four good ones and rejects the other five. It cannot help a
 cage with fewer than two checked events (Cage 4, Cage 8).
 
+Overhead at oct25 Cage 1 and sep26pro Cage 8 now fits with no marks (8 Dec). Both failed in the floor
+colour, not the fit: `floor_region` read the colour from one 60 px patch. At oct25 the light falls off
+across the floor, so half the floor was lost and the far edge came from a ragged mask (the camera was on
+its usual mount all along; the fit was wrong). At sep26pro the patch sat on the "TOUR" logo. A high
+camera that fails now gets a second pass (`uneven_light`): floor colour from a wide box, fitted as a
+smooth function of position, and a line that cuts through the middle of a better edge (the house bot)
+dropped. The first pass is unchanged, so every fit that worked is the same fit. oct25: camera
+[2.33, -0.13, 2.56], rms 0.84 px, overlap 0.95; its floor print (octagon, corner triangles) lands within
+0.07 m of where the checked apr26 calibration puts the same print (0.48 m with the old fit). sep26pro:
+[2.32, -0.02, 2.38], rms 0.37 px, overlap 0.99. Neither is in `calibrations/` yet: check the overlays
+first. The second pass is not for low cameras: it accepted a wrong sep26pro SW fit (left edge on the
+skirt's outer face). The low oct25 and Cage 8 cameras still fail.
+
 ## Gold set
 
 `gold/larg_supernova/`: 520 blind labels and a hand-checked overhead track for Larg v Supernova, with

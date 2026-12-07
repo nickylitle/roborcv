@@ -1425,3 +1425,49 @@ def test_worker_runs_fights_at_low_priority(tmp_path, monkeypatch):
         assert seen["creationflags"] & subprocess.BELOW_NORMAL_PRIORITY_CLASS
     elif worker.shutil.which("nice"):
         assert seen["cmd"][:3] == ["nice", "-n", "10"]
+
+
+def _synthetic_cage_view(cal, house_bot=True):
+    """A cage floor as an overhead camera sees it: grey floor that is unevenly lit, a dark logo in the
+    middle of the picture, pink and cyan corner zones, dark surroundings, a house bot against the skirt."""
+    H, W = cal.height, cal.width
+    L = cal.floor_m[0]
+    c = np.array([[-L / 2, -L / 2, 0], [L / 2, -L / 2, 0], [L / 2, L / 2, 0], [-L / 2, L / 2, 0]])
+
+    def px(X):
+        return np.round(cal.to_image(np.asarray(X, float))).astype(np.int32)
+
+    floor = np.zeros((H, W), np.uint8)
+    cv2.fillPoly(floor, [np.round(cal.floor_polygon_px()).astype(np.int32)], 1)
+    y, x = np.mgrid[0:H, 0:W]
+    light = 1.25 - 0.5 * (((x - 0.2 * W) / W) ** 2 + ((y - 0.3 * H) / H) ** 2) / 0.65      # 1.25 down to about 0.6
+    img = np.full((H, W, 3), 25.0)
+    img[floor > 0] = (np.array([150.0, 140.0, 135.0]) * light[..., None])[floor > 0]
+    paint = np.zeros((H, W, 3), np.uint8)
+    cv2.fillPoly(paint, [px([c[0], c[0] + [0.9, 0, 0], c[0] + [0, 0.9, 0]])], (180, 60, 255))    # pink, c0
+    cv2.fillPoly(paint, [px([c[2], c[2] - [1.2, 0, 0], c[2] - [0, 1.2, 0]])], (220, 200, 60))    # cyan, c2
+    paint[floor == 0] = 0
+    cv2.rectangle(paint, (W // 2 - 90, int(0.6 * H) - 60), (W // 2 + 90, int(0.6 * H) + 60), (120, 60, 40), -1)
+    if house_bot:
+        cv2.fillPoly(paint, [px([[0.9, -2.75, 0], [3.0, -2.75, 0], [3.0, -1.9, 0], [0.9, -2.2, 0]])],
+                     (40, 60, 90))
+    img[paint.any(2)] = paint[paint.any(2)]
+    return cv2.GaussianBlur(np.clip(img, 0, 255).astype(np.uint8), (0, 0), 1.0)
+
+
+def test_auto_calibration_copes_with_uneven_light_a_logo_under_the_seed_and_a_house_bot():
+    # nhrl_oct25 Cage 1 and nhrl_sep26pro Cage 8 Overhead: one floor colour from a small central patch
+    # lost half the floor to the light falling off (a wrong far edge, the camera 0.9 m off its mount)
+    # or sat on a logo (no edges at all)
+    from roborcv.camera import Calibration, auto_calibrate, floor_corners, floor_region
+    true = Calibration.load("calibrations/nhrl_dec26pro_cage1/Cage-1-Overhead-High.yaml")     # sees three edges
+    img = _synthetic_cage_view(true)
+    floor = floor_region(img, uneven_light=True)[0]
+    want = true.floor_mask(true.height, true.width)
+    assert (floor & want).sum() / (floor | want).sum() > 0.93
+    cal, info = auto_calibrate(img, true.camera, true.cage, true.floor_m, uneven_light=True)
+    assert cal is not None, info
+    assert info["n_lines"] == 3
+    assert np.linalg.norm(cal.center - true.center) < 0.25
+    X = floor_corners(*true.floor_m)[[0, 3]]                      # the two corners in view
+    assert np.abs(cal.to_image(X) - true.to_image(X)).max() < 3.0

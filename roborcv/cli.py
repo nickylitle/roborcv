@@ -309,7 +309,7 @@ def cmd_calibrate_auto(a, s):
     the export folder too (for the worker, the job's outbox)."""
     import cv2
     from .api import BrettZone
-    from .camera import auto_calibrate, calibrate_from_marks, floor_corners, plausible_camera
+    from .camera import auto_calibrate, calibrate_from_marks, floor_corners, is_high_camera, plausible_camera
     from .media import median_image, sample_frames
     bz = BrettZone(s)
     rec = _record(bz, a.tournament, a.game)
@@ -325,7 +325,9 @@ def cmd_calibrate_auto(a, s):
         if r.role != "fixed":
             continue
         src = _local(a.local_dir, a.tournament, a.game, r.camera) or (r.url_720 or r.url_original)
-        # try a robot-free median of the whole fight first, then the single frame
+        # try a robot-free median of the whole fight first, then the single frame. A high camera then
+        # gets both again with the floor colour fitted for uneven light (camera.floor_region): tried
+        # last, so that views that fit already fit as before
         tries = []
         try:
             med = median_image(src, off, off + dur)
@@ -340,12 +342,15 @@ def cmd_calibrate_auto(a, s):
         mp = REPO_CALIB_DIR / "marks" / key / f"{r.camera}.json"
         marks = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else None
         usual = usual_camera_center(r.camera, key)
-        for label, im in tries:
+        if marks is None:
+            tries = [(lb, im, False) for lb, im in tries] + [(lb + " (uneven light)", im, True)
+                                                             for lb, im in tries if is_high_camera(r.camera)]
+        for label, im, *uneven in tries:
             if marks is not None:
                 c_, i_ = calibrate_from_marks(im, r.camera, rec.cage, floor_m, marks)
                 label += " (repo marks)"
             else:
-                c_, i_ = auto_calibrate(im, r.camera, rec.cage, floor_m)
+                c_, i_ = auto_calibrate(im, r.camera, rec.cage, floor_m, uneven_light=uneven[0])
             if c_ is not None and not plausible_camera(c_, floor_m):
                 i_ = dict(i_, reason=f"implausible camera position {np.round(c_.center, 1).tolist()}")
                 c_ = None
