@@ -1,8 +1,9 @@
 """Diagnostic video: a short stretch of one camera with what the program saw drawn on it, to check the
 tracking by eye. Each robot gets a floor ring (solid: tracked alone; dashed: in contact, its position
 split from a shared blob; faint with '?': lost, at where it was last seen; square: held, stopped and
-faded into the background), its heading (the tracker's own zero, so it shows turning, not which end is
-the front), a 1 s trail and its floor speed. Hits flash where the robots met and their measured numbers
+faded into the background), its heading where its front is known (solid arrow: read from the image;
+dashed: along its travel while it drives fast and straight too blurred to read, see travel_headings),
+a 1 s trail and its floor speed. Hits flash where the robots met and their measured numbers
 stay on screen for 2 s; events show while they last. A CSV next to the video has every frame's numbers.
 Only the stretch asked for is read from the stream, and nothing but the drawn clip is written."""
 from __future__ import annotations
@@ -44,6 +45,44 @@ def stored_events(con, fight_id: str) -> list[tuple[str, str, float, float, floa
         "SELECT kind, robot, t_start, t_end, probability FROM events WHERE fight_id = ? ORDER BY t_start", (fight_id,))]
 
 
+def travel_headings(t: np.ndarray, xy: np.ndarray, clean: np.ndarray, th: np.ndarray, max_gap_s: float = 1.0,
+                    min_speed: float = 0.5, span_s: float = 0.1) -> np.ndarray:
+    """Headings for the frames the look template could not read (a small robot blurred at speed), for the
+    drawing only: a robot driving fast and straight points along its travel, and the end it points with is
+    the one nearer the closest heading that was read, before or after, within max_gap_s. A robot sliding
+    sideways after a hit does not point where it moves, which is why no measurement uses these.
+    th (F, 2): headings on the robot's front, nan where not read. Returns (F, 2), nan where none is drawn."""
+    out = np.full(th.shape, np.nan)
+    for s in range(2):
+        known = np.flatnonzero(np.isfinite(th[:, s]))
+        if not known.size:
+            continue
+        for i in np.flatnonzero(clean[:, s] & ~np.isfinite(th[:, s])):
+            k = known[np.argmin(np.abs(t[known] - t[i]))]
+            if abs(t[k] - t[i]) > max_gap_s:
+                continue
+            w = np.flatnonzero(clean[:, s] & (np.abs(t - t[i]) <= span_s))
+            a, b = w[t[w] <= t[i]], w[t[w] >= t[i]]
+            if len(a) < 2 or len(b) < 2 or t[w[-1]] - t[w[0]] < span_s:
+                continue
+            v = np.polyfit(t[w] - t[i], xy[w, s], 1)[0]
+            da, db = xy[a[-1], s] - xy[a[0], s], xy[b[-1], s] - xy[b[0], s]
+            straight = np.dot(da, db) > np.cos(np.radians(20)) * np.linalg.norm(da) * np.linalg.norm(db)
+            if np.linalg.norm(v) < min_speed or not straight:
+                continue
+            d = np.arctan2(v[1], v[0])
+            out[i, s] = d if np.cos(d - th[k, s]) >= 0 else d + np.pi
+    return out
+
+
+def _dashed_arrow(img, a, b, col, width):
+    for q in (0, 2):                         # two dashes, then a last one with the head (as big as the solid's)
+        p0, p1 = a + (b - a) * q / 6, a + (b - a) * (q + 1) / 6
+        cv2.line(img, tuple(p0.astype(int)), tuple(p1.astype(int)), col, width, cv2.LINE_AA)
+    cv2.arrowedLine(img, tuple((a + (b - a) * 4 / 6).astype(int)), tuple(b.astype(int)), col, width, cv2.LINE_AA,
+                    tipLength=0.75)
+
+
 def render_overlay(video: str, offset_s: float, track, calib: Calibration, names, z: float, robot_r_m: float,
                    t0: float, t1: float, out_path: str | Path, hits=(), events=(), show=SHOW) -> dict:
     """Draw [t0, t1] (fight clock) of one camera. track: that camera's saved TrackResult (on the anchor's
@@ -63,6 +102,12 @@ def render_overlay(video: str, offset_s: float, track, calib: Calibration, names
             w = np.flatnonzero(clean[:, s] & (np.abs(t - t[i]) <= 0.05))
             if len(w) >= 3 and t[w[-1]] - t[w[0]] > 0.02:
                 speed[i, s] = float(np.linalg.norm(np.polyfit(t[w] - t[i], xy[w, s], 1)[0]))
+    front = track.meta.get("heading_front_rad")
+    th_read = np.full((len(t), 2), np.nan)          # headings read from the image, on the robot's front
+    if track.theta is not None and front is not None:
+        conf = track.theta_conf if track.theta_conf is not None else np.ones((len(t), 2))
+        th_read = np.where(np.isfinite(front) & (conf > 0.05), track.theta, np.nan)
+    th_travel = travel_headings(t, xy, clean, th_read)
     ang = np.linspace(0, 2 * np.pi, 33)
     ring = np.c_[np.cos(ang), np.sin(ang)] * robot_r_m
 
@@ -91,7 +136,7 @@ def render_overlay(video: str, offset_s: float, track, calib: Calibration, names
                 while not seen[j, s] and j > 0 and t[i] - t[j] < 5.0:
                     j -= 1
                 row.update({f"{names[s]}_x": "", f"{names[s]}_y": "", f"{names[s]}_state": "lost",
-                            f"{names[s]}_speed": "", f"{names[s]}_heading_deg": ""})
+                            f"{names[s]}_speed": "", f"{names[s]}_heading_deg": "", f"{names[s]}_heading_from": ""})
                 if not seen[j, s]:
                     continue
                 lost, merged, held = j != i, bool(track.merged[i, s]), bool(track.held[i, s]) if track.held is not None else False
@@ -115,17 +160,19 @@ def render_overlay(video: str, offset_s: float, track, calib: Calibration, names
                     else:
                         cv2.polylines(img, [P], True, (0, 0, 0), 2 if lost else 7, cv2.LINE_AA)
                         cv2.polylines(img, [P], True, col, 1 if lost else 4, cv2.LINE_AA)
-                th = track.theta[i, s] if track.theta is not None else np.nan
-                front = track.meta.get("heading_front_rad")
-                if front is None or not np.isfinite(front[i, s]):
-                    th = np.nan                        # only a turn from an arbitrary zero: no arrow to draw
+                # solid: read from the image; dashed: from the travel while the image was too blurred to read
+                read = np.isfinite(th_read[i, s])
+                th = th_read[i, s] if read else th_travel[i, s]
                 if "heading" in show and not lost and np.isfinite(th):
                     row[f"{names[s]}_heading_deg"] = round(float(np.degrees(th)) % 360, 1)
-                    conf = float(track.theta_conf[i, s]) if track.theta_conf is not None else 1.0
-                    if conf > 0.05:
-                        a, b = img_pts(np.array([xy[i, s], xy[i, s] + 1.6 * robot_r_m * np.array([np.cos(th), np.sin(th)])]), k)
+                    row[f"{names[s]}_heading_from"] = "image" if read else "travel"
+                    a, b = img_pts(np.array([xy[i, s], xy[i, s] + 1.6 * robot_r_m * np.array([np.cos(th), np.sin(th)])]), k)
+                    if read:
                         cv2.arrowedLine(img, tuple(a), tuple(b), (0, 0, 0), 6, cv2.LINE_AA, tipLength=0.25)
                         cv2.arrowedLine(img, tuple(a), tuple(b), (255, 255, 255), 2, cv2.LINE_AA, tipLength=0.25)
+                    else:
+                        _dashed_arrow(img, a.astype(float), b.astype(float), (0, 0, 0), 6)
+                        _dashed_arrow(img, a.astype(float), b.astype(float), (255, 255, 255), 2)
                 label = names[s] + ("?" if lost else "")
                 if "speed" in show and np.isfinite(speed[i, s]) and not lost:
                     label += f"  {speed[i, s]:.1f} m/s"

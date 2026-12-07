@@ -1260,3 +1260,22 @@ def test_heading_reads_a_robot_whose_underside_looks_different():
     ok = np.isfinite(th1)
     e = np.angle(np.exp(1j * (th1[ok] - true[ok])))
     assert np.degrees(np.sqrt(-2 * np.log(abs(np.mean(np.exp(1j * e)))))) > 20      # circular spread
+
+
+def test_overlay_fills_a_blurred_fast_robots_heading_from_its_travel():
+    """Too blurred to read at speed: the drawing points the robot along its travel, with the front nearest
+    the closest heading read. Reversing keeps the front; slow, or more than 1 s from any reading, nothing."""
+    from roborcv.overlay import travel_headings
+    t = np.arange(0, 4, 1 / 60)
+    F = len(t)
+    x = np.where(t < 1.5, 1.2 * t, 1.8 - 1.2 * (t - 1.5))              # forward 1.5 s, then reverse
+    x = np.where(t > 2.5, x[np.searchsorted(t, 2.5)] - 0.2 * (t - 2.5), x)  # then creeps back at 0.2 m/s
+    xy = np.stack([np.c_[x, np.zeros(F)], np.full((F, 2), 3.0)], 1)
+    th = np.full((F, 2), np.nan)
+    th[[0, 100], 0] = 0.0                                                # read twice, front along +x
+    out = travel_headings(t, xy, np.ones((F, 2), bool), th)
+    fwd, rev = (t > 0.2) & (t < 1.3), (t > 1.7) & (t < 2.3)
+    assert np.allclose(np.cos(out[fwd, 0]), 1, atol=1e-6)               # driving forwards: along travel
+    assert np.allclose(np.cos(out[rev, 0]), 1, atol=1e-6)               # reversing: still points at the front
+    assert np.isnan(out[t > 2.8, 0]).all()                              # too slow, and over 1 s from a reading
+    assert np.isnan(out[:, 1]).all()                                     # never read: no front to keep

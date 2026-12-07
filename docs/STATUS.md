@@ -292,9 +292,10 @@ Torrent (12 lb, about 20 px wide at 720p) had a heading in 18% of Overhead frame
   its upright look's front turn is now 15 deg off (was 8): fewer frames to learn it from. Supernova, Blue
   Cheese and the synthetic robots keep one look and are unchanged.
 - **Motion blur at speed.** Coverage falls from 71% below 0.3 m/s to 15% above 2 m/s: at 5 to 25 s Torrent
-  is a smear in its patches and no template can read it. Not solved; a heading from the travel direction
-  while driving fast and straight (front kept from the last read heading) would fill it, for display at
-  least. Scratch tools: dump_patches.py (track one camera, keep the heading patches), eval_heading.py,
+  is a smear in its patches and no template can read it. The overlay now draws a dashed arrow along the
+  travel there (fast, straight, within 1 s of a heading read, front from the nearest one; `travel_headings`):
+  Torrent has an arrow in 39% of 5 to 25 s (was 4%), Blue Cheese 75% (was 53%). Drawing only: no
+  measurement uses it, since a robot knocked sideways does not point where it moves. Scratch tools: dump_patches.py (track one camera, keep the heading patches), eval_heading.py,
   gold_looks.py.
 
 ### 8. Processing time (about 16 min per 12 lb fight with `--fine --contact`)
