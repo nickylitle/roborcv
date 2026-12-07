@@ -127,11 +127,32 @@ at every other hit 10 of 12 (0.83, near the 0.9 asked). Either the fit or the go
 lines 0.3 s each side of the gap) is off at those contacts; shoves of a second or more bend the
 reference too. The "never resolved touching" note now says how close the two boxes came, to tell a
 box that under-describes the robot (a few cm) from a contact the resolver lost.
+The other failure, "no sure positions more than 0.1 s after first touch" (4 of c5's 10), had a plain
+cause: each camera's hit window kept 0.25 s of approach before the robots closed in but stopped
+keeping frames the moment they parted, and a hit throws them apart within a few frames. It now
+keeps 0.25 s of parting too (e1 rechecks Larg v Supernova with both changes).
+Synthetic push hits through the contact with this: 16 of 16 robot-hits measured, 90% intervals hold
+the truth in 0.94, median error 4.4%.
 
 d batch so far: d2 (Buzzzz-Kill v Bigheera) gives the same hits and velocity changes as b2 to the
 digit; that fight had no label swaps, so the relabelling leaves a clean fight alone.
+d3 (KRATOS v Tomahawk) likewise matches b3 hit for hit (within Monte Carlo noise). b3's "launch" of
+Tomahawk at 84.64 s (bottom 0.00 [0.00, 0.22] m up) is gone in d3; it was no launch to begin with.
+d4 (Torrent v Blue Cheese): b4's camera pairs at 34.27 s disagreed by 99 and 27 m/s; d4's worst is
+6.5 m/s. d5 (Synthesis 30 v Banguela) and d6 (ARES v Synthesis 30) match b5 and b6: their hits come
+out as upper limits (no change told from noise), thrown, or heard but not seen. In d5 the report
+gave "measured through the contact" as the reason a robot was not measured; it now gives the reason.
+d7 (Pinevictus v Silent Spring, 3 lb, one camera) measures 23 robot-hits against b7's 21, d8 (Anubis v
+Red Panda) 13 against 11. The d batch is done: nothing got worse, Larg v Supernova and Torrent v Blue
+Cheese got much better.
+At that hit the cameras disagree by 5.7 m/s: in the 4K windows Tomahawk leaves the contact towards -x
+in the overhead view and towards +x in the ceiling view, so one of them follows the wrong blob after
+the hit (consistent_views leaves one out, as meant). Needs a look at the video. The raw May 2026
+Ceiling calibration puts robots 0.4 m from the overhead's (3.6% in scale) and the cage-edge bump
+refuses it, but the cross-check refits its pose on the robot tracks (1.7 px) and the 4K windows use
+that refit, so results are not hurt. Raw files elsewhere: 0.07 to 0.17 m apart, scale within 2%.
 
-Next: the rest of the d batch (the eight reference fights at 3347eda and later) against b. Then the contacts that are not measured through (where
+Next: the contacts that are not measured through (where
 the gold misses are). Then the fusion question:
 `hits.consistent_views` keeps the more informative camera and drops the other, which is overconfident
 when there is no third camera.
@@ -254,6 +275,21 @@ Done the same day, none of it changes a result:
 - Low cameras' first pass (backgrounds, stabiliser, floor motion for the clock) runs beside the high
   cameras' tracking instead of after it (about a third of their work).
 - The log now times the 4K windows, the contacts and the hit fits apart.
+- Headings (the robot's look matched at 72 turns in every frame, about 50 s per camera per fight): the
+  inverse transform is worked out only at the 11 x 11 shifts used, 2.4 times faster; headings move by
+  0.007 deg at most on real video, the same frames rejected.
+- Motion mask: log brightness by table lookup, the previous frame's kept from the last call (3 ms to
+  1 ms a frame at 640x360).
+- Foreground threshold: when every floor pixel is read (640x360), OpenCV's masked histogram counts
+  them instead of copying them out (0.8 ms to 0.1 ms, twice a frame).
+  With these three the tracker output is bit-identical on a 20 s clip at both sizes (headings aside),
+  and the clip tracked about 40% faster (7.3 s against 12.6 s at 640x360, both beside other work).
+- Low cameras' foreground (41% of their time): the gained background through a table per channel and
+  OpenCV's absdiff (both 8-bit, so the same numbers), and the background's floor level worked out once.
+  15 ms to 3 ms a frame.
+- Cage-edge snapping blurred the whole image and took its gradient once per edge point (about 200 a
+  check); now once per image. With the foreground change, a 20 s clip's low-camera passes take 13.4 s
+  against 26.8 s, output bit-identical. Decoding is now most of what is left there.
 
 One 4K window, profiled: about 15 s, of which fetching (about 6.5 MB) and decoding is about 5 s and
 the tracker on 1920x1080 frames most of the rest. Left: tracking the windows at a smaller size would
@@ -262,6 +298,9 @@ from real runs as they happen, not from dedicated timing runs.
 
 d2 (Buzzzz-Kill v Bigheera, 3347eda, sharing the laptop with a test run): tracking 513 s, low cameras
 208 s, 4K windows 92 s, contacts 56 s, hit fits 55 s, audio 14 s, events 22 s; 961 s in all.
+d3 (KRATOS v Tomahawk, 5 hits): 234, 115, 140, 17, 77, 5, 0 s; 589 s in all.
+d4: 272, 115, 98, 9, 66, 9, 7 s; 576 s. d5: 484, 160, 59, 10, 48, 11, 17 s; 789 s. d6: 169, 72, 30, 7, 28,
+7, 0 s; 314 s. d7: 394, 0, 72, 23, 68, 20, 43 s; 620 s. d8: 223, 0, 67, 8, 17, 7, 7 s; 330 s. Tracking (high cameras) is now the bulk everywhere.
 
 ## Gold set
 
