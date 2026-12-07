@@ -52,6 +52,7 @@ roborcv validate --trials 10                                     # synthetic fig
 | `witness.py` | Low cameras: robot heights, launches |
 | `camera.py` | Calibration, projection, lens model |
 | `weapon.py`, `audio.py` | Weapon speed timelines, speed lost per hit, spin-ups; tones |
+| `impact.py` | Impact time of each hit from its click in the audio; audio-to-video offset |
 | `events.py` | Failure modes and fight events from all evidence |
 | `store.py`, `ask.py` | SQLite results; questions across fights |
 | `synth.py`, `validate.py` | Synthetic fights with ground truth; coverage checks |

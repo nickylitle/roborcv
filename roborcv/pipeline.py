@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 
 from . import audio as audio_mod
+from . import impact as impact_mod
 from . import weapon as weapon_mod
 from . import config, events
 from .api import FightRecord, Recording
@@ -1268,6 +1269,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             for s_, h in enumerate(hf)))
 
     # 2. hit candidates from the camera with the most clean frames
+    audio = None
     if out.tracks:
         ref = reference_track(out)
         cal = ref.meta["calib"]
@@ -1295,6 +1297,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                 else:
                     fine_res[cam] = res
         lifted = (launches(list(out.witnesses.values()), out.heights) if out.witnesses else []) + out.lifts
+        ready = []
         for c in cands:
             views = [[], []]
             wins = []
@@ -1342,9 +1345,29 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     if fl_ is not None and (np.isfinite(launch[sl_]) or (fl_["peak"] >= FLIGHT_SURE_M and fl_["n_air"] >= 5
                                                                          and fl_["n_cams"] >= 2)):
                         flights[sl_] = fl_
+            ready.append((c, views, gap, touch, contact_s, launch, flights))
+        # the impact inside each contact from its click in the audio. All hits are needed first: together
+        # they set how far the audio runs off the video
+        clicks = [None] * len(ready)
+        if audio_source is not None and ready:
+            src = next((x for x in sources if x.path == audio_source), None)
+            try:
+                audio = read_audio(audio_source)
+                clicks, ck = impact_mod.impact_times(audio[1], audio[0], audio[2] - (src.offset_s if src else 0.0),
+                                                     [r[2] for r in ready])
+                out.notes.append(f"impact times from audio clicks: {sum(k.confident for k in clicks)} of {len(clicks)} hits; "
+                                 + (f"audio runs {1000 * ck['offset_s']:+.0f} ms against the video "
+                                    f"(sd {1000 * ck['offset_sd_s']:.0f} ms, {ck['n_hits']} hits agree)"
+                                    if np.isfinite(ck["offset_s"]) else "too few clear clicks to set the audio's offset"))
+            except Exception as e:  # noqa: BLE001     # the hits are still fitted, without audio times
+                clicks = [None] * len(ready)
+                out.notes.append(f"impact times from audio failed ({e}); hits fitted without them")
+        for (c, views, gap, touch, contact_s, launch, flights), click in zip(ready, clicks):
+            timed = click is not None and click.confident
             hr = fit_hit(views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs=specs,
                          heights=out.heights, launch=launch, flights=flights,
-                         n_draws=s.n_draws, rng=rng, prefer=out.anchor)
+                         n_draws=s.n_draws, rng=rng, prefer=out.anchor,
+                         t_impact=(click.t, click.sd) if timed else None)
             flags = hr.diagnostics.setdefault("flags", [])
             for sl_, fl_ in enumerate(flights):
                 if fl_ is not None:
@@ -1352,6 +1375,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                                  f"{np.median(fl_['v0']):.1f} m/s from {fl_['n_air']} heights in the air): measured in 3-D")
             if touch:
                 flags.append("measured through the contact, at first touch")
+            if timed:
+                flags.append(f"impact time from the audio click: {click.t:.3f} s (sd {1000 * click.sd:.0f} ms)")
             p_id = identity_risk(ref, c["t"])
             if p_id > P_NAMES:
                 flags.append(f"robot names uncertain here: {100 * p_id:.0f}% chance they are swapped")
@@ -1367,7 +1392,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
     if audio_source is not None:
         src = next((x for x in sources if x.path == audio_source), None)
         off = src.offset_s if src else 0.0
-        sr, x, ta = read_audio(audio_source)
+        sr, x, ta = audio or read_audio(audio_source)
         spec, tones = audio_mod.weapon_tones(x, sr, ta - off)
         out.spectrogram, out.tones = spec, tones
         # weapon speed timelines, the speed each weapon loses at each hit, spin-ups
