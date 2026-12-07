@@ -564,7 +564,8 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     tr = RobotTracker(cal_f, bg, start, ROBOT_AREA_M2[weight_class], centroid_z=z, blur_sigma=1.5 / scale)
     tr.max_area_m2 = coarse.meta.get("max_area_m2", tr.max_area_m2)
     frames = ((t - src.offset_s, stab.warp(t, f) if stab is not None else f)
-              for t, f in iter_frames(url, t_hit - window + src.offset_s, t_hit + window + src.offset_s, scale=scale))
+              for t, f in iter_frames(url, t_hit - window + src.offset_s, t_hit + window + src.offset_s, scale=scale,
+                                      keep=True))
     grab = ContactGrab(tr) if grab else None       # the contact resolver's view of the window (--contact)
     res = run_tracker(frames, tr, src.recording.camera, on_frame=grab)
     reidentify(res, ref_window=(res.t[0], res.t[0] + 0.15)) if len(res.t) > 10 else None
@@ -1158,13 +1159,17 @@ def window_jobs(cams: list[str], times: list[float], n_proc: int) -> list[tuple[
 def _fine_job(src: "CameraSource", coarse: TrackResult, times: list[float], wc: int, window: float,
               grab: bool = False, starts: dict | None = None, anchor: tuple | None = None) -> dict:
     """All 4K hit windows of one camera, in one process (the container and background are reused)."""
+    from .media import close_kept
     out = {}
-    for t in times:
-        try:
-            out[t] = fine_views(src, src.recording.url_original, coarse, t, wc, window, grab=grab,
-                                start_fallback=(starts or {}).get(t), anchor=anchor)
-        except Exception as e:  # noqa: BLE001
-            out[t] = e
+    try:
+        for t in times:
+            try:
+                out[t] = fine_views(src, src.recording.url_original, coarse, t, wc, window, grab=grab,
+                                    start_fallback=(starts or {}).get(t), anchor=anchor)
+            except Exception as e:  # noqa: BLE001
+                out[t] = e
+    finally:
+        close_kept()
     return out
 
 
@@ -1392,6 +1397,15 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         spent[stage] = spent.get(stage, 0.0) + now - clock[0]
         clock[0] = now
 
+    # the whole audio track streams in on a thread beside the video work (about 20 s from a URL, which
+    # this process would otherwise spend after the tracking, waiting on the network)
+    audio_job = None
+    if audio_source is not None:
+        from concurrent.futures import ThreadPoolExecutor
+        ex_ = ThreadPoolExecutor(1)
+        audio_job = ex_.submit(read_audio, audio_source)
+        ex_.shutdown(wait=False)            # the thread ends by itself when the track is read
+
     # 1. coarse tracking per calibrated fixed camera, one process per camera. Low cameras (side on)
     # cannot follow the robots on their own: when a high camera is there, they witness instead (1b)
     todo, low = [], []
@@ -1594,7 +1608,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         if audio_source is not None and ready:
             src = next((x for x in sources if x.path == audio_source), None)
             try:
-                audio = read_audio(audio_source)
+                audio = audio_job.result()
                 clicks, ck = impact_mod.impact_times(audio[1], audio[0], audio[2] - (src.offset_s if src else 0.0),
                                                      [impact_window(r[2], r[3]) for r in ready])
                 out.notes.append(f"impact times from audio clicks: {sum(k.confident for k in clicks)} of {len(clicks)} hits; "
@@ -1647,7 +1661,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
     if audio_source is not None:
         src = next((x for x in sources if x.path == audio_source), None)
         off = src.offset_s if src else 0.0
-        sr, x, ta = audio or read_audio(audio_source)
+        sr, x, ta = audio or (audio_job.result() if audio_job.exception() is None else read_audio(audio_source))
         spec, tones = audio_mod.weapon_tones(x, sr, ta - off)
         out.spectrogram, out.tones = spec, tones
         # weapon speed timelines, the speed each weapon loses at each hit, spin-ups

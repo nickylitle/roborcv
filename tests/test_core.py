@@ -1471,3 +1471,53 @@ def test_auto_calibration_copes_with_uneven_light_a_logo_under_the_seed_and_a_ho
     assert np.linalg.norm(cal.center - true.center) < 0.25
     X = floor_corners(*true.floor_m)[[0, 3]]                      # the two corners in view
     assert np.abs(cal.to_image(X) - true.to_image(X)).max() < 3.0
+
+
+def test_background_median_matches_numpy():
+    """The 8-bit sorted median gives the same backgrounds as numpy's median and nanmedian in floats,
+    with ties at 255, odd and even counts, and pixels excluded in every frame (plain median there)."""
+    import warnings
+    from roborcv.track import median_background
+    rng = np.random.default_rng(3)
+    for n, ch in ((9, 3), (10, 3), (7, 1)):
+        shape = (70, 40, ch) if ch > 1 else (70, 40)
+        frames = [np.where(rng.random(shape) < 0.2, 255, rng.integers(0, 256, shape)).astype(np.uint8) for _ in range(n)]
+        ex = [rng.random((70, 40)) < 0.4 for _ in range(n)]
+        for e in ex:
+            e[:3, :5] = True                                    # excluded in every frame
+        stack = np.stack(frames).astype(np.float32).reshape(n, 70, 40, ch)
+        want = np.median(stack, axis=0)
+        assert np.array_equal(median_background(frames).reshape(70, 40, ch), np.clip(want + 0.5, 0, 255).astype(np.uint8))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            nan = np.nanmedian(np.where(np.stack(ex)[..., None], np.nan, stack), axis=0)
+        nan = np.where(np.isfinite(nan), nan, want)
+        got = median_background(frames, exclude=ex).reshape(70, 40, ch)
+        assert np.array_equal(got, np.clip(nan + 0.5, 0, 255).astype(np.uint8))
+
+
+def test_kept_container_gives_the_same_frames(tmp_path):
+    """iter_frames(keep=True) seeks in the container it left open: the same frames as a fresh open, in
+    any order of windows."""
+    import av
+    from fractions import Fraction
+    from roborcv import media
+    video = tmp_path / "v.mp4"
+    rng = np.random.default_rng(5)
+    with av.open(str(video), "w") as c:
+        st = c.add_stream("libx264", rate=30, options={"g": "15"})
+        st.width, st.height, st.pix_fmt, st.time_base = 160, 96, "yuv420p", Fraction(1, 30)
+        for i in range(120):
+            vf = av.VideoFrame.from_ndarray(rng.integers(0, 256, (96, 160, 3), dtype=np.uint8), format="bgr24")
+            vf.pts = i
+            for pkt in st.encode(vf):
+                c.mux(pkt)
+        for pkt in st.encode():
+            c.mux(pkt)
+    wins = [(2.1, 2.6), (0.4, 0.9), (3.0, 3.5), (1.2, 1.4)]
+    fresh = [[(t, f.tobytes()) for t, f in media.iter_frames(video, a, b, scale=0.5)] for a, b in wins]
+    kept = [[(t, f.tobytes()) for t, f in media.iter_frames(video, a, b, scale=0.5, keep=True)] for a, b in wins]
+    assert len(media._KEPT) == 1
+    media.close_kept()
+    assert not media._KEPT
+    assert all(len(f) >= 5 for f in fresh) and kept == fresh
