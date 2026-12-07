@@ -293,6 +293,15 @@ def cmd_export(a, s):
     export_fight(s, a.tournament, a.game, Path(a.out))
 
 
+def usual_camera_center(camera: str, skip_key: str = "", root: Path | None = None):
+    """Median position of a camera across the checked calibrations of other events (the cage cameras
+    stay on the same mounts, within about 0.25 m, from event to event). None with fewer than two."""
+    from .camera import Calibration
+    cs = [Calibration.load(p).center for p in sorted((root or REPO_CALIB_DIR).glob(f"*/{camera}.yaml"))
+          if p.parent.name != skip_key]
+    return np.median(cs, axis=0) if len(cs) >= 2 else None
+
+
 def cmd_calibrate_auto(a, s):
     """No-click calibration of every fixed camera of a fight; writes overlays for checking. A camera with
     checked marks in the repo (calibrations/marks) is fitted from those instead of from detected edges.
@@ -330,6 +339,7 @@ def cmd_calibrate_auto(a, s):
         reasons = []
         mp = REPO_CALIB_DIR / "marks" / key / f"{r.camera}.json"
         marks = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else None
+        usual = usual_camera_center(r.camera, key)
         for label, im in tries:
             if marks is not None:
                 c_, i_ = calibrate_from_marks(im, r.camera, rec.cage, floor_m, marks)
@@ -338,6 +348,10 @@ def cmd_calibrate_auto(a, s):
                 c_, i_ = auto_calibrate(im, r.camera, rec.cage, floor_m)
             if c_ is not None and not plausible_camera(c_, floor_m):
                 i_ = dict(i_, reason=f"implausible camera position {np.round(c_.center, 1).tolist()}")
+                c_ = None
+            if c_ is not None and usual is not None and np.linalg.norm(c_.center - usual) > 0.6:
+                i_ = dict(i_, reason=f"camera at {np.round(c_.center, 2).tolist()}, "
+                                     f"{np.linalg.norm(c_.center - usual):.2f} m from its usual mount")
                 c_ = None
             reasons.append(f"{label}: {i_.get('reason') or 'ok'}")
             if c_ is not None:
@@ -355,6 +369,11 @@ def cmd_calibrate_auto(a, s):
                 uv = cal.to_image(c[None])[0]
                 if np.isfinite(uv).all() and 0 < uv[0] < img.shape[1] and 0 < uv[1] < img.shape[0]:
                     cv2.putText(vis, f"c{k}", (int(uv[0]) + 6, int(uv[1]) - 6), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2)
+        else:
+            # an earlier run's fit of this camera would still be used: set it aside
+            old = s.calib_dir / key / f"{r.camera}.yaml"
+            if old.exists():
+                old.replace(old.with_suffix(".yaml.rejected"))
         cv2.imwrite(str(out / f"calib_{key}_{r.camera}.jpg"), vis, [cv2.IMWRITE_JPEG_QUALITY, 85])
         report[r.camera] = dict(ok=cal is not None, **{k: v for k, v in info.items() if k != "lines"})
         if cal is not None:

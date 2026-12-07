@@ -1349,3 +1349,15 @@ def test_track_export_keeps_how_each_front_was_decided(tmp_path):
     tr.save(tmp_path / "t.npz")
     back = TrackResult.load(tmp_path / "t.npz").meta["heading_front_info"]
     assert back[0]["front_from"] == "driving at the other robot" and back[0]["peak"] == 3.2 and back[1] == dict(ok=False, n=4)
+
+
+def test_auto_calibration_is_checked_against_where_the_camera_usually_sits():
+    from roborcv.camera import Calibration
+    from roborcv.cli import usual_camera_center
+    cam = "Cage-1-Ceiling-High"
+    usual = usual_camera_center(cam, skip_key="nhrl_oct26_cage1")
+    own = Calibration.load(f"calibrations/nhrl_oct26_cage1/{cam}.yaml").center
+    assert np.linalg.norm(own - usual) < 0.3                     # a checked fit sits on the usual mount
+    wrong = np.array([-2.44, 2.43, 0.60])                        # an auto fit that passed its own checks
+    assert np.linalg.norm(wrong - usual) > 0.6
+    assert usual_camera_center("Cage-9-Nowhere-High") is None

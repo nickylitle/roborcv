@@ -280,6 +280,15 @@ result decides it.
   of 29 tones owned (Banguela 304 Hz, Anubis 400 and 202 Hz, Torrent 228 Hz). Many fight tones match
   neither robot (Larg's rpm tone is 77 Hz, its fight with Supernova has 146 and 203 Hz). rpm jobs for
   Grim Ripper (12lb), Maximizer, Robo-Cat, Infrared and Grandeur were queued 8 Dec (`m-rpm-*`).
+  Grim Ripper (12lb) came out at 126 Hz (7568 rpm-equivalent, 90%: 6889 to 7734, tone in 7 of 10 fights)
+  and Grandeur at 147 Hz (8849, 8631 to 9369, 8 of 10). With them 7 of 32 fight tones are owned, among
+  them Grim Ripper's in three undercutter fights (121, 245, 257 Hz). Pooled: Grim Ripper loses a median
+  8% of weapon energy per hit (8 hits) and takes a median 3.9 s to reach 90% speed (4 spin-ups).
+  17 more rpm jobs were queued for the robots seen most often in the n-batch (Caldera 12, Xenomorph,
+  KaZaA Lite, Phenomenon, Gored, Saiko!, FTP, That's a lot of TPU, skywalker, KaZaA Eins, Spartan 30,
+  maccabot, quack., Luna, Minun and Plusle, Gargantuan, Carolina Reaper). Robot names in worker jobs
+  must use underscores for spaces and drop punctuation; `find_robot_fights` matches names with
+  everything but letters and digits removed.
 - Harmonic folds make chance matches common: with x1, x2, /2, x3/2 and x2/3 at +-6%, a random tone
   matches about 40% of the time. Keep the folds to octaves and the tolerance tight.
 
@@ -430,8 +439,28 @@ spinners' attack angles (opponent 77 deg off the front) may be a front-finding a
 overlays before use. Done since: the export carries each fight's refitted camera
 (`<fight>__<camera>.calib.yaml`, used when present), and robots lost in a merged blob get the contact
 resolver's positions from the windows export (`fill_from_contacts`; initiative now known for 133 of 263
-hits). At 21 fights: winners drive at the opponent more in 16 of 19. Still wanted: how each front was
-decided, in the export.
+hits). At 21 fights: winners drive at the opponent more in 16 of 19. The track export now records how
+each front was decided (`heading_front_info`; columns `front_from`, `front_share`, `front_peak` in
+driving.csv), so fronts can be filtered by quality once fights processed on 2d81176 or later arrive.
+
+### 12. New events by automatic calibration (8 Dec)
+
+`calibrate-auto` was run on four uncalibrated events (`l-cal-*` jobs) and every overlay checked by eye.
+apr26 Cage 1: Overhead, Ceiling and NE good. dec26pro Cage 1: only Overhead good; Ceiling and Blue were
+reported OK but are wrong (Ceiling's far corner on the spectators, Blue's outline across the floor).
+oct25 Cage 1: only Overhead fitted, a corner about 30 px off. sep26pro Cage 8: only Blue (a low camera)
+fitted; Overhead found too few floor edges, so its fights cannot be processed until Overhead is marked
+by hand (`calibrations/marks`). Found on
+the way: the worker's local may26 Overhead and SW fits are wrong too (harmless, because the repo's
+checked May 2026 calibrations win). Queued: 46 apr26 (`o*`) and 51 dec26pro (`p*`) decided 12 and 30 lb
+Cage 1 fights, after the n-batch. oct25 is not queued.
+
+Gate added: the Cage 1 cameras sit on the same mounts at every checked event (within about 0.25 m), so
+a fit more than 0.6 m from the camera's usual position (median of the repo's checked calibrations of
+other events, `usual_camera_center`) is rejected and the next image is tried. A camera that fails also
+has an earlier run's local fit set aside (`.yaml.rejected`), so a stale bad fit is not used. On the nine
+fits checked by eye tonight it keeps the four good ones and rejects the other five. It cannot help a
+cage with fewer than two checked events (Cage 4, Cage 8).
 
 ## Gold set
 
