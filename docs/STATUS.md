@@ -469,6 +469,9 @@ touch, when the robots are already one blob. `heading_from_contacts` fills it fr
 resolver's box yaw (the yaw-to-front offset, often 90 deg because a box's long side is a wide robot's
 width, is learned per robot and fight) but gains only 4: 25 of the 37 still missing have no contact
 window at all, because the resolver works only some contacts. Resolving every contact would fill them.
+A per-robot scouting report (record by method and archetype, finish times, weapon speed and energy
+lost per hit, driving numbers ranked within the weight class) is `roborcv_data/stats/scout.py`
+(local, 8 Dec).
 
 ### 12. New events by automatic calibration (8 Dec)
 
