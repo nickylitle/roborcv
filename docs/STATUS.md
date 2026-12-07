@@ -384,6 +384,33 @@ and a camera's own corner never is. Fix: allow one unseen corner when the rest p
 (a known 2.44 m square), relying on the focal, lens and height priors. Check the fit on the overlay,
 then commit `calibrations/nhrl_dec25_cage2/*.yaml` and the marks.
 
+**No-mark route (8 Dec, branch of agent a0c2a84).** `calibrate-auto` now fits a low camera from the
+floor print when a high camera of the same fight fitted first (`camera.calibrate_from_print`): the
+print seen top-down through the Overhead is matched (SIFT) to the low view, the pose fitted to the
+matches and refined by turning the low view top-down and matching again, then the floor edges added
+(the innermost strong edge, so the skirt's top or outer face is not taken). The four quarter turns are
+scored by how well the print agrees (`print_agreement`), because the corner logos repeat. A low
+camera's ordinary edge fit must also agree with the print (0.5 or more), which rejects fits on the
+skirt's outer face (jun26 and oct26 Cage 2 SW) and a quarter-turned one (sep26pro Cage 8 Blue).
+Checked by eye and committed: Cage 2 NE and SW at jun26 and oct26, NE at nov26pro, Blue at feb26;
+Cage 1 Blue, NE, Red at dec26pro; Blue, Red, SW at apr26; Blue, SW at oct25; Cage 8 Blue, Red, SW.
+**The checked apr26 Cage 1 NE was wrong** and is replaced: its outline sits on the floor edges, but
+seen top-down its print is about 0.5 m off and turned against the Overhead's (agreement 0.19; the new
+fit 0.75, camera 0.19 m higher). An outline check cannot see this for a low camera: check the print
+too (`print_agreement`, or the top-down picture through both calibrations). The marked low Cage 1
+fits of other events score 0.0 to 0.6 against their Overhead on a different fight's frames, where the
+cameras may have turned; worth checking on their own fights.
+Still open:
+- **Floor-level cameras (Blue/Red at about 0.14 m).** The print matches, but `plausible_camera` wants
+  0.15 m or more, so most are rejected; where one passes (jun26 Cage 2 Blue) the near floor edges are
+  20 to 40 px off. They need their own height floor and a better near-field model before they help.
+- **dec25 Cage 2 and 6 low cameras** (the reference fights): the print gives too few matches.
+- Near-field residual: the low corner cameras' near edges can sit 10 to 20 px inside the floor at the
+  image corners (jun26 SW, oct25 SW). Far field is within a few pixels.
+- Accepted edge fits with no high camera to check them can still be wrong: may26 Cage 2 SW and
+  may26pro Cage 2 NE (both outside the floor on one side), nov26pro Cage 2 SW (left edge on the
+  skirt's outer face; agreement passed). Not committed.
+
 ### 4. Whose weapon is each tone
 
 Each fight's weapon tones are labelled A and B; the owner is not resolved, so speed lost per hit and
@@ -463,6 +490,13 @@ result decides it.
     tone count): 60 tones owned at p > 0.9, 188 given a weapon. The
     validation stays in `roborcv_data/stats/discover_tone_owners.py`, which now imports the package.
   - Open: parallel tempering for the chains; per-tone shape (spin-up time, harmonics) as extra evidence.
+  - The local stats now read the joint fit, not the old rule (8 Dec): `roborcv_data/stats/owner_tables.py`
+    builds the per-robot weapon table and the per-fight owners from the `weapon_owners` table, and
+    `refresh.py` runs it in place of `weapon_owners.py`. Five refits are queued through the batch
+    (`r1l-owners`, `r4-owners`, `s-owners`, `sl-owners`, `zz-owners`). At 446 fights: 47 tones owned at
+    p > 0.9, 271 given a weapon, 102 robots. Speeds per family are still too thin to design from (8
+    robots at 3 lb). A tone is whatever spins: for a geared weapon or a hammer it is likely the motor
+    (Termination Shock, a 3 lb hammer, reads 25,900 rpm-equivalent: a plausible motor speed).
 
 ### 5. Weapon tones split by an octave
 
@@ -760,6 +794,16 @@ driving into the hit (worse 1.05x [0.77, 1.38]), and time back to driving at the
 partly turning in just before contact). Suggestive: facing the opponent's weapon line 1.62x worse; a lost
 exchange is followed by another 59% against 52% shuffled. Matchup cells need about 3x the fights.
 
+Failures with no hit before them (8 Dec; `discover_failures.md`, local; 420 fights, 802 tests with
+Benjamini-Hochberg). 39% of the old "first failures" are not failures (robots still at the start, pauses
+under 10 s, winners switching off after a KO, commentary weapon-down calls contradicted by the robot's own
+tone: 16 of 46). Event probability 0.5 or more filters them (5% not lasting, against 56% below). The 460
+lasting failures come at ordinary moments: no candidate cause (grinding, unseen hits, pins, contact built
+up, failures while apart) beats control moments in both halves, and the rate is steady (0.27 per minute
+at 3 lb, 0.43 at 12 lb, 0.44 at 30 lb). Long contacts cost only their time (12 lb per-minute ratio 1.03
+[0.81, 1.33]). The 11 N s doubling above is fragile: most redos put it at 15 to 20 N s, and it vanishes
+without KO and tap-out finishes. Use about 20 N s for design.
+
 ### 11b. One drive side down, from motion (7 Dec; in the pipeline since 8 Dec, 15e3d69)
 
 `roborcv/driveside.py` and `scripts/drive_side.py` read from the exported floor tracks when a tank robot
@@ -818,6 +862,28 @@ dropped. The first pass is unchanged, so every fit that worked is the same fit. 
 first. The second pass is not for low cameras: it accepted a wrong sep26pro SW fit (left edge on the
 skirt's outer face). The low oct25 and Cage 8 cameras still fail.
 
+**3 lb Cage 2 Overheads at the 2026 events (8 Dec).** Committed after an eye
+check: jun26, oct26, feb26, mar26 (`nhrl_mar26_3lb__cage2`), nov26pro. That makes 199 decided Cage 2
+fights processable (jun26 41, oct26 40, feb26 44, mar26 44, nov26pro 30; the xp side events have their
+own keys and are not covered). Two changes did it:
+- **Pooled mount gate.** A high camera with fewer than two checked fits of its own uses the same camera
+  of the other cages of its size (`cli.mount_calibrations`): the 3 lb Cage 2, 5 and 6 Overheads sit on
+  the same mount. This rejected the wrong jun26 t=1s fit ([-0.01, -0.77, 1.11]) that the old code
+  accepted, and the uneven-light pass then gives the right one ([1.01, -0.01, 1.10], rms 0.97 px).
+  Same at jun26 Cage 5: the old median fit ([1.14, 0.68, 0.94], corners misnamed) is rejected and the
+  t=1s fit ([1.22, -0.06, 1.27]) is right; committed.
+- **Usual-mount pass** (`camera.calibrate_from_mount`), last for a high camera: each checked fit of the
+  mount is turned onto this view and re-fitted to its edges, with the focal prior centred on that
+  fit's focal length. For views whose floor colour runs into the glass. oct26 [1.00, 0.02, 1.07]
+  rms 1.17 px; nov26pro [0.99, 0.00, 1.07] rms 1.02 px. Fits above 1.5 px are refused: dec26pro gave
+  2.29 px with its far edge 45 px inside the floor. With three edges the position along the side
+  edges rests on the focal prior (dec25: up to 0.17 m on the floor against the marked fit).
+Still not calibrated: apr26, may26, may26pro (the floor's far edge sits on the image's top border, so
+two edges or fewer) and dec26pro. That is 122 decided fights. Also committed from the same runs:
+Cage 1 Ceiling at dec26pro (usual mount, rms 1.42) and at oct25 (rms 1.99, fitted before the 1.5 px
+limit; eye check good, so kept). Queued 8 Dec ahead of the 2024 batch: 188 of these Cage 2 fights (`q2*`,
+`q2b*`; the mar26 main event's id is `nhrl_mar26_3lb_`) and 43 jun26 and oct26 Cage 5 fights (`q3*`).
+
 ### 13. Data from 2024 to mid 2025 (8 Dec)
 
 The matchup and exchange analyses ran out of fights (3 to 31 hits per matchup cell). `calibrate-auto` ran
@@ -828,6 +894,15 @@ cages are queued (`r1*`, `r4*` 12 and 30 lb; `s*` 3 lb). Jan to Apr 2024 cameras
 windows); three fights were moved to the front of the queue (`a0-canary-*`) to check that before the rest.
 Analysis tables, scouting reports per robot (`roborcv_data/stats/scout.py`) and the undercutter design
 brief (`UNDERCUTTER_DESIGN_BRIEF.md`) rebuild from `roborcv_data/stats/refresh.py`.
+
+### 14. Public data (8 Dec)
+
+`scripts/publish_data.py OUT_DIR [--push]` writes the results as CSV (no sample arrays, no commentary text)
+plus the guides in `docs/data/` (HOW_TO_USE, COLUMNS, FINDINGS) into a clone of the public data repository
+nickylitle/roborcv-data, and with `--push` commits and pushes when anything changed. Keep
+`docs/data/COLUMNS.md` in step when a column changes, and FINDINGS.md when a finding does. A Windows
+scheduled task ("roborcv publish data") runs it every 3 hours from the worker's clone into
+`~/roborcv_work/roborcv-data`, logging to `~/roborcv_work/publish_data.log`.
 
 ## Gold set
 
