@@ -472,6 +472,10 @@ window at all, because the resolver works only some contacts. Resolving every co
 A per-robot scouting report (record by method and archetype, finish times, weapon speed and energy
 lost per hit, driving numbers ranked within the weight class) is `roborcv_data/stats/scout.py`
 (local, 8 Dec).
+At 54 fights (8 Dec, `roborcv_data/stats/driving_compare.py`, paired inside each fight): winners drive
+at the opponent more in 36 of 47 fights (sign test p < 0.001), hold the centre more in 34 of 48
+(p 0.006) and start more of the hits in 29 of 41 (p 0.012). Top speed, acceleration and wall time
+do not separate them. Weapon tones owned: 24 of 80.
 
 ### 12. New events by automatic calibration (8 Dec)
 
