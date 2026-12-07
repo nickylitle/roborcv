@@ -282,7 +282,8 @@ def flight_fit(t: np.ndarray, z: np.ndarray, gap: tuple[float, float], n_draws: 
     (v0^2 = v^2 + 2 g z at any height on the way up or down) fitted to every reading at once, so the
     noisy heights and the time in the air all count. A Student-t likelihood keeps a stray reading from
     deciding it. Returns draws of v0 (m/s) and t0, or None when the arc does not rise clearly above the
-    readings' scatter or fewer than 3 readings fall in the air: then nothing says how it flew."""
+    readings' scatter, or the readings do not catch it both rising and falling (or landed): then
+    nothing says how high it flew (Larg v Supernova 20.1 s: 3 readings, all on the way up, gave 3.25 m)."""
     t, z = np.asarray(t, float), np.asarray(z, float)
     cam = np.zeros(t.size, int) if cam is None else np.asarray(cam)
     ok = np.isfinite(t) & np.isfinite(z)
@@ -311,8 +312,10 @@ def flight_fit(t: np.ndarray, z: np.ndarray, gap: tuple[float, float], n_draws: 
         z_sd = max(z_sd, 1.4826 * float(np.median(np.abs(r - np.median(r)))))
     air = (t > t0[it]) & (t < t_land)
     n_air, peak = int(air.sum()), float(v0[iv] ** 2 / (2 * G))
-    if n_air < 3 or peak < 1.5 * z_sd:
-        return None
+    apex = t0[it] + v0[iv] / G
+    rising, falling = int((air & (t < apex)).sum()), int(((t >= apex) & (t < t_land + 0.3)).sum())
+    if n_air < 4 or rising < 1 or falling < 1 or peak < 1.5 * z_sd:
+        return None        # the arc needs readings on its way up and on its way down (or landed)
     iv, it = np.unravel_index(rng.choice(p.size, n_draws, p=p.ravel()), p.shape)
     return dict(v0=np.clip(v0[iv] + rng.uniform(-0.01, 0.01, n_draws), 0.0, None), t0=t0[it], n_air=n_air,
                 z_sd=z_sd, peak=peak, n_cams=int(np.unique(cam[air]).size))
