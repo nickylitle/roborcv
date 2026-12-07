@@ -15,10 +15,13 @@ QUANTITIES = ["slot0.dv", "slot1.dv", "slot0.impulse", "slot1.impulse", "slot0.k
 
 def run_trial(seed: int, width: int = 960, height: int = 540, weight_class: int = 3, n_draws: int = 600,
               sync_sd: float = 0.004, readout_max: float = 0.016, window: float = 0.4,
-              cameras: list[str] | None = None, verbose: bool = False) -> dict:
+              cameras: list[str] | None = None, verbose: bool = False, offset_m: float = 0.0,
+              spin: float | None = None, rigid: bool = True) -> dict:
+    """One synthetic hit, rendered, tracked and fitted. offset_m and spin: see random_hit_scenario.
+    rigid=False keeps the plain fit for robots that turn."""
     rng = np.random.default_rng(seed)
     floor = (2.4384, 2.4384) if weight_class == 3 else (4.8768, 4.8768)
-    robots, truth = synth.random_hit_scenario(rng, floor, weight_class)
+    robots, truth = synth.random_hit_scenario(rng, floor, weight_class, offset_m, spin)
     cams = synth.standard_cameras(floor, width, height, rng, cage="small" if weight_class == 3 else "large")
     if cameras:
         cams = [c for c in cams if c.name in cameras]
@@ -45,8 +48,10 @@ def run_trial(seed: int, width: int = 960, height: int = 540, weight_class: int 
     swaps = harmonize_identities(views, [gap[0], gap[1]], z=float(np.mean([r.H for r in robots])) * 0.8)
     if verbose and swaps:
         print("  identity swaps fixed:", swaps)
-    hr = fit_hit(views, 0.0, gap, weight_class, floor, 0.0127, n_draws=n_draws, rng=rng)
-    out = {"seed": seed, "gap": gap, "truth": truth, "birge": {k: v["birge"] for k, v in hr.per_view.items()}}
+    hr = fit_hit(views, 0.0, gap, weight_class, floor, 0.0127, n_draws=n_draws, rng=rng, rigid=rigid)
+    out = {"seed": seed, "gap": gap, "truth": truth, "birge": {k: v["birge"] for k, v in hr.per_view.items()},
+           "offsets": {f"{k}:{c}": pv["offset_m"] for k, v in hr.per_view.items() for c, pv in v["views"].items()
+                       if "offset_m" in pv}}
     for qn in QUANTITIES:
         q = hr.quantities.get(qn)
         if q is None:

@@ -30,6 +30,9 @@ ROBOT_RADIUS_M = {3: 0.13, 12: 0.21, 30: 0.30}    # half a typical robot's lengt
 WALL_INSET_M = 0.15     # the kick plate and rail stand inside the floor edge: on Larg v Supernova's overhead
                         # robot centres stop 0.34 to 0.37 m from the side walls' floor edge
 G = 9.81
+RIGID_MIN_TURN = 1.0    # rad: a robot that turns less than this in both segments keeps the plain fit
+OFFSET_SD = 0.15        # prior sd per axis of the blob-centroid offset from the centre of mass, in robot radii
+                        # (3 cm at 12 lb; real offsets run 2 to 3 cm)
 YAW_RATE_SYS = 0.16     # rad/s on each side of a hit; synthetic hits: errors of 0.2 rad/s that the fit called 0.05
 
 
@@ -159,6 +162,78 @@ def _segment_fit(tau: np.ndarray, P: np.ndarray, sig: np.ndarray, max_order: int
     cov_unit = np.zeros((coef_out.shape[0], coef_out.shape[0]))
     cov_unit[1, 1] = cov_full[v_idx, v_idx]
     return dict(coef=coef_out, cov_unit=cov_unit, chi2=chi2, dof=dof, order=order, n=n)
+
+
+def _heading_fit(t: np.ndarray, theta: np.ndarray, use: np.ndarray):
+    """Smooth heading over one segment: polynomial coefficients in t (from the hit; highest power first), their
+    covariance and the turn (rad) over the frames in use. Single headings are too noisy to place the
+    centroid on its circle, so the rigid-body fit uses this curve. None when fewer than 4 frames have a
+    heading, they cover less than half the segment, or the spin is too fast to count the turns."""
+    ok = use & np.isfinite(theta)
+    if ok.sum() < 4 or np.ptp(t[ok]) < 0.5 * np.ptp(t[use]):
+        return None
+    if np.abs(np.diff(theta[ok])).max() > 0.75 * np.pi:
+        return None
+    c, cov = np.polyfit(t[ok], theta[ok], 2 if ok.sum() >= 6 else 1, cov=True)
+    return c, cov, float(np.ptp(np.polyval(c, t[use])))
+
+
+def _rigid_fit(tau: np.ndarray, P: np.ndarray, sig: np.ndarray, theta: np.ndarray, post: np.ndarray,
+               d_sd: float, accel_sd: float = ACCEL_SD):
+    """Both segments of one robot in one camera, fitted together as a rigid body:
+        p = C(tau) + R(theta) d
+    C is the centre of mass, one polynomial per segment as in _segment_fit, and d is the offset of the
+    tracked centroid from the centre of mass in the robot's own frame, the same before and after. With
+    the headings given the model is linear. d gets a zero-mean normal prior of d_sd per axis: when the
+    robot turns too little to tell the centroid's circling from a change of velocity, the prior's width
+    passes into the velocity errors instead of the fit running off.
+    How far the priors pull depends on how good the positions really are, so sig is first rescaled to the
+    residuals' own scatter (in either direction, unlike the plain fit, and held towards the given sig
+    when there are few frames to judge from) and the fit repeated.
+    Returns the velocities of C at tau = 0 (v_pre, v_post), their joint 4x4 covariance, and d with its
+    covariance; None with too few frames."""
+    rows, ys, col = [], [], 0
+    segs = [~post, post]
+    orders = []
+    for m in segs:
+        n = int(m.sum())
+        if n < 2:
+            return None
+        orders.append(2 if n >= 5 else 1)
+    npar = 2 * sum(o + 1 for o in orders) + 2
+    v_idx = []
+    for m, order in zip(segs, orders):
+        n = int(m.sum())
+        A = np.zeros((2 * n, npar))
+        for ax in range(2):
+            for k in range(order + 1):
+                A[ax::2, col + 2 * k + ax] = tau[m] ** k
+        c, s = np.cos(theta[m]), np.sin(theta[m])
+        A[0::2, -2], A[0::2, -1] = c, -s
+        A[1::2, -2], A[1::2, -1] = s, c
+        w = np.repeat(1.0 / sig[m], 2)[:, None]
+        rows.append(A * w)
+        ys.append(P[m].ravel() * w[:, 0])
+        if order == 2 and accel_sd:
+            prior = np.zeros((2, npar))
+            prior[0, col + 4] = prior[1, col + 5] = 2.0 / accel_sd
+            rows.append(prior)
+            ys.append(np.zeros(2))
+        v_idx += [col + 2, col + 3]
+        col += 2 * (order + 1)
+    prior = np.zeros((2, npar))
+    prior[0, -2] = prior[1, -1] = 1.0 / d_sd
+    A, y = np.vstack(rows + [prior]), np.concatenate(ys + [np.zeros(2)])
+    data = (np.abs(A[:, :-2]).sum(1) > 0) & (np.abs(A[:, -2:]).sum(1) > 0)      # position rows, not priors
+    for _ in range(2):
+        x, *_ = np.linalg.lstsq(A, y, rcond=None)
+        r = (y - A @ x)[data]
+        # two pseudo-observations at the given sig keep a handful of frames from claiming a perfect fit
+        k = np.sqrt((float(r @ r) + 2.0) / (max(int(data.sum()) - npar, 0) + 2.0))
+        A[data], y[data] = A[data] / k, y[data] / k
+    cov = np.linalg.pinv(A.T @ A)
+    return dict(v_pre=x[v_idx[:2]], v_post=x[v_idx[2:]], cov=cov[np.ix_(v_idx, v_idx)], d=x[-2:], d_cov=cov[-2:, -2:],
+                n_pre=int(segs[0].sum()), n_post=int(segs[1].sum()))
 
 
 def _metres_per_px(cal: Calibration, uv: np.ndarray, z: float) -> np.ndarray:
@@ -353,7 +428,7 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             heights: Sequence[float] | None = None, launch: Sequence[float] | None = None,
             flights: Sequence[dict | None] | None = None,
             max_contact_s: float = 0.35, min_side_s: float = 0.1,
-            t_impact: tuple[float, float] | None = None) -> HitResult:
+            t_impact: tuple[float, float] | None = None, rigid: bool = True) -> HitResult:
     """Fit one hit for both robots.
 
     views[slot] is the list of ViewTrack for that robot (one per camera).
@@ -370,6 +445,9 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
     segment ends when it lands, and its launch speed is the vertical part of its velocity change.
     t_impact: (mean, sd) of the impact time on the fight clock from another source (the audio click).
     The impact is then drawn from that normal, kept inside the gap, instead of evenly over the gap.
+    rigid: a robot that turns more than RIGID_MIN_TURN in a camera with headings is fitted there as a
+    rigid body (_rigid_fit), so its velocity change is that of its centre of mass, not of the blob
+    centroid circling it. False keeps the plain fit everywhere.
     """
     rng = rng or np.random.default_rng()
     D = n_draws
@@ -423,21 +501,54 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         seg_pts = []
         per_view = {}
         runs = {}
+        head = {}        # cameras fitted as a rigid body: the heading fit of each segment
+        d_sd = OFFSET_SD * ROBOT_RADIUS_M.get(weight_class, 0.2)
+        # headings for the rigid-body fit, smoothed over the widest segments any draw can use. A camera
+        # without its own takes the curves of the camera with the most headings: a heading's zero differs
+        # between cameras, but that only turns the offset, which every camera fits for itself
+        geo = {}
         for v in vs:
             z_air = flight_z(v.t, v0n, t0n) if fl is not None else 0.0
             P = backproject(v.calib.theta, v.uv, h_nom + z_air, v.calib.cx, v.calib.cy)[:, :2]
-            mpp = _metres_per_px(v.calib, v.uv, h_nom)
+            geo[v.camera] = (P, _metres_per_px(v.calib, v.uv, h_nom))
             runs[v.camera] = _free_runs(v.t, v.good, P, lo, hi, floor_m, ROBOT_RADIUS_M.get(weight_class, 0.2) + WALL_INSET_M)
+        turning, n_head = {}, {}
+        for v in vs if rigid else ():
+            if v.theta is None:
+                continue
+            run = runs[v.camera]
+            hd = [_heading_fit(v.t - t_hit, v.theta, m) for m in
+                  (run[0] & (v.t >= lo - max(t_pre, min_side_s) - 0.02),
+                   run[1] & (v.t <= min(lim, hi + max(t_post, min_side_s)) + 0.02))]
+            if None not in hd and max(h[2] for h in hd) >= RIGID_MIN_TURN:
+                turning[v.camera], n_head[v.camera] = hd, int(np.isfinite(v.theta[run[0] | run[1]]).sum())
+        lent = turning[max(n_head, key=n_head.get)] if turning else None
+        for v in vs:
+            P, mpp = geo[v.camera]
             pre = runs[v.camera][0] & (v.t >= min(t_hit - t_pre, lo - min_side_s))
             post = runs[v.camera][1] & (v.t <= min(lim, max(t_hit + t_post, hi + min_side_s)))
             sig = v.px_sd * mpp                  # px_sd: one number, or one per frame
-            fp = _segment_fit(v.t[pre] - t_hit, P[pre], sig[pre])
-            fq = _segment_fit(v.t[post] - t_hit, P[post], sig[post])
-            if fp and fq and min(fp["n"], fq["n"]) >= 3:      # two frames fit any line: their scatter is unknown
-                cov_b = lambda f: f["cov_unit"][1, 1] * max(1.0, f["chi2"] / max(f["dof"], 1))
-                dv = fq["coef"][1] - fp["coef"][1]
-                cov = np.eye(2) * (cov_b(fp) + cov_b(fq))
-                per_view[v.camera] = dict(dv=dv, cov=cov, n_pre=fp["n"], n_post=fq["n"])
+            hd = turning.get(v.camera, lent)
+            fb = None
+            if hd is not None:
+                th = np.where(v.t < t_hit, np.polyval(hd[0][0], v.t - t_hit), np.polyval(hd[1][0], v.t - t_hit))
+                m = pre | post
+                fb = _rigid_fit(v.t[m] - t_hit, P[m], sig[m], th[m], post[m], d_sd)
+            if fb and min(fb["n_pre"], fb["n_post"]) >= 3:
+                J = np.c_[-np.eye(2), np.eye(2)]
+                per_view[v.camera] = dict(dv=fb["v_post"] - fb["v_pre"], cov=J @ fb["cov"] @ J.T, n_pre=fb["n_pre"],
+                                          n_post=fb["n_post"], offset_m=fb["d"].tolist(),
+                                          offset_sd_m=float(np.sqrt(np.trace(fb["d_cov"]) / 2)),
+                                          turn_rad=[hd[0][2], hd[1][2]])
+                head[v.camera] = hd
+            else:
+                fp = _segment_fit(v.t[pre] - t_hit, P[pre], sig[pre])
+                fq = _segment_fit(v.t[post] - t_hit, P[post], sig[post])
+                if fp and fq and min(fp["n"], fq["n"]) >= 3:      # two frames fit any line: their scatter is unknown
+                    cov_b = lambda f: f["cov_unit"][1, 1] * max(1.0, f["chi2"] / max(f["dof"], 1))
+                    dv = fq["coef"][1] - fp["coef"][1]
+                    cov = np.eye(2) * (cov_b(fp) + cov_b(fq))
+                    per_view[v.camera] = dict(dv=dv, cov=cov, n_pre=fp["n"], n_post=fq["n"])
             seg_pts.append((v, P, mpp, pre, post))
         keep = consistent_views(per_view, prefer)
         dropped = sorted(set(per_view) - set(keep))
@@ -481,6 +592,9 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         for cam, (Pd, td, sig, v) in proj.items():
             a_pre = np.full((D, 2), np.nan)
             a_post = np.full((D, 2), np.nan)
+            if cam in head:      # each draw gets its own heading curves, drawn from their fit
+                thd = np.where(v.t < t_hit, *(np.polyval(rng.multivariate_normal(c, cov, D, method="eigh").T[:, :, None],
+                                                         v.t[None, :] - t_hit) for c, cov, _ in head[cam]))
             for d in range(D):
                 th_d = t_hit_draws[d]
                 t = td[d]
@@ -488,6 +602,13 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
                 post = runs[cam][1] & (t <= min(lim, max(th_d + t_post, hi + min_side_s)))
                 if pre.sum() < 2 or post.sum() < 2 or np.ptp(t[pre]) < MIN_SPAN_S or np.ptp(t[post]) < MIN_SPAN_S:
                     continue                        # frames too close in time to give a velocity
+                if cam in head:
+                    m = pre | post
+                    f = _rigid_fit(t[m] - th_d, Pd[d][m], sig[m], thd[d][m], post[m], d_sd)
+                    if f is not None:
+                        e = np.linalg.cholesky(f["cov"] + np.eye(4) * 1e-12) @ rng.normal(0.0, 1.0, 4)
+                        a_pre[d], a_post[d] = f["v_pre"] + e[:2], f["v_post"] + e[2:]
+                    continue
                 fp = _segment_fit(t[pre] - th_d, Pd[d][pre], sig[pre])
                 fq = _segment_fit(t[post] - th_d, Pd[d][post], sig[post])
                 if fp is None or fq is None:

@@ -32,6 +32,9 @@ class SynthRobot:
     yaw_hit: float
     w_pre: float
     w_post: float
+    # where the drawn box's centre sits, from the centre of mass, in the robot's own frame (m). The
+    # motion is that of the centre of mass, so an offset box circles it when the robot spins.
+    offset: tuple[float, float] = (0.0, 0.0)
 
     def state(self, t: np.ndarray | float, t_hit: float):
         tau = np.atleast_1d(np.asarray(t, float) - t_hit)
@@ -131,6 +134,7 @@ def _box_faces(p, yaw, r: SynthRobot):
     hx, hy = r.L / 2, r.W / 2
     local = np.array([[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]])
     R2 = np.array([[c, -s], [s, c]])
+    p = p + R2 @ np.asarray(getattr(r, "offset", (0.0, 0.0)))
     xy = local @ R2.T + p
     bot = np.c_[xy, np.zeros(4)]
     top = np.c_[xy, np.full(4, r.H)]
@@ -201,8 +205,14 @@ def simulated_clicks(cam: SynthCamera, floor_m, rng, sd=1.5, n_edge=5):
     return corners, edges
 
 
-def random_hit_scenario(rng: np.random.Generator, floor_m=(2.4384, 2.4384), weight_class: int = 3):
-    """Two robots meet near the middle; equal and opposite impulse; returns robots and truth."""
+def random_hit_scenario(rng: np.random.Generator, floor_m=(2.4384, 2.4384), weight_class: int = 3,
+                        offset_m: float = 0.0, spin: float | None = None):
+    """Two robots meet near the middle; equal and opposite impulse; returns robots and truth.
+
+    offset_m: each robot's box is drawn this far from its centre of mass, in a random direction of its
+    own frame (a robot whose visible centroid is not its centre of mass); the truth stays that of the
+    centre of mass. spin: yaw rate (rad/s) of both robots after the hit, random sign, instead of the
+    usual normal draw with sd 8."""
     from .config import class_limit_kg
     lim = class_limit_kg(weight_class)
     mA, mB = lim * rng.uniform(0.95, 1.0, 2)
@@ -226,6 +236,12 @@ def random_hit_scenario(rng: np.random.Generator, floor_m=(2.4384, 2.4384), weig
                     rng.uniform(2, 6), rng.uniform(0, np.pi), rng.normal(0, 1), rng.normal(0, 8))
     rB = SynthRobot(LB, WB, HB, mB, (210, 160, 40), (120, 90, 30), pB, vB_pre, rng.normal(0, 3, 2), vB_post,
                     rng.uniform(2, 6), rng.uniform(0, np.pi), rng.normal(0, 1), rng.normal(0, 8))
+    for r in (rA, rB):          # extra draws only when asked for, so the default scenarios stay the same
+        if spin is not None:
+            r.w_post = float(spin * rng.choice([-1.0, 1.0]))
+        if offset_m:
+            a = rng.uniform(0, 2 * np.pi)
+            r.offset = (offset_m * np.cos(a), offset_m * np.sin(a))
     truth = {}
     for k, r in enumerate((rA, rB)):
         dv = r.v_post - r.v_pre
