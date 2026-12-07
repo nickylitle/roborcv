@@ -1755,6 +1755,20 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                                      fire_slot[inside], contact[inside], floor_half_m=(floor_m[0] / 2, floor_m[1] / 2),
                                      wall_band_m=ROBOT_RADIUS_M[wc] + 0.15)
         ev += hev
+        # one drive side down, read from the robots' paths over the whole fight (driveside.py): a vision vote
+        # that also finds a side coming back, which the commentary rarely says
+        try:
+            from . import archetype, driveside
+            from .behaviour import kinematics
+            pos_, vel_ = kinematics(ref.t, xy, good & ~ref.merged, ref.held)
+            width_ = [float(np.nanmedian(ref.footprint[:, s_, 1])) if np.isfinite(ref.footprint[:, s_, 1]).any()
+                      else np.nan for s_ in range(2)]
+            fight_ = dict(duration_s=dur, weight_class=wc, winner_slot=rec.winner_slot, win_method=rec.win_method)
+            hit_t = [h["t"] for h in out.hits if h["result"].diagnostics.get("valid", True)]
+            fams = tuple(archetype.lookup(n).family for n in rec.names)
+            ev += driveside.evidence(driveside.fight_drive(fight_, ref.t, pos_, vel_, ref.merged, width_, hit_t, fams))
+        except Exception as e:  # noqa: BLE001     # never lose a fight's events to this vote
+            out.notes.append(f"drive sides not read ({type(e).__name__}: {e})")
     out.events = events.combine(ev)
     flag_launches(out)
     lap("events")

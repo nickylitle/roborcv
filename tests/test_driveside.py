@@ -98,3 +98,13 @@ def test_fight_wrapper_and_evidence():
     assert res[0]["down"] and not res[1]["down"] and res[0]["judged_to_s"] == 120.0
     ev = ds.evidence(res)
     assert ev and all(e.kind == "drive_down" and e.slot == 0 and e.source == "vision" for e in ev)
+
+
+def test_a_drive_side_interval_becomes_an_event_of_about_its_probability():
+    """The detector's intervals are votes in events.combine; alone, an interval of P=0.8 reads as a
+    drive_down event of about 0.8 for that robot, starting where the side went down."""
+    from roborcv import driveside, events
+    res = [dict(down=[(12.0, 30.0, 0.8)]), dict(down=[])]
+    ev = events.combine(driveside.evidence(res))
+    assert len(ev) == 1 and ev[0].kind == "drive_down" and ev[0].slot == 0 and ev[0].t_start == 12.0
+    assert 0.7 < ev[0].probability < 0.9

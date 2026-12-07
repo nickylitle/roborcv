@@ -269,7 +269,9 @@ def evidence(results) -> list:
     """events.Evidence (vision, drive_down) for each one-side interval of fight_drive()'s results, so the
     intervals can be combined with the commentary's claims (events.combine)."""
     from .events import Evidence
-    return [Evidence("vision", "drive_down", a, s, p,
+    # strength 1 + 2 (p - 0.5): with the vision weight and the events prior, an interval alone reads as an
+    # event of about P, the detector's measured precision (75 to 80% against commentary, 7 Dec)
+    return [Evidence("vision", "drive_down", a, s, 1.0 + 2.0 * (p - 0.5),
                      f"travels only on tight arcs (one drive side down) from {a:.1f} to {b:.1f} s, P={p:.2f}")
             for s, r in enumerate(results) for a, b, p in r["down"]]
 
