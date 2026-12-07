@@ -140,6 +140,11 @@ Weapon falls with the robots together and no video hit are now hits with the wea
 (b1 has 28 hits against 19 in z1). Next: measure their velocity change through the contact
 (`contact.py`), since the video hit finder cannot see inside a contact.
 
+## Gold set
+
+`gold/larg_supernova/`: 520 blind labels and a hand-checked overhead track for Larg v Supernova, with
+the scorers. Use it to check identity and heading after tracker changes.
+
 ## Checking a fight's weapon tones on a local video
 
 ```python
