@@ -904,6 +904,13 @@ nickylitle/roborcv-data, and with `--push` commits and pushes when anything chan
 scheduled task ("roborcv publish data") runs it every 3 hours from the worker's clone into
 `~/roborcv_work/roborcv-data`, logging to `~/roborcv_work/publish_data.log`.
 
+### 15. Hit intervals and stored fights (8 Dec)
+
+The drift fix (section 1) is merged as version 0.2.0 (dd70e34). Fights processed before it keep the old,
+too narrow intervals in the database and the public data until reprocessed; `fights.roborcv_version`
+tells them apart. Spin change on synthetic fights covers only 0.60 and 0.80 of truths (10 trials, the
+same on main before the fix): an open gap, not caused by the drift term.
+
 ## Gold set
 
 `gold/larg_supernova/`: 520 blind labels and a hand-checked overhead track for Larg v Supernova, with
