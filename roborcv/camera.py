@@ -351,7 +351,8 @@ def calibrate(camera: str, cage: str, width: int, height: int, floor_m: tuple[fl
               height_prior_m: tuple[float, float] | None = None,
               click_sd_px: float = 1.5, reference_frame: str | None = None,
               init_corners: np.ndarray | None = None,
-              focal_prior: tuple[float, float] | None = None) -> Calibration:
+              focal_prior: tuple[float, float] | None = None,
+              lens_prior: tuple[tuple[float, float], tuple[float, float]] | None = None) -> Calibration:
     """Fit camera parameters and their covariance from clicked floor features.
 
     corners_px: (4, 2) pixel positions of floor corners c0..c3 (c0 = red corner, CCW from above).
@@ -361,6 +362,9 @@ def calibrate(camera: str, cage: str, width: int, height: int, floor_m: tuple[fl
         views, where focal length and height are otherwise degenerate.
     focal_prior: (focal length in px at this width, log sd). Needed when only three floor edges are
         visible: the depth of the unseen edge trades against focal length.
+    lens_prior: ((k1 mean, sd), (k2 mean, sd)), e.g. LENS_IPHONE_15_PRO_ULTRAWIDE. A camera that sees
+        the floor obliquely or only in part cannot tell lens distortion from pose; one that sees
+        the whole floor is barely moved by it. None leaves distortion all but free.
     """
     import cv2
     L, W = floor_m
@@ -401,6 +405,8 @@ def calibrate(camera: str, cage: str, width: int, height: int, floor_m: tuple[fl
     if focal_prior is not None:
         f_cands.append(focal_prior[0])
 
+    (k1_m, k1_sd), (k2_m, k2_sd) = lens_prior if lens_prior is not None else ((0.0, 1.0), (0.0, 1.0))
+
     def unpack(p):
         return p[:N_THETA], p[N_THETA:]
 
@@ -417,7 +423,7 @@ def calibrate(camera: str, cage: str, width: int, height: int, floor_m: tuple[fl
         if focal_prior is not None:
             r.append(np.array([np.log(abs(th[0]) / focal_prior[0]) / focal_prior[1]]))
         # weak regularisers keep distortion and focal sane when barely constrained
-        r.append(np.array([th[1] / 1.0, th[2] / 1.0, np.log(abs(th[0]) / width + 1e-9) / 3.0]))
+        r.append(np.array([(th[1] - k1_m) / k1_sd, (th[2] - k2_m) / k2_sd, np.log(abs(th[0]) / width + 1e-9) / 3.0]))
         return np.concatenate(r)
 
     best = None
@@ -426,7 +432,7 @@ def calibrate(camera: str, cage: str, width: int, height: int, floor_m: tuple[fl
             rvec, tvec = _initial_pose(corners_init, floor_corners(L, W), f0, cx, cy)
         except Exception:
             continue
-        th0 = np.r_[f0, 0.0, 0.0, rvec, tvec]
+        th0 = np.r_[f0, k1_m, k2_m, rvec, tvec]
         s0 = np.zeros(nl)
         if nl:
             P = backproject(th0, line_uv, 0.0, cx, cy)
@@ -631,6 +637,14 @@ def plausible_camera(cal: "Calibration", floor_m: tuple[float, float], margin_m:
 # edges only briefly, and focal length then trades off against distance.
 FOCAL_FAMILY = 0.414
 
+# Every NHRL cage camera is an iPhone 15 Pro on its ultra-wide lens (13 mm equivalent; fits give 91 to
+# 107 degrees across, depending on zoom and stabilisation crop, so focal length stays free). iOS lens
+# correction removes most of the distortion, and what is left is the same on every camera. ((k1 mean,
+# sd), (k2 mean, sd)) from the five large-cage overhead fits without this prior, which see the whole
+# floor: k1 -0.023 to -0.061, k2 0.00 to 0.03, each known to about 0.015. The sds cover that scatter
+# and the fit error. Pass lens_prior=None to fit a camera that is not one of these.
+LENS_IPHONE_15_PRO_ULTRAWIDE = ((-0.045, 0.03), (0.015, 0.02))
+
 
 def rotate_world(cal: "Calibration", quarter_turns: int) -> "Calibration":
     """The same camera with the cage's corner names turned by quarter_turns x 90 degrees about the
@@ -679,7 +693,7 @@ def _name_corners(K: list, lines: list, zones: dict, diag: float) -> int | None:
 
 def auto_calibrate(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float, float],
                    height_prior_m: tuple[float, float] | None = None, max_rms_px: float = 3.0,
-                   min_iou: float = 0.6) -> tuple[Calibration | None, dict]:
+                   min_iou: float = 0.6, lens_prior=LENS_IPHONE_15_PRO_ULTRAWIDE) -> tuple[Calibration | None, dict]:
     """Calibrate a camera from one image with no clicks.
 
     Needs three or four floor edges (corners may be off-screen) and at least one corner zone (pink =
@@ -758,7 +772,8 @@ def auto_calibrate(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float
     for ci in inits:
         try:
             cal = calibrate(camera, cage, W, H, floor_m, corners, edge_pts, height_prior_m=height_prior_m,
-                            init_corners=ci, focal_prior=None if n == 4 else (FOCAL_FAMILY * W, 0.15))
+                            init_corners=ci, focal_prior=None if n == 4 else (FOCAL_FAMILY * W, 0.15),
+                            lens_prior=lens_prior)
         except Exception as e:  # noqa: BLE001
             last_err = e
             continue
@@ -782,7 +797,8 @@ def auto_calibrate(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float
 
 def calibrate_from_marks(img: np.ndarray, camera: str, cage: str, floor_m: tuple[float, float],
                          marks: dict, height_prior_m: tuple[float, float] | None = None,
-                         focal_sd: float = 0.12, refine: bool = True) -> tuple["Calibration | None", dict]:
+                         focal_sd: float = 0.12, refine: bool = True,
+                         lens_prior=LENS_IPHONE_15_PRO_ULTRAWIDE) -> tuple["Calibration | None", dict]:
     """Calibrate from rough marks made by looking at the image (by an AI or a person).
 
     marks = {"edges": [[p0, p1] or None, x4], "corners": [p or None, x4]}: edge i runs from corner c_i
@@ -823,13 +839,13 @@ def calibrate_from_marks(img: np.ndarray, camera: str, cage: str, floor_m: tuple
     try:
         cal = calibrate(camera, cage, W, H, floor_m, corners, edge_pts, height_prior_m=height_prior_m,
                         click_sd_px=1.0, init_corners=init,
-                        focal_prior=(FOCAL_FAMILY * W, focal_sd))
+                        focal_prior=(FOCAL_FAMILY * W, focal_sd), lens_prior=lens_prior)
     except Exception as e:  # noqa: BLE001
         info["reason"] = f"fit failed: {e}"
         return None, info
     if refine:
         loose = sum(len(e) >= 6 for e in edge_pts) < n_vis or n_vis < 4
-        new, rinfo = resnap_fit(img, cal, height_prior_m=height_prior_m)
+        new, rinfo = resnap_fit(img, cal, height_prior_m=height_prior_m, lens_prior=lens_prior)
         info["resnap"] = rinfo["iterations"]
         if new is not cal and (loose or new.rms_px <= 1.5 * cal.rms_px):
             cal = new
@@ -889,7 +905,8 @@ def height_prior(camera: str, floor_m: tuple[float, float]) -> tuple[float, floa
 
 def resnap_fit(img: np.ndarray, cal: "Calibration", search_px: int = 10, n_per_edge: int = 28,
                focal_sd: float = 0.12, iters: int = 3,
-               height_prior_m: tuple[float, float] | None = None) -> tuple["Calibration", dict]:
+               height_prior_m: tuple[float, float] | None = None,
+               lens_prior=LENS_IPHONE_15_PRO_ULTRAWIDE) -> tuple["Calibration", dict]:
     """Refine a calibration against the image: project each floor edge (with lens distortion), snap
     points along it to the real edge, and re-fit everything (focal length, distortion, pose). Makes
     rough marks good enough: the curve of each edge comes from the model, not from the marks."""
@@ -923,7 +940,7 @@ def resnap_fit(img: np.ndarray, cal: "Calibration", search_px: int = 10, n_per_e
         try:
             new = calibrate(best.camera, best.cage, W, H, (L, Wf), np.full((4, 2), np.nan), edge_pts,
                             height_prior_m=None if n_vis >= 3 else height_prior_m, click_sd_px=1.0, init_corners=init,
-                            focal_prior=(FOCAL_FAMILY * W, focal_sd))
+                            focal_prior=(FOCAL_FAMILY * W, focal_sd), lens_prior=lens_prior)
         except Exception as e:  # noqa: BLE001
             info["error"] = str(e)
             break
