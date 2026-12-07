@@ -168,6 +168,47 @@ def test_identity_survives_shoving_match():
         assert np.linalg.norm(est - tru, axis=1).sum() < np.linalg.norm(est - tru[::-1], axis=1).sum(), colors
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("big", [False, True])
+def test_robots_that_meet_at_once_are_known_from_the_rest_of_the_fight(big):
+    """The robots touch half a second in and shove, turning, for three seconds, then drive apart: too
+    few clean frames to learn from at the start. Their looks (and, for a robot far bigger than its class,
+    its size) come from views across the whole fight, and both are followed under the right names."""
+    from roborcv.camera import backproject
+    from roborcv.identity import reidentify
+    from roborcv.track import RobotTracker, run_tracker
+    rng = np.random.default_rng(5)
+    size = [(0.42, 0.36) if big else (0.22, 0.18), (0.22, 0.18)]
+    robots = []
+    for k, sgn in enumerate((-1, 1)):
+        r = 0.5 * size[k][0] + 0.01            # this robot's centre from the point where they touch
+        keys = [[0.0, sgn * (r + 0.75), 0.0, 0.0], [0.5, sgn * r, 0.0, 0.0]]
+        for tt in np.linspace(0.5, 3.3, 16)[1:]:
+            a = 2.6 * (tt - 0.5)
+            keys.append([tt, sgn * r * np.cos(a), sgn * r * np.sin(a), a])
+        keys += [[3.9, sgn * 0.8 * np.cos(a), sgn * 0.8 * np.sin(a), a], [4.9, sgn * 0.8, sgn * 0.7, 1.0],
+                 [5.9, -sgn * 0.7, sgn * 0.8, 2.0], [6.9, -sgn * 0.8, -sgn * 0.6, 3.0]]
+        robots.append(synth.SynthPathRobot(*size[k], 0.06, 1.33, [(40, 40, 210), (210, 160, 40)][k],
+                                           [(30, 30, 120), (120, 90, 30)][k], np.array(keys)))
+    cam = synth.standard_cameras(FLOOR, 640, 360, rng)[0]
+    corners, edges = synth.simulated_clicks(cam, FLOOR, rng)
+    cal = calibrate(cam.name, "sim", cam.width, cam.height, FLOOR, corners, edges, height_prior_m=(1.3, 0.15))
+    bg = synth.render_background(cam, FLOOR)
+    frames = list(synth.render_frames(cam, bg, robots, 0.0, 0.0, 6.9, rng))
+    tr = RobotTracker(cal, bg, np.array([r.state(0.0)[0][0] for r in robots]), 0.04, centroid_z=0.03)
+    assert tr.learn_looks((fr, bg) for _, fr in frames[::10]) >= 8       # a view every sixth of a second
+    res = run_tracker(iter(frames), tr, cam.name)
+    assert tr.ref_sigs is not None             # taken at first contact, named by the few frames before it
+    res.meta["look_sigs"] = tr.ref_sigs
+    res.t = res.t - cam.clock_offset
+    assert reidentify(res)["ok"]               # the whole-fight check needs no clean first seconds either
+    late = res.t > 3.6
+    est = backproject(cal.theta, res.uv.reshape(-1, 2), 0.03, cal.cx, cal.cy)[:, :2].reshape(-1, 2, 2)
+    tru = np.stack([rb.state(res.t)[0] for rb in robots], 1)
+    good = np.isfinite(res.uv).all(2) & ~res.merged & (np.linalg.norm(est - tru, axis=2) < 0.2)
+    assert good[late].mean() > 0.95
+
+
 def test_heading_follows_a_spinning_square_robot():
     """Square robots (no long axis) with a marked top, turning at known rates: the heading must follow."""
     from roborcv.track import RobotTracker, run_tracker

@@ -475,6 +475,8 @@ class RobotTracker:
         self.v_max = v_max_mps
         self.house_area_m2 = house_area_m2
         self.robot_area_m2 = robot_area_m2
+        # the largest blob that can be one robot; learn_looks raises it for a robot far bigger than usual
+        self.max_area_m2 = 2.5 * robot_area_m2
         self.last_xy = np.asarray(start_xy, float).copy()     # last confirmed floor position per slot
         self.start_xy = np.asarray(start_xy, float).copy()
         self.t_since = np.zeros(2)
@@ -502,6 +504,14 @@ class RobotTracker:
         # reach of it: a track that slid onto the house bot or debris cannot re-teach itself.
         self.ref_hist: list[np.ndarray | None] = [None, None]
         self.ref_n = [0, 0]
+        # the whole-fight colour pass (learn_looks): the two robots' looks from separated frames anywhere
+        # in the fight, and their colour signatures. They become the reference looks when the robots
+        # meet before the first clean frames have taught both; the clean frames until then vote on
+        # which look is which robot
+        self.looks: list[np.ndarray] | None = None
+        self.look_sigs: list[np.ndarray] | None = None
+        self.ref_sigs: list[np.ndarray] | None = None      # the signatures by robot, once named
+        self._name_votes = [0.0, 0]
         self.bg_global: np.ndarray | None = None     # whole-fight background (set by the caller)
         # colours of the empty floor: a "blob" that is mostly floor-coloured in the current frame is a
         # ghost (the background still shows something that has left, such as the parked house bot)
@@ -727,7 +737,7 @@ class RobotTracker:
                 ok[[self.pin[s_] is not None for s_ in range(2)]] = True
                 # a blob far bigger than a robot is not one robot (house bot, robot + house bot, debris pile)
                 barea = np.array([b.area for b in bl]) * self._m2_per_px2(np.array([[b.cx, b.cy] for b in bl]))
-                ok &= (barea <= 2.5 * self.robot_area_m2)[None, :]
+                ok &= (barea <= self.max_area_m2)[None, :]
                 # robots do not teleport. A track is in one of three states: seen last frame (alone or
                 # in contact), so within a frame's travel of where it was seen; vanished with nothing moving
                 # at that spot since, so still there (a stopped robot that sank into the background), give
@@ -796,7 +806,14 @@ class RobotTracker:
                         k = min(1.0, float(self.cal.floor_m[0]) / 4.8768)   # an 8 ft cage is half the size
                         away = np.linalg.norm(self.last_xy[s] - self.start_xy[s]) > 0.5 * k
                         apart = np.linalg.norm(self.last_xy[0] - self.last_xy[1]) > 1.0 * k
-                        if self.ref_n[s] < 60 and away and apart and self.since_merge >= 999 and self.unproven[s] is None:
+                        sure = self.since_merge >= 999 and self.unproven[s] is None     # no contact yet
+                        if self.looks is not None and away and sure:
+                            # still its own robot for certain, and off its coloured corner zone (on it,
+                            # Grim Ripper's blob read as Grandeur's look): its blob votes for which of
+                            # the whole-fight looks is this robot's
+                            self._name_votes[0] += (1 if s == 0 else -1) * self._llr(lab, pixsets[s], ref=self.looks)
+                            self._name_votes[1] += 1
+                        if self.ref_n[s] < 60 and away and apart and sure:
                             # still sure which robot is which (no contact yet), and off the coloured
                             # corner zone, whose tint would otherwise end up in the robot's colour model
                             self.ref_hist[s] = h if self.ref_hist[s] is None else \
@@ -813,6 +830,11 @@ class RobotTracker:
                             am = bmatch[0].area * float(self._m2_per_px2(meas[s][None])[0])
                             self.area_ref[s] = am if self.area_ref[s] is None else 0.95 * self.area_ref[s] + 0.05 * am
         if any(merged):
+            if self.since_merge >= 999 and self.looks is not None and not self._llr_ready() and self._name_votes[1] >= 10:
+                # first contact, before the first clean frames were enough to learn both looks from: the
+                # whole-fight looks become the reference looks, each given to the robot the votes name
+                o = slice(None) if self._name_votes[0] >= 0 else slice(None, None, -1)
+                self.ref_hist, self.ref_sigs, self.ref_n = list(self.looks[o]), list(self.look_sigs[o]), [60, 60]
             if self.since_merge > 0:
                 self.pre_merge_uv = self.prev_uv.copy()     # where each was last seen apart
             self.since_merge = 0
@@ -1026,7 +1048,7 @@ class RobotTracker:
             np.array([[bl[j].cx, bl[j].cy] for j in free]).reshape(-1, 2)) if free else np.zeros(0)
         seen = []
         for k, j in enumerate(free):
-            if not 0.3 * self.robot_area_m2 <= area[k] <= 3.0 * self.robot_area_m2:
+            if not 0.3 * self.robot_area_m2 <= area[k] <= 1.2 * self.max_area_m2:
                 continue
             d = [np.linalg.norm(c["xy"][-1][1] - xy[k]) for c in self.cands]
             if d and min(d) < 0.5 and int(np.argmin(d)) not in seen:
@@ -1176,15 +1198,69 @@ class RobotTracker:
     def _llr_ready(self) -> bool:
         return self.ref_n[0] >= 30 and self.ref_n[1] >= 30
 
-    def _llr(self, lab: np.ndarray, pix: np.ndarray, bins: int = 8) -> float:
+    def _llr(self, lab: np.ndarray, pix: np.ndarray, bins: int = 8, ref: list | None = None) -> float:
         """Mean log(p_robot0 / p_robot1) of the pixels' colours under the two reference colour models."""
+        ref = self.ref_hist if ref is None else ref
         xy = np.round(pix).astype(int)
         H, W = lab.shape[:2]
         v = lab[np.clip(xy[:, 1], 0, H - 1), np.clip(xy[:, 0], 0, W - 1)].astype(int) * bins // 256
         idx = (v[:, 0] * bins + v[:, 1]) * bins + v[:, 2]
-        l0 = np.log(self.ref_hist[0] + 2e-4)
-        l1 = np.log(self.ref_hist[1] + 2e-4)
+        l0 = np.log(ref[0] + 2e-4)
+        l1 = np.log(ref[1] + 2e-4)
         return float(np.mean(l0[idx] - l1[idx])) if len(idx) else 0.0
+
+    def learn_looks(self, views: Iterable[tuple[np.ndarray, np.ndarray]], min_views: int = 8) -> int:
+        """Whole-fight colour pass, run before tracking. The video is recorded, so the robots' reference
+        looks need not come from the first seconds: robots that meet at once are not seen apart then,
+        but they are for much of the rest of the fight. views: (frame, its background) pairs from
+        anywhere in the fight. Every view with exactly two robot-sized blobs well apart gives one pair
+        of looks; the pairs are sorted into two robots (_pair_looks). step() takes these looks when the
+        robots touch before the first clean frames have taught it both. Returns how many views were
+        used (0: too few, no looks)."""
+        k = min(1.0, float(self.cal.floor_m[0]) / 4.8768)
+        bg0, seen = self.bg, []          # per view, its blobs: (floor area, floor position, look, signature)
+        for frame, bg in views:
+            if frame.ndim != 3:
+                continue
+            self.bg = bg
+            fr = self._match_lighting(frame)
+            if self.light_changed:
+                continue
+            fg, thr = foreground(fr, bg, self.mask, blur_sigma=self.blur)
+            lab = cv2.cvtColor(fr, cv2.COLOR_BGR2LAB)
+            row = []
+            for b in blobs(fg, self.min_area):
+                c = np.array([[b.cx, b.cy]])
+                a = b.area * float(self._m2_per_px2(c)[0])
+                # not a fragment, and not the ghost of something that has left
+                if a >= 0.3 * self.robot_area_m2 and not (
+                        self._floor_frac(lab, b.pixels) > 0.75
+                        and (self.bg_global is None or not self._unusual(fr, b.pixels, thr))):
+                    row.append((a, backproject(self.cal.theta, c, self.z, self.cal.cx, self.cal.cy)[0, :2],
+                                lab_hist(lab, b.pixels), color_signature(lab, b.pixels)))
+            seen.append(row)
+        self.bg, self.light_changed = bg0, False
+        # robots of the class's usual size first (anything bigger is the house bot). If those are seen
+        # apart too rarely, one robot is far bigger than usual (an open frame, long forks): then blobs of
+        # any size (and twice the views, since a house bot can now pass for a robot), and the size limits
+        # of the tracking follow the bigger robot's size
+        for cap, need in ((self.max_area_m2, min_views), (np.inf, 2 * min_views)):
+            pairs = [[b for b in row if b[0] <= cap] for row in seen]
+            pairs = [p for p in pairs if len(p) == 2 and np.linalg.norm(p[0][1] - p[1][1]) > 1.0 * k]
+            if len(pairs) < need:
+                continue
+            swap, ok = _pair_looks(np.array([[b[2] for b in p] for p in pairs]))
+            if ok.sum() < need:
+                continue
+            by_robot = [[np.array([p[int(w) ^ s][i] for p, w, o in zip(pairs, swap, ok) if o]) for s in range(2)]
+                        for i in (0, 2, 3)]
+            self.looks, self.look_sigs = ([a.mean(0) for a in A] for A in by_robot[1:])
+            big = 1.5 * max(float(np.median(a)) for a in by_robot[0])
+            if cap == np.inf and big > self.max_area_m2:
+                self.max_area_m2 = big
+                self.house_area_m2 = self.house_area_m2 and max(self.house_area_m2, big)
+            return int(ok.sum())
+        return 0
 
     def _one_size(self, b: Blob, of_larger: float | None = None) -> bool:
         """Is a blob's floor area well under the two robots' areas together (or, given of_larger, no more
@@ -1230,6 +1306,30 @@ def _drives(c: dict) -> bool:
     path = float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
     disp = float(np.linalg.norm(pts[-1] - pts[0]))
     return disp >= 0.3 and path <= 3.0 * disp + 0.3
+
+
+def _pair_looks(H: np.ndarray, rounds: int = 10) -> tuple[np.ndarray, np.ndarray]:
+    """Sort pairs of looks (N, 2, bins: the two blobs of N views) into two robots. The two blobs of a
+    view are never the same robot, so each view is either in order or swapped against the two mean
+    looks; assigned and averaged in turn, from a few starting views, keeping the tightest result.
+    Views far from both orders (a house bot, debris, two robots in one blob) are left out.
+    Returns per view: swapped, used."""
+    def d(a, r):
+        return np.sqrt(np.clip(1.0 - np.sqrt(a * r).sum(-1), 0.0, 1.0))
+
+    best = None
+    for i0 in np.unique(np.linspace(0, len(H) - 1, 5).astype(int)):
+        r = H[i0]
+        for _ in range(rounds):
+            keep = d(H[:, 0], r[0]) + d(H[:, 1], r[1])
+            swapped = d(H[:, 0], r[1]) + d(H[:, 1], r[0])
+            swap, cost = swapped < keep, np.minimum(keep, swapped)
+            med = np.median(cost)
+            ok = cost <= med + max(3 * 1.4826 * np.median(np.abs(cost - med)), 0.15)
+            r = np.where(swap[:, None, None], H[:, ::-1], H)[ok].mean(0)
+        if best is None or med < best[0]:
+            best = (med, swap, ok)
+    return best[1], best[2]
 
 
 _AREA_GRIDS: dict = {}     # floor area per pixel on a 2 px grid, per calibration and image size
