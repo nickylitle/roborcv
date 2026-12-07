@@ -21,7 +21,7 @@ from . import weapon as weapon_mod
 from . import config, events
 from .api import FightRecord, Recording
 from .camera import Calibration, backproject, rodrigues, rotation_to_rvec
-from .hits import (ROBOT_RADIUS_M, ViewTrack, _metres_per_px, contact_gap, drop_robot, fit_hit, flight_fit,
+from .hits import (ROBOT_RADIUS_M, HitResult, ViewTrack, _metres_per_px, contact_gap, drop_robot, fit_hit, flight_fit,
                    harmonize_identities, hit_candidates)
 from .identity import contact_segments, label_runs, reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
@@ -428,6 +428,35 @@ def check_bump(cal: Calibration, bgs: list, max_rot_deg: float = 3.0) -> tuple[C
                 moves.append((round(float(t), 1), round(float(ib["rotation_deg"]), 2)))
     info["blocks_moved"] = moves
     return out, info
+
+
+def heard_hits(an, ref: TrackResult, weight_class: int, z: float) -> list[dict]:
+    """Weapon falls the video saw no hit for, with the robots together then (sharing a blob, or closer
+    than two robot radii plus 0.2 m on the reference camera): a weapon biting inside a contact, which
+    the video's hit finder cannot see. Larg v Supernova: 9 such falls, the weapon losing up to 84% of
+    its energy. Kept as hits with the weapon's numbers only; no velocity change is measured."""
+    cal = ref.meta["calib"]
+    P = [backproject(cal.theta, ref.uv[:, s_], z, cal.cx, cal.cy)[:, :2] for s_ in range(2)]
+    out = []
+    for d in an.impacts:
+        if d.get("hit_t") is not None or "speed_ratio" not in d:
+            continue
+        t_f = float(d["t_drop"][0])
+        w = np.abs(ref.t - t_f) <= 0.15
+        if not w.any():
+            continue
+        sep = np.linalg.norm(P[0][w] - P[1][w], axis=1)
+        close = np.isfinite(sep).any() and np.nanmin(sep) < 2 * ROBOT_RADIUS_M[weight_class] + 0.2
+        if not (ref.merged[w].any(1).mean() >= 0.5 or close):
+            continue
+        hr = HitResult(t_hit=t_f, gap=(t_f, t_f))
+        for q in (d["speed_pre"], d["speed_post"], d["speed_ratio"], d["ke_lost"]):
+            hr.quantities[q.name] = q
+        hr.diagnostics.update(valid=True, flags=[f"heard, not seen: weapon {d['weapon']} fell with the robots "
+                                                 f"together; no velocity change measured"])
+        out.append(dict(t=t_f, coarse_dv=float("nan"), result=hr, contact_s=None, identity_p=float("nan"),
+                        heard_only=True))
+    return out
 
 
 def follow_coarse(res: TrackResult, coarse: TrackResult, cal_f, cal_c, z: float, margin_m: float = 0.05) -> int:
@@ -1426,6 +1455,12 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         # weapon speed timelines, the speed each weapon loses at each hit, spin-ups
         out.weapons = weapon_mod.analyse(x, sr, ta - off, [h["t"] for h in out.hits], t_to=(dur or 180.0) + 5.0)
         weapon_mod.attach(out.weapons, out.hits)
+        if out.tracks:
+            heard = heard_hits(out.weapons, reference_track(out), wc, z_nom)
+            if heard:
+                out.hits = sorted(out.hits + heard, key=lambda h: h["t"])
+                out.notes.append(f"{len(heard)} weapon falls heard with the robots together and no video hit: "
+                                 f"kept as hits with the weapon's numbers")
 
     lap("audio")
 

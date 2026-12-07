@@ -72,6 +72,15 @@ def fight_text(res) -> str:
             tag = "  (unresolved: upper limits)" if s in hr.diagnostics.get("unresolved_slots", []) and parts else ""
             lines.append(f"   {rec.names[s]:>16s}: " + (" | ".join(parts) + tag if parts else f"not measured ({why})")
                          + (f" | {launch}" if launch else ""))
+        for k in sorted(k for k in q if k.startswith("weapon_") and k.endswith(".speed_ratio")):
+            w, r = k.split(".")[0], q[k].summary()
+            e = q.get(f"{k.split('.')[0]}.ke_lost_fraction")
+            if "unresolved" in q[k].notes:          # the tone was silent too long: only a bound
+                txt = f"speed after/before < {r['p95']:.2f}" + (f", energy lost > {e.summary()['p5']:.0%}" if e else "")
+            else:
+                txt = f"speed after/before {r['p50']:.2f} [{r['p5']:.2f}, {r['p95']:.2f}]" + (
+                    f", energy lost {e.summary()['p50']:.0%} [{e.summary()['p5']:.0%}, {e.summary()['p95']:.0%}]" if e else "")
+            lines.append(f"   {'weapon ' + w[len('weapon_'):]:>16s}: {txt} (from the audio; owner not resolved)")
     for e in res.events:
         who = rec.names[e.slot] if e.slot is not None else "?"
         src = ", ".join(sorted({x.source for x in e.evidence}))
