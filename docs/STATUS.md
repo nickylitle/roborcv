@@ -427,8 +427,11 @@ read as a slow driver. First 17 fights: winners spend more time driving at the o
 of the time, higher in 13 of 15 fights). Limits: about half of each fight is clean track (contacts are
 merged blobs), heading fronts are missing for many robots (undercutters worst), and the horizontal
 spinners' attack angles (opponent 77 deg off the front) may be a front-finding artefact: check against
-overlays before use. Wanted from the pipeline: the fight's own refitted calibration and contact-resolved
-positions in the export, and how each front was decided.
+overlays before use. Done since: the export carries each fight's refitted camera
+(`<fight>__<camera>.calib.yaml`, used when present), and robots lost in a merged blob get the contact
+resolver's positions from the windows export (`fill_from_contacts`; initiative now known for 133 of 263
+hits). At 21 fights: winners drive at the opponent more in 16 of 19. Still wanted: how each front was
+decided, in the export.
 
 ## Gold set
 
