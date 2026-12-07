@@ -559,6 +559,15 @@ not predict impulse (Spearman -0.03, n 103). Angular momentum on 109 measured hi
 weapon loses under 3% of its speed), 14% bite-like, but 14% is also what chance pairing gives, so bites are
 not confirmed as a population. If a bite is real, its hundreds of joules can only go into cutting and heat.
 
+Traits against strength (8 Dec; `discover_strength_traits.md`, local). Bradley-Terry strength refitted
+without the processed fights, 124 robots with 3+ fights left, 916 tests: nothing survives Benjamini-Hochberg
+(smallest q 0.57). Leads that replicate in both halves (suggestive): at 12 lb, robots that drive briskly in
+the first 30 s are stronger (rho +0.30 adjusted), but opening speed does not separate winner from loser
+within a fight, so it marks a well-built robot, not a tactic; horizontals and undercutters that drive in to
+start hits are stronger (rho +0.6, 18 robots), verticals show nothing. Confident nulls: run-in speed at the
+hit, time pinned, worst hit taken, robot width. Limits: 2026 strengths are noisy (held-out slope 0.41), and
+confirming rho 0.2 needs about 400 to 550 rated robots with processed fights.
+
 ### 12. New events by automatic calibration (8 Dec)
 
 `calibrate-auto` was run on four uncalibrated events (`l-cal-*` jobs) and every overlay checked by eye.
