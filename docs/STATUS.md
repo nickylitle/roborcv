@@ -568,6 +568,14 @@ start hits are stronger (rho +0.6, 18 robots), verticals show nothing. Confident
 hit, time pinned, worst hit taken, robot width. Limits: 2026 strengths are noisy (held-out slope 0.41), and
 confirming rho 0.2 needs about 400 to 550 rated robots with processed fights.
 
+Design loads (8 Dec; `discover_design_loads.md`, local; 317 fights, 3,292 hits; unresolved hits censored,
+not 0). Impulse per hit p50 / p90 / p99: 3 lb 1.9 / 5.9 / 12 N s, 12 lb 6.5 / 23 / 47, 30 lb 14 / 49 / 97.
+Worst hit per robot-fight median / p90: 3 lb 4.7 / 10.5, 12 lb 15 / 38.5, 30 lb 26 / 86 N s. At 12 lb the
+risk of a failure (weapon down, drive down, immobile, finished) within 5 s of a hit doubles at about 11 N s
+[6.6, 18] (2 m/s), 10% per hit at 20 to 40 N s; it follows the size of that hit, not the hit count or damage
+so far. 30 lb shows no threshold yet (7 failures), 3 lb is not resolved. Flips cost more than launches
+(stuck within 15 s 24% against 14%). Most failures (301 of 447) have no measured hit just before them.
+
 ### 12. New events by automatic calibration (8 Dec)
 
 `calibrate-auto` was run on four uncalibrated events (`l-cal-*` jobs) and every overlay checked by eye.
