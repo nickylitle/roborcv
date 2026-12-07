@@ -1,4 +1,4 @@
-# roborcv status, 6 December 2026 (night)
+# roborcv status, 7 December 2026
 
 Where the work stands, for the next session. Read `CLAUDE.md` first. Each open problem below has its
 evidence and a next step. The owner's standing priorities: **identity**, then hit **velocity change**
@@ -44,7 +44,8 @@ Identity: 4 of 110 hits in the z batch have `identity_p` above 0.05.
 
 Against the gold set (Larg v Supernova only, `python gold/larg_supernova/dvscore.py <export>`): z1 holds
 the reference velocity change inside its 90% interval for 0.55 of 22 robot-hits (median vector error
-1.89 m/s), b1 for 0.50 of 24 (1.39 m/s). Target 0.90. The reference is straight lines through the
+1.89 m/s), b1 for 0.50 of 24 (1.39 m/s), c1 0.50 (1.68 m/s), c2 (window relabel) 0.58 (1.25 m/s).
+Target 0.90. The reference is straight lines through the
 hand-checked overhead positions 0.3 s each side of the contact: good for catching misses of several m/s,
 not for small ones.
 
@@ -85,15 +86,21 @@ Found 7 Dec, from c1's `windows.npz` against the gold track frame by frame:
 - **Fix (7 Dec):** `label_flips` cuts each window at every lost frame and every close pass (robots
   nearer than two radii), votes each frame against the camera's own whole-fight track and the anchor's,
   gives each stretch its majority, and lets a frame with a clear vote of its own keep it. The contact
-  view gets the same check against the anchor. Offline on c1: swapped robot-frames 433 to 121 of 2,725.
-  What is left is mostly airborne frames (5.71, 20.11 s), where the floor projection makes the gold
-  comparison itself unreliable.
+  view gets the same check against the anchor. c2 ran it: coverage 0.50 to 0.58, median error 1.68 to
+  1.25 m/s.
+- **Two more causes, found on c2 and fixed (7 Dec):** `harmonize_identities`, given two cameras that
+  disagree, flipped the first one on the tie, which is the overhead anchor: it undid correct labels after
+  the contact at 67.54 and 79.28 s. Ties now keep the anchor. And frames where a window sees only one
+  robot never voted, so a lone robot under the wrong name stayed wrong (40.86 s ceiling: the robot in
+  slot 1 sat 6 cm from the anchor's robot 0). They vote now, by which reference robot they sit on.
+  Offline on c1's windows all of this together: swapped robot-frames 433 to 42 of 2,725. c4 has the
+  anchor tie fix only; the one-robot vote goes into the next run.
 - **Hit fit rerun offline on the relabelled windows** (real gaps): against the straight-line reference,
   median vector error 1.50 to 1.36 m/s, p90 6.2 to 3.5, coverage 0.58 to 0.54. 31.39 s Larg went from
   15.7 m/s (error 17) to 2.0 (error 3). The intervals are still too narrow: coverage about 0.5 with
   correct labels.
 
-Next: score c2 (the rerun with the fix). Then the fit itself (contact-edge outliers, intervals too
+Next: score c4 and the next run (one-robot votes). Then the fit itself (contact-edge outliers, intervals too
 narrow): bring the evidence to the owner before changing `hits.py`. Then the fusion question:
 `hits.consistent_views` keeps the more informative camera and drops the other, which is overconfident
 when there is no third camera.
@@ -197,6 +204,26 @@ widens the interval).
 Weapon falls with the robots together and no video hit are now hits with the weapon's numbers only
 (b1 has 28 hits against 19 in z1). Next: measure their velocity change through the contact
 (`contact.py`), since the video hit finder cannot see inside a contact.
+
+### 8. Processing time (about 16 min per 12 lb fight with `--fine --contact`)
+
+Measured 7 Dec on Larg v Supernova (c1: tracking 273 s, low cameras 258 s, 4K windows and hits 431 s).
+Done the same day, none of it changes a result:
+- 4K windows dealt over every process (each camera had one process, so 4 of 6 sat idle).
+- The tracker's per-frame work: the largest colour difference per pixel was a slow numpy reduction
+  (`max(axis=2)`, about 70 s per camera); the lighting and motion checks picked their floor samples out
+  of every full frame. Same output to the bit on a 20 s clip, 24% faster at 640x360, 34% at 1280x720.
+  Low cameras have the same fix.
+- Floor mask, floor-area grid and the remote file's info are built once per process, not per 4K window
+  (about 2 s a window).
+- Low cameras' first pass (backgrounds, stabiliser, floor motion for the clock) runs beside the high
+  cameras' tracking instead of after it (about a third of their work).
+- The log now times the 4K windows, the contacts and the hit fits apart.
+
+One 4K window, profiled: about 15 s, of which fetching (about 6.5 MB) and decoding is about 5 s and
+the tracker on 1920x1080 frames most of the rest. Left: tracking the windows at a smaller size would
+cut that most, but changes the measurement (the owner keeps 4K: bring evidence first). Timings are read
+from real runs as they happen, not from dedicated timing runs.
 
 ## Gold set
 
