@@ -208,9 +208,9 @@ def timelines(x: np.ndarray, rate: int, t0: float = 0.0, n_max: int = 2, min_on_
         return []
     df, dt = float(fb[1] - fb[0]), HOP / RATE
     grid = np.arange(F0_MIN, F0_MAX, 1.0)
-    paths = []
-    for _ in range(n_max):
-        S = _salience(L, df, grid)
+    paths, L0 = [], L
+    for _ in range(n_max + 1):                                    # one path more than weapons wanted: a third family
+        S = _salience(L, df, grid)                                # then has a path of its own
         idx = _viterbi(S, 1.0, dt)
         f, sd, lev = _refine(L, df, np.where(idx >= 0, grid[np.clip(idx, 0, None)], np.nan))
         s = np.where(idx >= 0, S[np.clip(idx, 0, None), np.arange(len(t))], 0.0)
@@ -222,15 +222,33 @@ def timelines(x: np.ndarray, rate: int, t0: float = 0.0, n_max: int = 2, min_on_
         L = _erase(L, df, f, dt)
     out = []
     for p in _weapons(paths, dt, n_max):
-        if np.isfinite(p["f"]).sum() * dt < min_on_s:
-            continue
+        _drop_visits(p["f"], L0, df)
         on = np.isfinite(p["f"])
-        conf = np.clip((p["s"] - MIN_SALIENCE) / 20.0, 0, 1)
+        if on.sum() * dt < min_on_s:
+            continue
+        conf = np.clip((p["s"] - MIN_SALIENCE) / 20.0, 0, 1) * on
         out.append(WeaponTimeline("", t, p["f"], p["sd"], conf, _plateau(p["f"]), p["lev"][:, on].mean(axis=1)))
     out.sort(key=lambda w: -w.seconds_on)
     for k, w in enumerate(out):
         w.label = "AB"[k] if k < 2 else str(k)
     return out
+
+
+def _drop_visits(f: np.ndarray, L: np.ndarray, df: float, hold: int = 25, back: int = 250) -> None:
+    """A weapon is at one speed at a time. Where the track falls but the tone it left sounds on for
+    0.5 s (two of its first four harmonics each 12 dB above the floor in most frames), the track has gone to
+    another family: those frames are removed, up to its return to the old speed (within 3%) or 5 s."""
+    i = np.nonzero(np.isfinite(f))[0]
+    for a, b in zip(i[:-1], i[1:]):
+        if not f[b] < 0.96 * f[a] or not np.isfinite(f[a]):
+            continue
+        rows = np.clip(np.round(np.arange(1, 5) * f[a] / df).astype(int), 2, L.shape[0] - 3)
+        cols = np.arange(b + 4, min(b + 4 + hold, L.shape[1]))    # past the window that still holds the old tone
+        lev = np.max([L[rows + k][:, cols] for k in (-1, 0, 1)], axis=0)
+        if len(cols) == hold and np.sum(np.mean(lev >= 12.0, axis=1) > 0.7) >= 2:   # a climbing tone only crosses them
+            later = np.arange(b, min(b + back, len(f)))
+            home = later[np.abs(f[later] / f[a] - 1) < 0.03]
+            f[b:(home[0] if home.size else later[-1] + 1)] = np.nan
 
 
 def _pieces(paths: list[dict], dt: float) -> list[dict]:
@@ -281,7 +299,8 @@ def _weapons(paths: list[dict], dt: float, n_max: int = 2, tol: float = 0.13, jo
        fall, but a rise only at a motor's rate. Longer pieces choose first.
     3. A weapon that starts right after another's piece ends, lower, and after which the other is
        never heard again, is the same weapon running slower (damaged or throttled): merged.
-    4. The n_max weapons heard longest are kept."""
+    4. A weapon heard again after 10 s of silence, slower and only briefly, is a third family there.
+    5. The n_max weapons heard longest are kept."""
     pcs = _pieces(paths, dt)
     n_t = len(paths[0]["f"])
 
@@ -351,6 +370,15 @@ def _weapons(paths: list[dict], dt: float, n_max: int = 2, tol: float = 0.13, jo
             if bad is None and dip is None:
                 break
             (dip or min(bad, key=lambda q: q["b"] - q["a"]))["weapon"] = -1
+    for k in ids:                                                 # back after 10 s of silence, slower and for under a
+        mine = sorted((q for q in pcs if q["weapon"] == k), key=lambda q: q["a"])   # quarter of its time: a third family
+        for i in range(1, len(mine)):
+            late, on = mine[i:], sum(q["b"] - q["a"] for q in mine)
+            if ((late[0]["a"] - max(q["b"] for q in mine[:i])) * dt > 10.0 and max(q["top"] for q in late) < 0.9 * tops[k]
+                    and sum(q["b"] - q["a"] for q in late) < 0.25 * on):
+                for q in late:
+                    q["weapon"] = -1
+                break
     out = []
     for k in ids:
         w = dict(f=np.full(n_t, np.nan), sd=np.full(n_t, np.nan), s=np.zeros(n_t), lev=np.zeros((12, n_t), np.float32))
@@ -367,130 +395,111 @@ def _weapons(paths: list[dict], dt: float, n_max: int = 2, tol: float = 0.13, jo
 # ---------------------------------------------------------------- 4. hits
 
 def _climb(t, P, f1, tau):
-    """Speed after a drop at t = 0: from f1 back towards the plateau P with time constant tau."""
+    """Speed t seconds after it was f1: back towards the plateau P with time constant tau."""
     return P - (P - f1) * np.exp(-t / tau)
 
 
-def _fit(model, t, f, p0, bounds, rng, n):
-    """Least-squares fit, then n parameter draws from its covariance. Frames 20 ms apart share most of
-    a 128 ms window, so their errors are not independent: the covariance is scaled up by the overlap."""
+def _fit(t, f, rng, n, top):
+    """Climb law fitted to a run, then n parameter draws from the covariance. f1 is the speed at t = 0,
+    which may lie before or after the run, so the speed wanted is itself a fitted parameter. Frames
+    20 ms apart share most of a 128 ms window, so their errors are not independent: the covariance is
+    scaled up by the overlap. -> best (P, f1, tau), draws; (None, None) if it fails."""
+    hi = 1.3 * max(top, f.max())
+    bounds = ([f.min(), 0.0, 0.03], [hi, hi, 30.0])
     try:
-        popt, pcov = optimize.curve_fit(model, t, f, p0=p0, bounds=bounds, maxfev=4000)
+        popt, pcov = optimize.curve_fit(_climb, t, f, p0=(f.max(), f[np.argmin(np.abs(t))], 0.5), bounds=bounds, maxfev=4000)
     except (RuntimeError, ValueError):
         return None, None
-    if not np.all(np.isfinite(pcov)):
+    pcov = pcov * (NFFT / HOP)
+    if not np.all(np.isfinite(pcov)) or pcov[1, 1] > (0.05 * hi) ** 2:      # the run does not pin the speed at t = 0
         return None, None
-    draws = rng.multivariate_normal(popt, pcov * (NFFT / HOP), n, method="svd")
-    return popt, np.clip(draws, bounds[0], bounds[1])
+    return popt, np.clip(rng.multivariate_normal(popt, pcov, n, method="svd"), *bounds)
 
 
-def _drops(tl: WeaponTimeline, min_fall: float = 0.04, max_gap_s: float = 1.0):
-    """Sudden falls of the fundamental: (index of the last frame before, index of the first after,
-    log ratio), also across a short silence."""
-    if tl.heard.sum() < 2:
-        return []
+def _drops(tl: WeaponTimeline, min_fall: float = 0.04, max_gap_s: float = 4.0):
+    """Sudden falls of the fundamental: (index of the last frame before, index of the first after),
+    also across a silence. A fall in several steps less than 0.3 s apart is one drop."""
     i = np.nonzero(tl.heard)[0]
-    step = np.log(tl.f[i[1:]] / tl.f[i[:-1]])
-    ok = (step < np.log(1 - min_fall)) & (tl.t[i[1:]] - tl.t[i[:-1]] <= max_gap_s)
-    out: list[tuple[int, int, float]] = []
-    for a, b in zip(i[:-1][ok], i[1:][ok]):
-        if out and tl.t[a] - tl.t[out[-1][1]] <= 0.3:              # a fall in two steps is one drop
-            a = out.pop()[0]
-        out.append((int(a), int(b), float(np.log(tl.f[b] / tl.f[a]))))
+    out: list[tuple[int, int]] = []
+    for a, b in zip(i[:-1], i[1:]):
+        if tl.f[b] < (1 - min_fall) * tl.f[a] and tl.t[b] - tl.t[a] <= max_gap_s:
+            if out and tl.t[a] - tl.t[out[-1][1]] <= 0.3:
+                a = out.pop()[0]
+            out.append((int(a), int(b)))
     return out
 
 
-def _run_end(tl: WeaponTimeline, j: int, max_s: float, gap_s: float = 0.5) -> int:
-    """Last frame of the smooth run that starts at frame j: up to the next drop, silence or max_s."""
+def _run(tl: WeaponTimeline, j: int, step: int = 1, max_s: float = 3.0, gap_s: float = 0.5) -> np.ndarray:
+    """Heard frames of the smooth run from frame j forwards (step 1) or backwards (-1), in time order:
+    up to the next sudden fall, a silence longer than gap_s, or max_s."""
     dt = tl.t[1] - tl.t[0]
-    last, e = j, j
-    while e + 1 < len(tl.t) and tl.t[e + 1] - tl.t[j] <= max_s:
-        e += 1
+    out, e = [j], j
+    while 0 <= e + step < len(tl.t) and abs(tl.t[e + step] - tl.t[j]) <= max_s and abs(e + step - out[-1]) * dt <= gap_s:
+        e += step
         if tl.heard[e]:
-            if tl.f[e] < 0.96 * tl.f[last]:
-                return last
-            last = e
-        elif (e - last) * dt > gap_s:
-            break
-    return last
+            lo, hi = sorted((out[-1], e))
+            if tl.f[hi] < 0.96 * tl.f[lo]:
+                break
+            out.append(e)
+    return np.array(out[::step])
 
 
-def hit_drop(tl: WeaponTimeline, t_hit: float, search_s: float = 0.6, max_silence_s: float = 0.5,
-             min_conf: float = 0.15, n: int = 400, seed: int = 0) -> dict:
-    """Speed of one weapon just before and just after a hit at t_hit.
-
-    The drop is the largest sudden fall within search_s of t_hit (video hit times and the sound
-    differ by some tenths of a second); with no sudden fall the two sides are compared at t_hit with
-    a straight line each. Before a drop: a straight line through the last 0.5 s. After: the climb that
-    follows, fitted and extrapolated back. Both are evaluated at the drop time: the last frame heard
-    before the fall, give or take half a window (the tone breaks at the impact; what follows a
-    silence is already the climb), so a longer silence gives a wider interval.
-
-    A silence longer than max_silence_s, or longer than the time constant of the climb that follows,
-    is not extrapolated over, since that would rest on the motor law alone: the weapon only climbs, so the first speed heard again is an upper limit for the speed
-    after the hit (status and notes start with "unresolved", as for the other hit numbers).
-    Returns status "ok" with Quantity samples, or the reason the weapon could not be measured."""
-    rng = np.random.default_rng(seed)
-    out = dict(weapon=tl.label, plateau_hz=tl.plateau_hz, status="ok", sudden=False)
-    near = [d for d in _drops(tl, max_gap_s=4.0)
-            if tl.t[d[0]] <= t_hit + search_s and tl.t[d[1]] >= t_hit - search_s and tl.t[d[0]] >= t_hit - 2 * search_s]
-    if near:
-        a, b, _ = min(near, key=lambda d: d[2])
-        out["sudden"] = True
-    else:                                                          # no sudden fall: frames either side of t_hit
-        k = np.nonzero(tl.heard)[0]
-        before, after = k[tl.t[k] <= t_hit], k[tl.t[k] > t_hit]
-        if not before.size or not after.size or tl.t[after[0]] - tl.t[before[-1]] > 0.2:
-            return dict(out, status="not heard around the hit")
-        a, b = int(before[-1]), int(after[0])
-    t_lo, t_hi = float(tl.t[a]), float(tl.t[b])
-    out["t_drop"] = (t_lo, t_hi)
-    # the tone breaks at the impact: the drop is where the silence starts, give or take half a window
-    td = rng.uniform(t_lo - GAP_S, t_lo + GAP_S, n) if out["sudden"] else np.full(n, t_hit)
-
-    def line(m):                                                   # straight line through frames m, at the drop time
-        tp, fp = tl.t[m] - t_lo, tl.f[m]
-        A = np.stack([np.ones_like(tp), tp], axis=1)
-        coef = np.linalg.lstsq(A, fp, rcond=None)[0]
-        s2 = max(float(np.sum((fp - A @ coef) ** 2)) / (len(fp) - 2), float(np.median(tl.f_sd[m])) ** 2)
-        c = rng.multivariate_normal(coef, np.linalg.inv(A.T @ A) * s2 * (NFFT / HOP), n, method="svd")
-        return c[:, 0] + c[:, 1] * (td - t_lo)
-
-    # before the drop
-    m = tl.heard & (tl.t >= t_lo - 0.5 - GAP_S) & (tl.t <= t_lo - GAP_S * out["sudden"])
+def _speed_at(tl: WeaponTimeline, idx: np.ndarray, td: np.ndarray, ref: float, near: float, rng, n: int):
+    """Speed at the times td (all close to ref), extrapolated from the run idx, whose frame nearest
+    to ref is at `near`. A run after ref that rises by 3% or more: the climb law, which also reaches
+    back over a silence. Else a straight line through the 0.3 s next to `near` (0.3 s of a climb
+    bends by under 1%). -> samples (None: too few frames, or a silence the climb law cannot be
+    taken over), whether the climb law was tried."""
+    t, f = tl.t[idx], tl.f[idx]
+    if near > ref and len(idx) >= 15 and f[-5:].mean() > 1.03 * f[:5].mean():
+        popt, draws = _fit(t - ref, f, rng, n, tl.plateau_hz)
+        if popt is not None or near - ref > 0.15:
+            return (None if popt is None else np.clip(_climb(td - ref, *draws.T), 0, None)), True
+    m = np.abs(t - near) <= 0.3
     if m.sum() < 5:
-        return dict(out, status="not heard before the hit")
-    mp, pre = m, line(m)
-    # after the drop
-    if not out["sudden"]:                                          # nothing to extrapolate over: the same line fit
-        m = tl.heard & (tl.t >= t_hi) & (tl.t <= t_hi + 0.5)
-        if m.sum() < 5:
-            return dict(out, status="not heard after the hit")
-        post = line(m)
-    else:
-        silent, popt = t_hi - t_lo, None
-        if silent <= max_silence_s:
-            m = tl.heard & (tl.t >= t_hi + GAP_S) & (tl.t <= tl.t[_run_end(tl, b, 3.0)])
-            if m.sum() < 10:
-                return dict(out, status="not heard after the hit")
-            tq, fq = tl.t[m] - t_lo, tl.f[m]
-            hi = 1.3 * max(tl.plateau_hz, fq.max())
-            popt, draws = _fit(_climb, tq, fq, (fq.max(), fq[0], 0.5), ([fq.min(), 0.0, 0.03], [hi, hi, 30.0]), rng, n)
-            if popt is None:
-                return dict(out, status="climb after the hit could not be fitted")
-            post = _climb(td - t_lo, draws[:, 0], draws[:, 1], draws[:, 2])
-        if popt is None or silent > popt[2]:                       # silence too long, or longer than one time constant
-            post, td = np.full(n, tl.f[b]), np.full(n, t_lo)
-            pre = line(mp)
-            out["status"] = f"unresolved: silent {silent:.1f} s after the hit, upper limit from the first speed heard again"
-    after = tl.heard & (tl.t >= t_hi) & (tl.t <= t_hi + 0.5)
-    out["conf"] = float(min(np.median(tl.conf[mp]), np.median(tl.conf[after])))    # the weaker side decides
+        return None, False
+    A = np.vander(t[m] - near, 2)
+    coef = np.linalg.lstsq(A, f[m], rcond=None)[0]
+    s2 = max(float(np.sum((f[m] - A @ coef) ** 2)) / (m.sum() - 2), float(np.median(tl.f_sd[idx][m])) ** 2)
+    c = rng.multivariate_normal(coef, np.linalg.inv(A.T @ A) * s2 * (NFFT / HOP), n, method="svd")
+    return c[:, 0] * (td - near) + c[:, 1], False
+
+
+def _measure(tl: WeaponTimeline, a: int, b: int, t_hit: float | None = None, max_silence_s: float = 1.0,
+             min_conf: float = 0.15, n: int = 400, seed: int = 0) -> dict:
+    """Speed just before and just after a fall between frames a (last before) and b (first after).
+    t_hit given: no sudden fall, the two sides are compared at t_hit. See hit_drop."""
+    rng = np.random.default_rng(seed)
+    sudden = t_hit is None
+    t_lo, t_hi = float(tl.t[a]), float(tl.t[b])
+    out = dict(weapon=tl.label, plateau_hz=tl.plateau_hz, status="ok", sudden=sudden, t_drop=(t_lo, t_hi))
+    # the tone breaks at the impact: the drop is where the silence starts, give or take half a window
+    td = rng.uniform(t_lo - GAP_S, t_lo + GAP_S, n) if sudden else np.full(n, t_hit)
+    before, after = _run(tl, a, -1), _run(tl, b)
+    if sudden:                                                     # frames next to the drop mix both speeds
+        before, after = before[tl.t[before] <= t_lo - GAP_S], after[tl.t[after] >= t_hi + GAP_S]
+    if len(before) < 5 or len(after) < 5:
+        return dict(out, status=f"not heard {'before' if len(before) < 5 else 'after'} the hit")
+    out["conf"] = float(min(np.median(tl.conf[before[-25:]]), np.median(tl.conf[after[:25]])))   # the weaker side decides
     if out["conf"] < min_conf:
         return dict(out, status="tone too weak around the hit")
+    pre, _ = _speed_at(tl, before, td, t_lo, t_lo, rng, n)
+    post, climbs = _speed_at(tl, after, td, t_lo, t_hi, rng, n)
+    silent = t_hi - t_lo
+    if pre is None or post is None and silent <= 0.15:
+        return dict(out, status=f"not heard {'before' if pre is None else 'after'} the hit")
+    out["climbing"] = bool(tl.f[before[-1]] > 1.03 * tl.f[before[max(-25, -len(before))]])   # still spinning up when hit
+    if silent > 0.15:
+        first = rng.normal(tl.f[b], tl.f_sd[b], n)
+        if post is None or silent > max_silence_s or (climbs and np.percentile(post, 5) <= 0):
+            pre, post = _speed_at(tl, before, np.full(n, t_lo), t_lo, t_lo, rng, n)[0], first
+            out["status"] = f"unresolved: silent {silent:.1f} s after the hit, upper limit from the first speed heard again"
+        else:                                                      # between the two bounds, a free climb more likely
+            post = post + rng.uniform(0, 1, n) ** 2 * (first - post)
     if np.percentile(pre, 95) - np.percentile(pre, 5) > 0.1 * np.median(pre):
         return dict(out, status="speed before the hit not steady enough to measure")
     ratio = np.clip(post, 0, None) / pre
-    note = f"weapon {tl.label}, plateau {tl.plateau_hz:.1f} Hz; owner robot not resolved"
+    note = f"weapon {tl.label}, plateau {tl.plateau_hz:.1f} Hz" + ", hit while climbing" * out["climbing"]
     if out["status"] != "ok":
         note += "; " + out["status"]
     r = float(np.median(ratio))
@@ -500,6 +509,40 @@ def hit_drop(tl: WeaponTimeline, t_hit: float, search_s: float = 0.6, max_silenc
     out.update(speed_pre=q("speed_pre", "Hz", pre), speed_post=q("speed_post", "Hz", post),
                speed_ratio=q("speed_ratio", "-", ratio), ke_lost=q("ke_lost_fraction", "-", 1 - ratio ** 2))
     return out
+
+
+def impacts(tl: WeaponTimeline, **kw) -> list[dict]:
+    """Every sudden fall of one weapon's speed, measured as in hit_drop, whether or not the video saw
+    a hit there (a weapon also bites the floor and the walls, and a video hit time can be the landing
+    a second after the bite)."""
+    return [_measure(tl, a, b, **kw) for a, b in _drops(tl)]
+
+
+def hit_drop(tl: WeaponTimeline, t_hit: float, search_s: float = 0.6, **kw) -> dict:
+    """Speed of one weapon just before and just after a hit at t_hit.
+
+    The drop is the largest sudden fall within search_s of t_hit (video hit times and the sound
+    differ by some tenths of a second); with no sudden fall the two sides are compared at t_hit.
+    Each side is the smooth run of the tone next to the drop, extrapolated to the drop time: before,
+    a straight line through the last 0.3 s, which follows a weapon that is still spinning up; after,
+    the climb law fitted to the climb that follows. The drop time is the last frame heard before the
+    fall, give or take half a window.
+
+    Where the tone is silent for more than 0.15 s after the impact, the weapon may have climbed freely
+    through the silence (the climb law fitted to what follows: the lowest the speed can have been) or been held until
+    it is heard again (the first speed heard: the highest). The after value is drawn between the two
+    with weight u squared, u uniform: half the draws lie in the quarter next to the free climb. A
+    silence longer than max_silence_s, or a free climb that reaches back to a standstill, leaves only
+    the upper limit (status and notes start with "unresolved", as for the other hit numbers).
+    Returns status "ok" with Quantity samples, or the reason the weapon could not be measured."""
+    near = [(a, b) for a, b in _drops(tl) if t_hit - 2 * search_s <= tl.t[a] <= t_hit + search_s and tl.t[b] >= t_hit - search_s]
+    if near:
+        return _measure(tl, *min(near, key=lambda d: tl.f[d[1]] / tl.f[d[0]]), **kw)
+    k = np.nonzero(tl.heard)[0]                                    # no sudden fall: frames either side of t_hit
+    before, after = k[tl.t[k] <= t_hit], k[tl.t[k] > t_hit]
+    if not before.size or not after.size or tl.t[after[0]] - tl.t[before[-1]] > 0.2:
+        return dict(weapon=tl.label, plateau_hz=tl.plateau_hz, status="not heard around the hit", sudden=False)
+    return _measure(tl, int(before[-1]), int(after[0]), t_hit, **kw)
 
 
 # ---------------------------------------------------------------- 5. spin-ups
@@ -516,22 +559,18 @@ def spin_ups(tl: WeaponTimeline, min_gain: float = 1.25, max_s: float = 8.0, n: 
     k = np.nonzero(tl.heard)[0]
     if k.size < 10:
         return []
-    starts = {int(k[0])} | {b for _, b, _ in _drops(tl, max_gap_s=np.inf)}
+    starts = {int(k[0])} | {b for _, b in _drops(tl, max_gap_s=np.inf)}
     starts |= {int(j) for i, j in zip(k[:-1], k[1:]) if tl.t[j] - tl.t[i] > 0.3}
     out = []
     for j in sorted(starts):
-        e = _run_end(tl, j, max_s)
-        m = tl.heard.copy()
-        m[:j], m[e + 1:] = False, False
-        if m.sum() < 15:
+        idx = _run(tl, j, max_s=max_s)
+        if len(idx) < 15:
             continue
-        idx = np.nonzero(m)[0]
-        idx = idx[int(np.argmin(tl.f[idx][:max(1, int(np.argmax(tl.f[idx])))] if np.argmax(tl.f[idx]) else [0])):]
-        t, f = tl.t[idx] - tl.t[idx[0]], tl.f[idx]                  # from the lowest speed before the top
+        idx = idx[int(np.argmin(tl.f[idx][:max(1, int(np.argmax(tl.f[idx])))])):]   # from the lowest speed before the top
+        t, f = tl.t[idx] - tl.t[idx[0]], tl.f[idx]
         if t[-1] < 1.0 or np.percentile(f, 90) < min_gain * f[0]:
             continue
-        hi = 1.3 * f.max()
-        popt, draws = _fit(_climb, t, f, (f.max(), f[0], 0.5), ([f[0], 0.0, 0.03], [hi, hi, 30.0]), rng, n)
+        popt, draws = _fit(t, f, rng, n, 0.0)
         if popt is None or f[-5:].mean() < 0.93 * popt[0] or t[-1] < 2 * popt[2]:
             continue
         P, f1, tau = draws.T
@@ -553,22 +592,27 @@ class WeaponAnalysis:
     timelines: list[WeaponTimeline]
     hits: list[dict]             # per hit: dict(t=..., weapons=[hit_drop result per weapon])
     spinups: list[dict]
+    impacts: list[dict] = field(default_factory=list)   # every sudden fall of every weapon; hit_t = its video hit or None
 
 
 def analyse(x: np.ndarray, rate: int, t0: float, hit_times=(), t_from: float | None = -1.0,
             t_to: float | None = None) -> WeaponAnalysis:
-    """Timelines, per-hit speed drops and spin-ups for one fight. t0 = fight-clock time of sample 0."""
+    """Timelines, per-hit speed drops, all sudden drops and spin-ups for one fight. t0 = fight-clock
+    time of sample 0."""
     tls = timelines(x, rate, t0, t_from=t_from, t_to=t_to)
     hits = [dict(t=float(th), weapons=[hit_drop(tl, float(th)) for tl in tls]) for th in hit_times]
-    seen: dict = {}
+    falls = [dict(d, hit_t=None) for tl in tls for d in impacts(tl)]
+    seen = {(d["weapon"], d["t_drop"]): d for d in falls}
     for h in hits:                                                 # two hits close together can share one drop
         for d in h["weapons"]:
-            first = seen.setdefault((d["weapon"], d.get("t_drop")), h["t"])
-            if "speed_ratio" in d and d["sudden"] and first != h["t"]:
-                d["same_drop_as"] = first
+            fall = seen.get((d["weapon"], d.get("t_drop"))) if d["sudden"] else None
+            if fall and fall["hit_t"] is None:
+                fall["hit_t"] = h["t"]
+            elif fall and "speed_ratio" in d:
+                d["same_drop_as"] = fall["hit_t"]
                 for q in ("speed_pre", "speed_post", "speed_ratio", "ke_lost"):
-                    d[q].notes += f"; same drop as the hit at {first:.2f} s"
-    return WeaponAnalysis(tls, hits, [s for tl in tls for s in spin_ups(tl)])
+                    d[q].notes += f"; same drop as the hit at {fall['hit_t']:.2f} s"
+    return WeaponAnalysis(tls, hits, [s for tl in tls for s in spin_ups(tl)], falls)
 
 
 def attach(an: WeaponAnalysis, hits: list[dict]) -> None:
