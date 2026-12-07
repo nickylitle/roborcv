@@ -752,8 +752,9 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
     if not touch.size:
         X = [np.asarray(R["robots"][q]["xy"]) for q in range(2)]
         stacked = np.linalg.norm(X[0] - X[1], axis=1) < 0.45 * (min(sizes[0][:2]) + min(sizes[1][:2]))
-        return why(f"never resolved touching (both robots sure in {int(ok.sum())} of {len(t)} times; one on top of "
-                   f"the other, which boxes on the floor cannot describe, in {int(np.nansum(stacked))})")
+        closest = f"boxes {100 * np.nanmin(sep):.0f} cm apart at closest; " if ok.any() else ""
+        return why(f"never resolved touching ({closest}both robots sure in {int(ok.sum())} of {len(t)} times; one on "
+                   f"top of the other, which boxes on the floor cannot describe, in {int(np.nansum(stacked))})")
     k = touch[0]
     apart = np.flatnonzero(ok[:k] & (sep[:k] >= 0.02))
     lo = float(t[apart[-1]]) if apart.size else gap[0]

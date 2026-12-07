@@ -101,8 +101,38 @@ Found 7 Dec, from c1's `windows.npz` against the gold track frame by frame:
   15.7 m/s (error 17) to 2.0 (error 3). The intervals are still too narrow: coverage about 0.5 with
   correct labels.
 
-Next: score c4 and the next run (one-robot votes). Then the fit itself (contact-edge outliers, intervals too
-narrow): bring the evidence to the owner before changing `hits.py`. Then the fusion question:
+**Result (c5, 7 Dec, with the one-robot votes):** the median gap between two cameras' velocity changes
+on Larg v Supernova fell from 3.87 m/s (b1, c1) to 2.96 (c2, c4) to **0.72 m/s**. The cameras now agree;
+in their own sd units they are still 2.47 apart (0.50 of pairs within 2.15 sd, target 0.90), so what is
+left of problem 1 is the intervals. Gold: c5 0.50 coverage, median error 1.34 m/s (5.71 s, Larg airborne,
+got worse; 31.39 s Larg went from 3.8 to 0.4 m/s off).
+
+Why the intervals are narrow: synthetic fights cover 0.88 to 0.96 (30 trials), so the fit is honest
+for independent 1 px centroid noise. Real centroid errors are larger and correlated from frame to
+frame (blob shape, shadows, a spinning weapon). A robust (Student-t) segment fit, tried offline on c2's
+relabelled windows, moved gold coverage only 0.54 to 0.62: not the answer on its own. On synthetic fights it
+keeps coverage (dv 0.92 and 0.96 over 30 trials, against 0.88 and 0.96 before), so it is safe but weak.
+
+Measured on c5's windows against the gold track (outside contacts, swaps excluded): centroid error
+3.6 px rms on the overhead 4K windows (15 mm), 3.0 px on the ceiling (25 mm), 6.9 px on the contact
+view, against the 1 px the fit assumes; frame-to-frame correlation 0.46, 0.64 and 0.20. The fit's
+chi2 scaling catches the size but not the correlation: errors that drift together look like motion
+to a quadratic segment. For AR(1) errors with correlation 0.5 to 0.64 a fitted velocity spreads about
+1.7 to 2.1 times what independent errors give, which is about what the coverage (0.5) says. Proposal
+Tested offline the same day: a segment fit with errors correlated as measured (GLS, frames 1/60 s
+apart correlating 0.55) widens c5's intervals only 10% and leaves gold coverage at 0.56. Not worth a
+change. The misses sit somewhere else: at the contacts the resolver could not measure through
+("never resolved touching" or "no sure positions after first touch"), 5 of 13 robot-hits are covered;
+at every other hit 10 of 12 (0.83, near the 0.9 asked). Either the fit or the gold reference (straight
+lines 0.3 s each side of the gap) is off at those contacts; shoves of a second or more bend the
+reference too. The "never resolved touching" note now says how close the two boxes came, to tell a
+box that under-describes the robot (a few cm) from a contact the resolver lost.
+
+d batch so far: d2 (Buzzzz-Kill v Bigheera) gives the same hits and velocity changes as b2 to the
+digit; that fight had no label swaps, so the relabelling leaves a clean fight alone.
+
+Next: the rest of the d batch (the eight reference fights at 3347eda and later) against b. Then the contacts that are not measured through (where
+the gold misses are). Then the fusion question:
 `hits.consistent_views` keeps the more informative camera and drops the other, which is overconfident
 when there is no third camera.
 
@@ -167,6 +197,10 @@ Plan: the `r3-<robot>` jobs give each robot's weapon tone across its other fight
 /2) and preferring exact matches; unresolved when both or neither match. Then put the owner in the
 weapon quantities and the report, and pool speed lost per hit and spin-ups per robot in `summary`.
 
+Archetypes now help here (7 Dec, `roborcv archetype`, from the NHRL wiki): a robot whose weapon is not a
+spinner (lifter, flipper, hammer, wedge) has no weapon tone, so in its fights every tone is the other
+robot's. Of the reference fights' robots only Bigheera is unknown (its wiki page says TBA).
+
 Evidence so far: Buzzzz-Kill's tone across 4 other fights is 101 Hz [99, 103] (6072 RPM at one cycle
 per turn), but its fight with Bigheera has tones at 131 and 170 Hz. Neither matches, so Bigheera's
 result decides it.
@@ -225,6 +259,9 @@ One 4K window, profiled: about 15 s, of which fetching (about 6.5 MB) and decodi
 the tracker on 1920x1080 frames most of the rest. Left: tracking the windows at a smaller size would
 cut that most, but changes the measurement (the owner keeps 4K: bring evidence first). Timings are read
 from real runs as they happen, not from dedicated timing runs.
+
+d2 (Buzzzz-Kill v Bigheera, 3347eda, sharing the laptop with a test run): tracking 513 s, low cameras
+208 s, 4K windows 92 s, contacts 56 s, hit fits 55 s, audio 14 s, events 22 s; 961 s in all.
 
 ## Gold set
 
