@@ -466,27 +466,35 @@ def floor_track(tr: TrackResult, cal, z: float) -> tuple[np.ndarray, np.ndarray,
     return tr.t, P, ~tr.merged.any(1) & ~tr.missing.any(1) & np.isfinite(P).all((1, 2))
 
 
-def label_flips(t: np.ndarray, P: np.ndarray, both: np.ndarray, refs: list, min_sep_m: float,
+def label_flips(t: np.ndarray, P: np.ndarray, seen: np.ndarray, refs: list, min_sep_m: float,
                 margin_m: float = 0.1) -> np.ndarray:
     """The frames of a hit window whose two robots must be swapped to sit on the reference tracks' robots.
 
-    Each frame where the window sees both robots votes once per reference (floor_track) that sees them
-    apart too. The window is cut into stretches at every frame where a robot is lost or the two are closer
-    than min_sep_m, and again where they come apart: the window's tracker can swap them there. Each
-    stretch takes its majority, and a frame with a clear vote of its own keeps it (a swap the cuts missed,
-    or one inside a close pass). Frames with no vote at all (merged, lost) keep the window's labels."""
+    seen: (n, 2) which robots the window has in each frame ((n,) for both or neither). Each frame votes
+    once per reference (floor_track) that sees both robots apart: a frame with both robots by both
+    positions, a frame with one robot by whether it sits on that robot or the other. The window is cut
+    into stretches at every frame where a robot is lost or the two are closer than min_sep_m, and again
+    where they come apart: the window's tracker can swap them there. Each stretch takes its majority, and
+    a frame with a clear vote of its own keeps it (a swap the cuts missed, or one inside a close pass).
+    Frames with no vote at all (merged, lost) keep the window's labels."""
+    seen = np.asarray(seen, bool)
+    seen = np.repeat(seen[:, None], 2, 1) if seen.ndim == 1 else seen
+    both, one = seen.all(1), seen.sum(1) == 1
     close = both & (np.linalg.norm(P[:, 0] - P[:, 1], axis=1) < min_sep_m)
     state = np.where(~both, 0, np.where(close, 1, 2))       # lost, close, clear: a new stretch at each change
     stretch = np.cumsum(np.r_[0, state[1:] != state[:-1]])
+    k1 = seen[:, 1].astype(int) * one                        # the robot a one-robot frame has
+    P1 = P[np.arange(len(t)), k1]
     v = np.zeros(len(t), int)
     for tc, Q, ok in refs:
         if len(tc) < 2:
             continue
         j = np.clip(np.searchsorted(tc, t), 1, len(tc) - 1)
         j = np.where(np.abs(tc[j - 1] - t) < np.abs(tc[j] - t), j - 1, j)
-        use = both & ok[j] & (np.abs(tc[j] - t) < 0.02)
-        same = np.linalg.norm(P - Q[j], axis=2).sum(1)
-        cross = np.linalg.norm(P - Q[j][:, ::-1], axis=2).sum(1)
+        near = ok[j] & (np.abs(tc[j] - t) < 0.02)
+        same = np.where(both, np.linalg.norm(P - Q[j], axis=2).sum(1), np.linalg.norm(P1 - Q[j, k1], axis=1))
+        cross = np.where(both, np.linalg.norm(P - Q[j][:, ::-1], axis=2).sum(1), np.linalg.norm(P1 - Q[j, 1 - k1], axis=1))
+        use = near & (both | one)
         v += np.where(use & (cross + margin_m < same), 1, np.where(use & (same + margin_m < cross), -1, 0))
     flip = np.zeros(len(t), bool)
     for k in np.unique(stretch):
@@ -503,9 +511,10 @@ def follow_coarse(res: TrackResult, coarse: TrackResult, cal_f, cal_c, z: float,
     with the whole fight's colour evidence. Returns how many frames were swapped."""
     if len(res.t) < 3 or len(coarse.t) < 3:
         return 0
-    _, P, both = floor_track(res, cal_f, z)
+    _, P, _ = floor_track(res, cal_f, z)
+    seen = ~res.merged & ~res.missing & np.isfinite(P).all(2)
     refs = [floor_track(coarse, cal_c, z)] + ([anchor] if anchor is not None else [])
-    flip = label_flips(res.t, P, both, refs, min_sep_m)
+    flip = label_flips(res.t, P, seen, refs, min_sep_m)
     res.swap_slots(flip)
     return int(flip.sum())
 
@@ -712,7 +721,7 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
     if tr_ref is not None:      # the resolver's colour naming can still swap partway: follow the anchor's track
         a, b = views[0][-1], views[1][-1]
         X = np.stack([np.asarray(R["robots"][q]["xy"], float) for q in range(2)], 1)
-        flip = label_flips(t, X, a.good & b.good, [floor_track(tr_ref, tr_ref.meta["calib"], z)],
+        flip = label_flips(t, X, np.stack([a.good, b.good], 1), [floor_track(tr_ref, tr_ref.meta["calib"], z)],
                            2 * ROBOT_RADIUS_M[wc])
         for f in ("uv", "good", "theta", "px_sd"):
             x, y = np.array(getattr(a, f)), np.array(getattr(b, f))     # copies: R keeps the resolver's naming
@@ -974,13 +983,10 @@ def _track_job(src: "CameraSource", wc: int, t0: float, t1: float, start_xy: np.
     return tr, reidentify(tr)
 
 
-def _witness_job(src: "CameraSource", wc: int, t0: float, t1: float, scale: float, anchor_t: np.ndarray,
-                 anchor_motion: np.ndarray, fused: tuple, robot_h: float):
-    """One low camera as a witness (witness.py), in its own process: put it on the anchor's clock from
-    the floor motion both cameras see, then measure both robots in every frame."""
-    from types import SimpleNamespace
-    from .crosscal import video_lag
-    from .witness import scan_lag, watch
+def _witness_prep(src: "CameraSource", wc: int, t0: float, t1: float, scale: float) -> dict:
+    """The part of a low camera's work that needs no high camera: its calibration at the working size,
+    stabiliser, backgrounds and the share of its floor changing in each frame (for its clock). Runs
+    beside the high cameras' tracking."""
     info = video_info(src.path)
     w, h = int(round(info.width * scale)), int(round(info.height * scale))
     cal = src.calib.scaled(w, h) if (src.calib.width, src.calib.height) != (w, h) else src.calib
@@ -1003,21 +1009,41 @@ def _witness_job(src: "CameraSource", wc: int, t0: float, t1: float, scale: floa
         mo.append(float((cv2.absdiff(g, prev)[floor] > 12).mean()) if prev is not None else np.nan)
         tm.append(tf - src.offset_s)
         prev = g
+    return dict(cal=cal, stab=stab, stab_notes=stab_notes, bgs=bgs, f0=f0, f1=f1, t=np.array(tm), motion=np.array(mo))
+
+
+def _stage1_job(kind: str, args: tuple):
+    """High cameras track and low cameras prepare in one pool, so the low cameras' first pass uses the
+    processes the high cameras leave idle."""
+    return _track_job(*args) if kind == "track" else _witness_prep(*args)
+
+
+def _witness_job(src: "CameraSource", prep: dict, wc: int, scale: float, anchor_t: np.ndarray,
+                 anchor_motion: np.ndarray, fused: tuple, robot_h: float):
+    """One low camera as a witness (witness.py), in its own process: put it on the anchor's clock from
+    the floor motion both cameras see, then measure both robots in every frame."""
+    from types import SimpleNamespace
+    from .crosscal import video_lag
+    from .witness import scan_lag, watch
+    cal, stab, bgs, f0, f1 = prep["cal"], prep["stab"], prep["bgs"], prep["f0"], prep["f1"]
+    warp = (lambda t, f: stab.warp(t, f)) if stab is not None else (lambda t, f: f)
     cam = src.recording.camera
     lag, _ = video_lag(SimpleNamespace(t=anchor_t, motion=anchor_motion),
-                       SimpleNamespace(t=np.array(tm), motion=np.array(mo)))
+                       SimpleNamespace(t=prep["t"], motion=prep["motion"]))
     note = f"video runs {lag:+.2f} s against the anchor"
     if not np.isfinite(lag):
         # the floor motion does not line up: try every lag on the keyframes and keep the one that finds
         # the robots where the high cameras put them
+        samples = keyframe_samples(src.path, f0, f1, scale)
+        if stab is not None:
+            samples, _ = stab.turn(samples)
         lag, _ = scan_lag(samples, cal, bgs, fused, ROBOT_RADIUS_M[wc], robot_h, src.offset_s)
         note = (f"video runs {lag:+.2f} s against the anchor (from where the robots are found; the floor "
-                f"motion does not line up)") if np.isfinite(lag) else \
-            "video sync with the high cameras not measurable, clocks taken as given"
+                f"motion does not line up)") if np.isfinite(lag) else             "video sync with the high cameras not measurable, clocks taken as given"
     wit = watch(((tf, warp(tf, fr)) for tf, fr in iter_frames(src.path, f0, f1, scale=scale)), cal, bgs, fused,
                 ROBOT_RADIUS_M[wc], robot_h, cam,
                 lag if np.isfinite(lag) else 0.0, src.offset_s)
-    wit.notes += [f"{cam}: {n}" for n in stab_notes]
+    wit.notes += [f"{cam}: {n}" for n in prep["stab_notes"]]
     wit.notes.append(f"{cam}: low camera, witness only; {note}; each robot measured in "
                      f"{wit.seen[:, 0].mean():.0%} / {wit.seen[:, 1].mean():.0%} of frames")
     return wit
@@ -1278,8 +1304,12 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         (low if is_low(src.calib) else todo).append(src)
     if not todo:
         todo, low = low, []
-    log.info("tracking %d cameras in %d processes", len(todo), pool_size(len(todo)))
-    for src, res in zip(todo, run_parallel(_track_job, [(x, wc, -1.0, dur + post_s, start_xy, scale) for x in todo])):
+    jobs = ([("track", (x, wc, -1.0, dur + post_s, start_xy, scale)) for x in todo]
+            + [("prep", (x, wc, -1.0, dur + post_s, scale)) for x in low])
+    log.info("tracking %d cameras (and preparing %d low ones) in %d processes", len(todo), len(low), pool_size(len(jobs)))
+    stage1 = run_parallel(_stage1_job, jobs)
+    preps = stage1[len(todo):]
+    for src, res in zip(todo, stage1[:len(todo)]):
         if isinstance(res, Exception):
             out.notes.append(f"{src.recording.camera}: tracking failed ({res})")
             continue
@@ -1329,8 +1359,10 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         extra = None
         if low:
             fused = fused_floor(out.tracks, ref.camera, z_nom)
-            jobs = [(x, wc, -1.0, dur + post_s, scale, ref.t, ref.motion, fused, 2 * z_nom) for x in low]
-            for src, res in zip(low, run_parallel(_witness_job, jobs)):
+            ready_low = [(x, pr) for x, pr in zip(low, preps) if not isinstance(pr, Exception)]
+            failed = [(x, pr) for x, pr in zip(low, preps) if isinstance(pr, Exception)]
+            jobs = [(x, pr, wc, scale, ref.t, ref.motion, fused, 2 * z_nom) for x, pr in ready_low]
+            for src, res in failed + list(zip([x for x, _ in ready_low], run_parallel(_witness_job, jobs))):
                 if isinstance(res, Exception):
                     out.notes.append(f"{src.recording.camera}: no picture (the video is black or flat all fight); "
                                      f"not used" if NO_PICTURE in str(res) else

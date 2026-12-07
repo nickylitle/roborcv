@@ -376,6 +376,11 @@ def test_hit_window_swap_at_a_close_pass_follows_the_anchor():
     flip = label_flips(t, seen, both, [own, anchor], 0.42)
     assert np.array_equal(flip, t > 0)
     assert not label_flips(t, true, both, [own, anchor], 0.42).any()
+    # after the pass the window loses one robot and keeps the other under the wrong name: that frame
+    # still votes, by which of the anchor's robots it sits on
+    one = np.c_[np.ones(len(t), bool), t <= 0.2]
+    flip = label_flips(t, seen, one, [own, anchor], 0.42)
+    assert np.array_equal(flip, t > 0)
 
 
 def test_weapon_fall_inside_a_contact_is_kept_as_a_heard_hit():
