@@ -478,6 +478,16 @@ fight): winners drive at the opponent more in 120 of 176 fights, spend less time
 (p 0.001). Speed gives a small edge (winner faster in about 58%, p 0.03 to 0.08), stronger in fights won
 by horizontals (21 of 27). Acceleration and attack angle do not separate them. Weapon tones owned: 89
 of 304.
+Opening against the rest (8 Dec, `scripts/driving_stats.py --window A B`, 237 fights): in the first 30 s
+winners and losers drive alike (only driving at the opponent leads, 99 of 164, p 0.01; centre 97 of 179
+and starting hits 69 of 130 do not separate). From 30 to 60 s, an equally short window, centre (81 of
+126), starting hits (69 of 104) and driving at the opponent (79 of 119) all separate, so the habits open
+up after the first exchanges: either the winner takes control then, or the loser is already damaged.
+Weapon speed against driving (`roborcv_data/stats/weapon_driving.py`, local): the audio almost never
+hears a weapon running slow (a heard tone is under 65% of full speed about 1% of the time), so throttle
+control cannot be read directly. Mid-fight spin-ups with no hit just before (83) come while the robot
+turns and drives away from the opponent, not at it, and the next hit is a median 8 s later. Weapon speed
+and spin-up time do not predict a robot's driving style (16 and 22 robots).
 
 ### 12. New events by automatic calibration (8 Dec)
 

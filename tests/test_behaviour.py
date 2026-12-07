@@ -166,6 +166,8 @@ def test_a_fight_exported_with_its_own_refitted_camera_is_measured_with_it(tmp_p
     b = fight_behaviour(tmp_path)
     assert b is not None and any(p.endswith(".calib.yaml") for p in loaded)
     assert 0.2 < b["robots"][0]["speed_p50"] < 0.4                    # |d/dt sin(t/3)| is at most 1/3 m/s
+    w = fight_behaviour(tmp_path, window=(0.0, 10.0))                  # only the first 10 s are measured
+    assert abs(w["robots"][0]["track_s"] - 10.0) < 0.5 and b["robots"][0]["track_s"] > 25.0
 
 
 def test_merged_frames_get_the_contact_resolvers_positions():

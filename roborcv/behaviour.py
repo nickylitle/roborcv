@@ -341,9 +341,11 @@ def event_key(tournament_id: str, cage) -> str:
     return f"{base}_cage{cage}"
 
 
-def fight_behaviour(export_dir, calib_root=None) -> dict | None:
+def fight_behaviour(export_dir, calib_root=None, window=(0.0, np.inf)) -> dict | None:
     """Driving metrics of one exported fight, or None when it has no summary, no high-camera track or
-    no calibration for it. Returns dict(fight, camera, robots [2 dicts], hits [rows])."""
+    no calibration for it. window (s from the fight start) limits the driving and the hits to part of
+    the fight, e.g. (0, 30) for the opening before damage builds up.
+    Returns dict(fight, camera, robots [2 dicts], hits [rows])."""
     from . import config
     from .camera import Calibration
     from .pipeline import floor_xy
@@ -387,8 +389,9 @@ def fight_behaviour(export_dir, calib_root=None) -> dict | None:
     if f.get("winner_slot") is not None and str(f.get("win_method", "")).upper() in ("KO", "TKO", "TO"):
         t_dead = last_driven(tr.t, vel, 1 - int(f["winner_slot"]), dur)
         t_end = min(dur, t_dead) if np.isfinite(t_dead) else dur
-    robots = drive_metrics(tr.t, pos, vel, cal.floor_m, tr.merged.any(1), heading, 0.0, t_end)
-    valid = [h for h in S.get("hits", []) if h.get("valid") and 0.0 <= h["t"] <= dur]
+    t_start, t_end = float(window[0]), min(t_end, float(window[1]))
+    robots = drive_metrics(tr.t, pos, vel, cal.floor_m, tr.merged.any(1), heading, t_start, t_end)
+    valid = [h for h in S.get("hits", []) if h.get("valid") and max(0.0, t_start) <= h["t"] <= min(dur, t_end)]
     hits = hit_metrics(tr.t, pos, vel, cal.floor_m, [h["t"] for h in valid], heading)
     num = lambda q, k: (np.nan if (q.get(k) or {}).get("p50") is None else float(q[k]["p50"]))
     arch = {i: a for i, a in enumerate(S.get("robots") or [])}
@@ -421,9 +424,10 @@ def _archetypes(path) -> dict:
         return {r["robot"]: (r["family"], r["kind"]) for r in csv.DictReader(fh)}
 
 
-def pool(outbox, out_dir=None, robots_csv=None, calib_root=None):
+def pool(outbox, out_dir=None, robots_csv=None, calib_root=None, window=(0.0, np.inf), suffix=""):
     """Every exported fight under outbox (the newest export of each fight), as rows for the two tables.
-    With out_dir, also writes driving.csv and driving_hits.csv there. Returns (robot rows, hit rows)."""
+    With out_dir, also writes driving{suffix}.csv and driving_hits{suffix}.csv there. window: as in
+    fight_behaviour. Returns (robot rows, hit rows)."""
     newest = {}
     for sp in glob.glob(os.path.join(str(outbox), "*", "summary.json")):
         try:
@@ -439,7 +443,7 @@ def pool(outbox, out_dir=None, robots_csv=None, calib_root=None):
     rows, hit_rows = [], []
     for fid, (_, d) in sorted(newest.items()):
         try:
-            b = fight_behaviour(d, calib_root)
+            b = fight_behaviour(d, calib_root, window)
         except Exception as e:                      # one bad export must not stop the night's pooling
             print(f"skipped {d}: {type(e).__name__}: {e}")
             continue
@@ -457,7 +461,7 @@ def pool(outbox, out_dir=None, robots_csv=None, calib_root=None):
             hit_rows.append({**head, "family": me["family"], "kind": me["kind"], "won": me["won"], **h})
     if out_dir is not None:
         Path(out_dir).mkdir(parents=True, exist_ok=True)
-        for name, table in (("driving.csv", rows), ("driving_hits.csv", hit_rows)):
+        for name, table in ((f"driving{suffix}.csv", rows), (f"driving_hits{suffix}.csv", hit_rows)):
             if table:
                 with open(Path(out_dir) / name, "w", newline="", encoding="utf-8") as fh:
                     wr = csv.DictWriter(fh, list(table[0]))
