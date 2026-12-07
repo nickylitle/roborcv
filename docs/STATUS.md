@@ -294,6 +294,11 @@ result decides it.
   It gave Gored a 392 Hz tone against KaZaA Lite although Gored's own tone is 139 Hz: 392 is about its
   third harmonic, so the rule and the rpm tone agree once x3 is allowed (x3 is not folded in matching
   because extra folds make chance matches).
+  Only rpm tones the rpm job calls "this robot's weapon" are used now: 7 robots' results say
+  "attribution uncertain" (Anubis, Bigheera, KaZaA Lite, Larg, Supernova, Tomahawk, Torrent), and the
+  first pass's Anubis and Torrent owners came from those. With that: 10 of 32 tones owned (Banguela,
+  Grim Ripper x4, Gored, Infrared, MegatRON x2, Grandeur). KaZaA Lite's uncertain tone is its
+  opponents' (scattered between fights), which supports the flamethrower rule.
 - Harmonic folds make chance matches common: with x1, x2, /2, x3/2 and x2/3 at +-6%, a random tone
   matches about 40% of the time. Keep the folds to octaves and the tolerance tight.
 
