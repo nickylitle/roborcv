@@ -4,6 +4,7 @@
   roborcv calibrate TOURNAMENT GAME CAMERA      mark floor corners/edges once per camera per event
   roborcv process TOURNAMENT GAME               track, measure hits, detect events, store results
   roborcv summary [--robot NAME] [--weight N]   distributions and failure rates from the database
+                  [--owners CSV]                and weapon numbers per robot, given tone owners
   roborcv validate --trials N                   synthetic ground-truth coverage test
 
 Video is streamed from BrettZone and never kept, unless --local-dir points at files you already have.
@@ -585,6 +586,17 @@ def cmd_summary(a, s):
             med = np.array([np.median(x) for x in ss])
             print(f"{name}: {len(ss)} robot-hits, median of medians {np.median(med):.3g}, "
                   f"90% of hit medians in [{np.percentile(med, 5):.3g}, {np.percentile(med, 95):.3g}]")
+    if a.owners:                     # weapon numbers per robot, from tones whose owner is known
+        pw = store.pooled_weapon(con, store.read_owner_probs(a.owners), a.min_owner_p, a.weight)
+        for robot in sorted(pw):
+            if a.robot and robot != a.robot.lower():
+                continue
+            ke = [v for v, _ in pw[robot]["ke_lost_fraction"]]
+            t90 = [v for v, _ in pw[robot]["spinup_t90_s"]]
+            print(f"weapon {robot:24s} energy lost per hit: "
+                  + (f"median {np.median(ke):.0%} over {len(ke)} hits, {sum(k > 0.3 for k in ke)} over 30%" if ke else "none")
+                  + "; spin-up to 90%: " + (f"median {np.median(t90):.1f} s over {len(t90)}" if t90 else "none")
+                  + f" (tones owned at p >= {a.min_owner_p})")
 
 
 def cmd_validate(a, s):
@@ -649,6 +661,8 @@ def main(argv=None):
     q.add_argument("--out", default="roborcv_clips"); q.set_defaults(fn=cmd_clip)
     q = sub.add_parser("summary"); q.add_argument("--robot"); q.add_argument("--weight", type=int)
     q.add_argument("--min-p", type=float, default=0.5); q.add_argument("--top", type=int, default=15)
+    q.add_argument("--owners", help="CSV of weapon tone owner probabilities (fight_id, weapon, robot, p)")
+    q.add_argument("--min-owner-p", type=float, default=0.9, help="owner probability a tone needs to count")
     q.set_defaults(fn=cmd_summary)
     q = sub.add_parser("validate"); q.add_argument("--trials", type=int, default=30); q.set_defaults(fn=cmd_validate)
     a = p.parse_args(argv)

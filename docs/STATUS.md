@@ -303,6 +303,24 @@ result decides it.
   opponents' (scattered between fights), which supports the flamethrower rule.
 - Harmonic folds make chance matches common: with x1, x2, /2, x3/2 and x2/3 at +-6%, a random tone
   matches about 40% of the time. Keep the folds to octaves and the tolerance tight.
+- **Joint fit across all fights (7 Dec, `roborcv_data/stats/discover_tone_owners.py`, report
+  `discover_tone_owners.md`).** One Bayesian mixture over all 314 fights and 453 tones at once: each robot has
+  one tone (or none: archetype prior), heard at x1, x2 or /2, drifting between events; each fight tone is
+  robot A's, robot B's or background; rpm tones are soft priors. Collapsed Gibbs, 4 chains. Results:
+  - **The rule above is mostly chance.** With robots re-paired at random it still owns 96 of 453 tones
+    (90%: 84 to 108) against 115 on the real pairings; its rpm-tone matches drop only from 87 to 62.
+  - Joint fit: **38 tones owned at p > 0.9** (8%), 161 at p > 0.9 given the tone is a weapon. Shuffled
+    pairings: 0 and 1 to 9. Synthetic tones from the fitted model: p in [0.9, 0.99) is right 92% of the
+    time (calibrated); "given a weapon" is right 77 to 89% (the rest are background tones).
+  - Several rpm-job tones disagree with the robots' own processed fights: Caldera 12 is 107 Hz in 11 of
+    17 fights (rpm job 152), Synthesis 30 107 Hz (rpm 82), Maximizer 123 Hz (rpm 104), Gored 390 Hz (rpm
+    139, x3). Leaving the rpm priors out gives more owners (53), not fewer.
+  - Limits: chains disagree on about 5% of tones (spread > 0.5); within-event scatter of a robot's
+    plateau is about 4 to 5%, so one-fight robots are never decided. More fights per robot is what helps.
+  - Pooling per robot: `roborcv summary --owners tone_owner_probs.csv` counts a tone's energy losses and
+    spin-ups for a robot only when it owns the tone at p >= 0.9 (`--min-owner-p`).
+  - Open: put the joint fit into the package as a command that writes owner probabilities to the
+    database (a design change, needs the owner's approval), and parallel tempering for the chains.
 
 ### 5. Weapon tones split by an octave
 
