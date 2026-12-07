@@ -347,7 +347,8 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             rng: np.random.Generator | None = None, prefer: str | None = None,
             heights: Sequence[float] | None = None, launch: Sequence[float] | None = None,
             flights: Sequence[dict | None] | None = None,
-            max_contact_s: float = 0.35, min_side_s: float = 0.1) -> HitResult:
+            max_contact_s: float = 0.35, min_side_s: float = 0.1,
+            t_impact: tuple[float, float] | None = None) -> HitResult:
     """Fit one hit for both robots.
 
     views[slot] is the list of ViewTrack for that robot (one per camera).
@@ -362,6 +363,8 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
     flights[slot]: flight_fit of a robot thrown into the air. Its image positions are back-projected at
     its height in the flight (an airborne robot looks displaced away from the camera), its after-hit
     segment ends when it lands, and its launch speed is the vertical part of its velocity change.
+    t_impact: (mean, sd) of the impact time on the fight clock from another source (the audio click).
+    The impact is then drawn from that normal, kept inside the gap, instead of evenly over the gap.
     """
     rng = rng or np.random.default_rng()
     D = n_draws
@@ -372,8 +375,13 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
     if hi - lo > max_contact_s:
         res.diagnostics.update(valid=False, flags=[f"contact lasted {hi - lo:.2f} s: a push or a pin, not one impact"])
         return res
+    if t_impact is not None and np.isfinite(t_impact[0]):
+        t_hit = t_impact[0]
+        t_hit_draws = np.clip(rng.normal(t_impact[0], t_impact[1], D), lo, hi)
+        res.diagnostics["t_impact"] = (float(t_impact[0]), float(t_impact[1]))
+    else:
+        t_hit_draws = rng.uniform(lo, hi, D)
     t_hit = float(np.clip(t_hit, lo, hi))
-    t_hit_draws = rng.uniform(lo, hi, D)
     scale = 1.0 + rng.normal(0.0, floor_sd_m / float(np.mean(floor_m)), D)
 
     robot = []
