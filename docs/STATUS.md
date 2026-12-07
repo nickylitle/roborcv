@@ -44,8 +44,9 @@ Identity: 4 of 110 hits in the z batch have `identity_p` above 0.05.
 
 Against the gold set (Larg v Supernova only, `python gold/larg_supernova/dvscore.py <export>`): z1 holds
 the reference velocity change inside its 90% interval for 0.55 of 22 robot-hits (median vector error
-1.89 m/s), b1 for 0.50 of 24 (1.39 m/s), c1 0.50 (1.68 m/s), c2 (window relabel) 0.58 (1.25 m/s).
-Target 0.90. The reference is straight lines through the
+1.89 m/s), b1 for 0.50 of 24 (1.39 m/s), c1 0.50 (1.68 m/s), c2 (window relabel) 0.58 (1.25 m/s), c4 (anchor kept on ties) 0.50 (1.25 m/s). c4 is more accurate
+at 79.28 s (errors 2.9 and 4.5 to 2.5 and 2.3 m/s) but its intervals shrank more, so two robot-hits fell
+just outside: the intervals are too narrow (problem 1). Target 0.90. The reference is straight lines through the
 hand-checked overhead positions 0.3 s each side of the contact: good for catching misses of several m/s,
 not for small ones.
 
