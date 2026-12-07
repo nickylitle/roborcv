@@ -475,6 +475,38 @@ def test_weapon_fall_inside_a_contact_is_kept_as_a_heard_hit():
     out = heard_hits(an, ref, 3, 0.045)
     assert [round(h["t"], 2) for h in out] == [5.0]
     assert "weapon_A.ke_lost_fraction" in out[0]["result"].quantities and out[0]["heard_only"]
+    assert "not seen apart for 2.0" in out[0]["result"].diagnostics["flags"][0]
+
+
+def test_weapon_fall_inside_a_short_contact_becomes_a_hit_candidate():
+    """A weapon fall inside a contact short enough for one hit window to hold the robots apart on both
+    sides is a hit candidate, centred on the contact; one inside a long contact, a fall a hit already took,
+    and a second fall in the same contact are not."""
+    from types import SimpleNamespace
+    from roborcv.camera import Calibration
+    from roborcv.pipeline import heard_candidates
+    from roborcv.track import TrackResult
+    from roborcv.uncertainty import Quantity
+    rng = np.random.default_rng(2)
+    cam = synth.standard_cameras(FLOOR, 640, 360, rng)[0]
+    cal = Calibration(cam.name, "sim", 640, 360, cam.theta.copy(), np.eye(9) * 1e-6, FLOOR, 1.0, 20)
+    t = np.arange(0, 20, 1 / 30)
+    together = ((t > 4) & (t < 6)) | ((t > 10) & (t < 10.4))      # a 2 s shove and a 0.4 s contact
+    a = np.c_[np.zeros_like(t), np.zeros_like(t)]
+    b = np.where(together, 0.15, 0.9)[:, None] * [1.0, 0.0]
+    uv = np.stack([cal.to_image(np.c_[p, np.full(len(t), 0.045)]) for p in (a, b)], 1)
+    F = len(t)
+    ref = TrackResult(cam.name, t, uv, np.ones((F, 2)), np.repeat(together[:, None], 2, 1),
+                      np.zeros((F, 2), bool), np.full((F, 2), np.nan), np.ones((F, 2)), np.ones((F, 2, 2)),
+                      np.zeros((F, 2)), np.zeros(F), np.zeros(F), np.full((F, 2), np.nan), np.zeros(F), meta={"calib": cal})
+    q = lambda n, v: Quantity(f"weapon_A.{n}", "-", np.full(100, v))
+    fall = lambda tf, hit_t, w="A": dict(t_drop=(tf, tf + 0.02), hit_t=hit_t, weapon=w, speed_pre=q("speed_pre", 200.0),
+                                         speed_post=q("speed_post", 140.0), speed_ratio=q("speed_ratio", 0.7),
+                                         ke_lost=q("ke_lost_fraction", 0.51))
+    an = SimpleNamespace(impacts=[fall(5.0, None), fall(10.1, None), fall(10.25, None, "B"), fall(10.3, 10.2)])
+    out = heard_candidates(an, ref, 3, 0.045, window=0.6)
+    assert len(out) == 1 and out[0]["heard"] == "A" and out[0]["t_fall"] == 10.1
+    assert abs(out[0]["t"] - 10.2) < 0.03 and np.isnan(out[0]["dv"])
 
 
 def test_unresolved_velocity_change_is_an_upper_limit():

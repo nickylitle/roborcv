@@ -438,13 +438,15 @@ def check_bump(cal: Calibration, bgs: list, max_rot_deg: float = 3.0) -> tuple[C
     return out, info
 
 
-def heard_hits(an, ref: TrackResult, weight_class: int, z: float) -> list[dict]:
-    """Weapon falls the video saw no hit for, with the robots together then (sharing a blob, or closer
-    than two robot radii plus 0.2 m on the reference camera): a weapon biting inside a contact, which
-    the video's hit finder cannot see. Larg v Supernova: 9 such falls, the weapon losing up to 84% of
-    its energy. Kept as hits with the weapon's numbers only; no velocity change is measured."""
+def heard_falls(an, ref: TrackResult, weight_class: int, z: float) -> list[tuple[dict, float, tuple[float, float]]]:
+    """Weapon falls no hit was paired with, with the robots together then (sharing a blob, or closer than
+    two robot radii plus 0.2 m on the reference camera): a weapon biting inside a contact, which the
+    video's hit finder cannot see (it needs both robots seen apart within 0.12 s either side). Returns
+    (fall, fall time, spell) per fall; spell = (last frame before the fall with both robots seen apart,
+    first such frame after it), the fall time twice when they are seen apart there."""
     cal = ref.meta["calib"]
     P = [backproject(cal.theta, ref.uv[:, s_], z, cal.cx, cal.cy)[:, :2] for s_ in range(2)]
+    apart = ~ref.missing.any(1) & ~ref.merged.any(1) & np.isfinite(P[0]).all(1) & np.isfinite(P[1]).all(1)
     out = []
     for d in an.impacts:
         if d.get("hit_t") is not None or "speed_ratio" not in d:
@@ -457,11 +459,49 @@ def heard_hits(an, ref: TrackResult, weight_class: int, z: float) -> list[dict]:
         close = np.isfinite(sep).any() and np.nanmin(sep) < 2 * ROBOT_RADIUS_M[weight_class] + 0.2
         if not (ref.merged[w].any(1).mean() >= 0.5 or close):
             continue
+        i = int(np.argmin(np.abs(ref.t - t_f)))
+        if apart[i]:
+            spell = (t_f, t_f)
+        else:
+            a = np.flatnonzero(apart[:i])
+            b = np.flatnonzero(apart[i:])
+            spell = (float(ref.t[a[-1]]) if a.size else -np.inf, float(ref.t[i + b[0]]) if b.size else np.inf)
+        out.append((d, t_f, spell))
+    return out
+
+
+def heard_candidates(an, ref: TrackResult, weight_class: int, z: float, window: float,
+                     min_sep: float = 0.35) -> list[dict]:
+    """Hit candidates from weapon falls inside contacts (heard_falls), so they get 4K windows, the contact
+    resolver and the hit fit like the video's own candidates. Only where the robots are seen apart again
+    on both sides inside one hit window (0.1 s spare each side): over a longer contact no window holds a
+    before and an after to fit. The candidate sits mid-contact (its window then holds both sides); a fall
+    within min_sep of one already taken adds nothing. In the n-batch 38% of such falls qualify; the rest
+    stay heard only (median contact 1.6 s). The fall's audio time is kept as t_fall."""
+    out = []
+    for d, t_f, (lo, hi) in sorted(heard_falls(an, ref, weight_class, z), key=lambda x: x[1]):
+        if hi - lo > 2 * (window - 0.1):
+            continue
+        t = 0.5 * (lo + hi)
+        if any(abs(t - c["t"]) < min_sep for c in out):
+            continue
+        out.append(dict(t=t, dv=float("nan"), heard=d["weapon"], t_fall=t_f))
+    return out
+
+
+def heard_hits(an, ref: TrackResult, weight_class: int, z: float) -> list[dict]:
+    """Weapon falls inside contacts that no hit took (heard_falls; Larg v Supernova: 9 such falls, the
+    weapon losing up to 84% of its energy). Kept as hits with the weapon's numbers only; no velocity
+    change is measured. The flag says how long the robots were not seen apart around the fall."""
+    out = []
+    for d, t_f, (lo, hi) in heard_falls(an, ref, weight_class, z):
         hr = HitResult(t_hit=t_f, gap=(t_f, t_f))
         for q in (d["speed_pre"], d["speed_post"], d["speed_ratio"], d["ke_lost"]):
             hr.quantities[q.name] = q
+        why = (f"robots not seen apart for {hi - lo:.2f} s around it" if np.isfinite(hi - lo) and hi > lo else
+               "robots not seen apart again in the track" if hi > lo else "robots near but apart")
         hr.diagnostics.update(valid=True, flags=[f"heard, not seen: weapon {d['weapon']} fell with the robots "
-                                                 f"together; no velocity change measured"])
+                                                 f"together; no velocity change measured ({why})"])
         out.append(dict(t=t_f, coarse_dv=float("nan"), result=hr, contact_s=None, identity_p=float("nan"),
                         heard_only=True))
     return out
@@ -1202,15 +1242,16 @@ def _witness_job(src: "CameraSource", prep: dict, wc: int, scale: float, anchor_
     return wit
 
 
-def _weapon_analysis(audio_job, audio_source: str, off: float, hit_ts: list[float], t_to: float):
+def _weapon_analysis(audio_job, audio_source: str, off: float, hit_ts: list[float], t_to: float, tls=None):
     """Step 4's weapon tones and weapon speed timelines (process_fight runs it on a thread): the audio, as
-    read beside the tracking (read again if that failed, as step 4 does), its tones, and the analysis."""
+    read beside the tracking (read again if that failed, as step 4 does), its tones, and the analysis.
+    tls: the weapon timelines when step 2 already worked them out."""
     try:
         sr, x, ta = audio_job.result()
     except Exception:  # noqa: BLE001
         sr, x, ta = read_audio(audio_source)
     spec, tones = audio_mod.weapon_tones(x, sr, ta - off)
-    return (sr, x, ta), spec, tones, weapon_mod.analyse(x, sr, ta - off, hit_ts, t_to=t_to)
+    return (sr, x, ta), spec, tones, weapon_mod.analyse(x, sr, ta - off, hit_ts, t_to=t_to, tls=tls)
 
 
 def _fit_job(views, t_hit: float, gap, wc: int, floor_m, floor_sd_m: float, specs, heights, launch, bottoms,
@@ -1608,14 +1649,27 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         good = ~ref.missing & ~ref.merged & np.isfinite(xy).all(2) & steady(ref, ref.t)[:, None]
         cands = [c for c in hit_candidates(ref.t, xy, good, ROBOT_RADIUS_M[wc], dv_thresh=1.0) if 0 <= c["t"] <= dur]
         if audio_source is not None:
-            # step 4's weapon analysis needs only the audio and the hits' times (the candidates', in order):
-            # it runs on a thread beside the 4K windows and contacts, which work in other processes
             from concurrent.futures import ThreadPoolExecutor
             a_src = next((x for x in sources if x.path == audio_source), None)
-            hit_ts, a_off = [c["t"] for c in cands], a_src.offset_s if a_src else 0.0
+            a_off, tls = a_src.offset_s if a_src else 0.0, None
+            if s.heard_candidates:
+                # weapon falls inside contacts the video's hit finder cannot see become candidates too
+                try:
+                    sr_, x_, ta_ = audio_job.result()
+                    tls = weapon_mod.timelines(x_, sr_, ta_ - a_off, t_from=-1.0, t_to=(dur or 180.0) + 5.0)
+                    an0 = weapon_mod.analyse(x_, sr_, ta_ - a_off, [c["t"] for c in cands], tls=tls)
+                    new = [h for h in heard_candidates(an0, ref, wc, z_nom, s.hit_window_s)
+                           if 0 <= h["t"] <= dur and all(abs(h["t"] - c["t"]) >= 0.35 for c in cands)]
+                    cands = sorted(cands + new, key=lambda c: c["t"])
+                    out.notes.append(f"{len(new)} hit candidates from weapon falls inside contacts")
+                except Exception as e:  # noqa: BLE001
+                    out.notes.append(f"hit candidates from weapon falls not found ({e})")
+            # step 4's weapon analysis needs only the audio and the hits' times (the candidates', in order):
+            # it runs on a thread beside the 4K windows and contacts, which work in other processes
+            hit_ts = [c["t"] for c in cands]
             ex_ = ThreadPoolExecutor(1)
             weapon_job = (hit_ts, a_off, ex_.submit(_weapon_analysis, audio_job, audio_source, a_off, hit_ts,
-                                                    (dur or 180.0) + 5.0))
+                                                    (dur or 180.0) + 5.0, tls))
             ex_.shutdown(wait=False)
         # 3. physics per candidate, from every camera (4K windows when asked, else the coarse track)
         fine_res: dict[str, dict] = {}
@@ -1741,6 +1795,9 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     if touch[1] > touch[2] else ""))
             if timed:
                 flags.append(f"impact time from the audio click: {click.t:.3f} s (sd {1000 * click.sd:.0f} ms)")
+            if c.get("heard"):
+                flags.append(f"found by its sound: weapon {c['heard']} fell at {c['t_fall']:.2f} s with the robots "
+                             f"together, where the video's hit finder saw no hit")
             p_id = identity_risk(ref, c["t"])
             if p_id > P_NAMES:
                 flags.append(f"robot names uncertain here: {100 * p_id:.0f}% chance they are swapped")

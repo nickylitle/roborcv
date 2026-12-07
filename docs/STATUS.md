@@ -426,6 +426,29 @@ Weapon falls with the robots together and no video hit are now hits with the wea
 (b1 has 28 hits against 19 in z1). Next: measure their velocity change through the contact
 (`contact.py`), since the video hit finder cannot see inside a contact.
 
+Studied 8 Dec over the n/o/p/e batches (451 fights, 1,814 heard-only hits, 41% of all hits; scripts
+`roborcv_data/stats/hns_*.py`, report `discover_heard_not_seen.md`):
+- **Why no velocity change:** they were never hit candidates, so no 4K window, resolver or fit ever ran.
+  The video's hit finder needs both robots seen apart within 0.12 s on each side of a frame. On the
+  reference camera the robots are not seen apart for a median 1.6 s around these falls: 62% sit in
+  contacts over 1 s, 18% in 0.35 to 1 s, 20% in shorter ones or with the robots near but apart.
+  Measured hits: 90% in contacts up to 0.35 s. Camera count (1 or 2 high) and 4K against 1080p make no
+  difference; 30 lb has fewer (22% of hits against 45% at 3 and 12 lb).
+- **Are they impacts:** sudden falls come 1.5 times as often per second of tone with the robots together as
+  apart (12 lb 2.2 times, 3 lb and 30 lb about 1.0), so about a third of falls in contacts are more than
+  the background rate. Launches follow them within 3 s as often as after measured hits (11% against 12%;
+  contacts with no hit 7%). The robots' velocity change across a long contact is no larger than across
+  contacts with no hit at all: over a long shove the drive swamps any bite.
+- **Done (branch `heard-candidates`):** falls inside contacts short enough for one hit window (robots seen
+  apart within 0.5 s of both edges) become hit candidates before the 4K windows (`heard_candidates`), and
+  go through the windows, resolver, click and fit like the video's own; the hit model is unchanged. The
+  falls left heard-only say how long the robots were not seen apart. `ROBORCV_HEARD_CANDIDATES=0` turns it
+  off. Rerun yield: see the report.
+- Open (core, for the owner): the falls inside long contacts (62%). The only measurement there is the
+  velocity jump at the fall from the resolver's in-contact positions, with the fall's audio time as the
+  impact; drive forces act on both sides, and at 3 and 30 lb those falls are no more frequent than with
+  the robots apart. Not started.
+
 ### 7b. Headings of small, fast or invertible robots (Torrent v Blue Cheese, nhrl_may26pro_12lb EX-f998b670)
 
 Torrent (12 lb, about 20 px wide at 720p) had a heading in 18% of Overhead frames. Two causes:

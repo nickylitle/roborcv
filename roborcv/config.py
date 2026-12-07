@@ -103,6 +103,8 @@ class Settings:
     coarse_quality: str = "proxy720"      # full-fight pass
     fine_quality: str = "s3path"          # hit windows (4K original, true timestamps)
     hit_window_s: float = 0.6      # frames kept around a hit: a contact of up to 0.35 s plus 0.2 s each side
+    # weapon falls inside contacts become hit candidates (pipeline.heard_candidates); 0 turns it off
+    heard_candidates: bool = field(default_factory=lambda: os.environ.get("ROBORCV_HEARD_CANDIDATES", "1") != "0")
     keep_video: bool = False              # never keep video unless explicitly asked
     min_free_gb: float = 2.0              # refuse to start a temp download below this much free disk
     seed: int = 12345
