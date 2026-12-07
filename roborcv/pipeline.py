@@ -663,7 +663,7 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
             fp = fp[np.isfinite(fp).all(1)]
             if len(fp) >= 30:
                 L, W = np.median(fp, 0)
-        h = out.heights[s] if np.isfinite(out.heights[s]) else 2 * z
+        h = out.heights[s] if out.heights is not None and np.isfinite(out.heights[s]) else 2 * z   # 3 lb cages: no low cameras
         priors.append(RobotPrior(float(L), float(W), float(h), xy0=xy0, t0=float(v.t[j])))
     R = resolve_contact(vws, tuple(priors))
     t = np.asarray(R["t"])
