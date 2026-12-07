@@ -73,6 +73,10 @@ Excel or Google Sheets: download the file and open it, or in Sheets use
   "weapon down" calls are wrong about a third of the time when the tone is checked, so weight them low.
 - **Driving numbers stop** at the loser's last drive in a KO, TKO or tap-out, so a dead robot does not
   read as a slow driver.
+- **Intervals widened in version 0.2.0** (December 2026). Fights with `roborcv_version` 0.1.0 in
+  `fights.csv` have velocity intervals that are too narrow (camera pairs agreed 68% of the time against
+  a 90% target; 0.2.0 reaches 93%). Their medians are the same. Prefer 0.2.0 fights for anything that
+  uses the interval width, or widen the older ones by about 2x.
 - **Fights are added continuously.** Counts and findings change as more fights land; the README states
   when the files were last updated. Cite the date you pulled the data.
 

@@ -120,7 +120,7 @@ One row per weapon tone heard in a fight.
 | `fight_id` | | as above |
 | `label` | | `A`, `B`: tones in the order found. Which robot owns it: `weapon_owners.csv` |
 | `plateau_hz` | Hz | full-speed tone frequency |
-| `rpm_equivalent` | rpm | 60 x `plateau_hz`, assuming one sound cycle per turn. A two-tooth weapon reads twice its rpm, and a tone can be an octave off |
+| `rpm_equivalent` | rpm | 60 x `plateau_hz`, assuming one sound cycle per turn. It is the speed of whatever is loudest: for a geared weapon or a hammer that is often the motor, not the weapon. A two-tooth weapon reads twice its rpm, and a tone can be an octave off |
 | `seconds_on` | s | how long the tone was heard |
 
 ## spinups.csv

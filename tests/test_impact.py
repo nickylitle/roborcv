@@ -77,12 +77,14 @@ def test_silent_track_and_dropouts_make_no_clicks():
     assert not [c for c in impact.onsets(x, RATE, 0.0, 1.5, 3.5)]
 
 
-def test_impact_time_prior_narrows_the_velocity_change():
+def test_impact_time_prior_narrows_the_velocity_change(monkeypatch):
     """A robot braking hard into a hit: its speed at the impact depends on when the impact was. With the
     impact time known (audio), the velocity change is tighter than with the impact anywhere in the gap."""
     from roborcv import synth
     from roborcv.camera import calibrate
+    from roborcv import hits
     from roborcv.hits import ViewTrack, fit_hit
+    monkeypatch.setattr(hits, "ACCEL_DRIFT", (0.0, 0.0))     # this motion's acceleration is exactly constant
     floor = (2.4384, 2.4384)
     rng = np.random.default_rng(5)
     cam = synth.standard_cameras(floor, 960, 540, rng)[0]
