@@ -1641,6 +1641,21 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         # weapon speed timelines, the speed each weapon loses at each hit, spin-ups
         out.weapons = weapon_mod.analyse(x, sr, ta - off, [h["t"] for h in out.hits], t_to=(dur or 180.0) + 5.0)
         weapon_mod.attach(out.weapons, out.hits)
+        if out.tracks and src is not None and src.calib is not None and out.weapons.timelines:
+            try:                    # whose tone is whose: evidence from loudness against distance to the mic
+                ref = reference_track(out)
+                xy = floor_xy(ref, ref.meta["calib"], z_nom)
+                xy[ref.missing | ref.merged] = np.nan
+                d = np.linalg.norm(np.concatenate([xy, np.full(xy.shape[:2] + (1,), z_nom)], 2) - src.calib.center, axis=2)
+                out.weapons.loudness = weapon_mod.loudness_evidence(x, sr, ta - off, out.weapons.timelines, ref.t, d)
+                for r in out.weapons.loudness:
+                    if "abs" in r:
+                        p, w = r["abs"]["p_slot0"], r["abs"]["w"]
+                        lean = rec.names[0] if p > 0.95 else rec.names[1] if p < 0.05 else "neither robot clearly"
+                        out.notes.append(f"weapon {r['weapon']} ({r['plateau_hz']:.0f} Hz): loudness follows {lean} "
+                                         f"(weights {w[0]:+.2f} / {w[1]:+.2f}, {r['seconds']:.0f} s; evidence only)")
+            except Exception as e:  # noqa: BLE001
+                out.notes.append(f"weapon loudness against distance not measured ({e})")
         if out.tracks:
             try:
                 heard = heard_hits(out.weapons, reference_track(out), wc, z_nom)

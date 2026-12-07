@@ -270,6 +270,11 @@ def export_fight(s, tournament: str, game: str, out: Path, res=None) -> None:
             "ORDER BY t_start", (fid,)):
         summary["events"].append(dict(kind=kind, slot=slot, robot=robot, t_start=t0, t_end=t1, probability=p,
                                       evidence=json.loads(ev)))
+    wa = getattr(res, "weapons", None)           # each weapon tone, and loudness evidence of whose it is
+    if wa is not None:
+        from .weapon import families
+        loud = {r["weapon"]: r for r in getattr(wa, "loudness", [])}
+        summary["weapons"] = [dict(fam, loudness=loud.get(fam["weapon"])) for fam in families(wa.timelines)]
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=float), encoding="utf-8")
     if samples:
         np.savez_compressed(out / "samples.npz", **samples)

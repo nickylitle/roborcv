@@ -587,6 +587,7 @@ class WeaponAnalysis:
     hits: list[dict]             # per hit: dict(t=..., weapons=[hit_drop result per weapon])
     spinups: list[dict]
     impacts: list[dict] = field(default_factory=list)   # every sudden fall of every weapon; hit_t = its video hit or None
+    loudness: list[dict] = field(default_factory=list)  # per weapon: loudness_evidence(), whose it may be
 
 
 def analyse(x: np.ndarray, rate: int, t0: float, hit_times=(), t_from: float | None = -1.0,
@@ -622,6 +623,62 @@ def attach(an: WeaponAnalysis, hits: list[dict]) -> None:
                     hr.quantities[q.name] = q
             if d["status"] != "ok":
                 hr.diagnostics.setdefault("weapon", {})[d["weapon"]] = d["status"]
+
+
+def loudness_evidence(x: np.ndarray, rate: int, t0: float, tls: list[WeaponTimeline], t_pos: np.ndarray,
+                      dist: np.ndarray, block_s: float = 1.0, n_boot: int = 400, seed: int = 0) -> list[dict]:
+    """Whose weapon each tone may be: a tone grows louder as its robot comes nearer the microphone.
+
+    t_pos (F,) s on the fight clock and dist (F, 2) m: each robot's distance to the microphone (NaN where
+    not tracked). Each tone's level (power at its first 8 harmonics) is fitted against both robots'
+    -20 log10(distance) at once, so two robots that move together are told apart; a weight of 1 is free
+    field, the owner's is above 0 and the other's near 0. Fitted twice: on the absolute level, and on the
+    level above the frame's background (which undoes the phone's automatic gain, but rises when a noisy
+    robot comes near). 1 s blocks are bootstrapped for the intervals.
+    Evidence only, not a decision: on 12 test fights it named a plausible owner in about half and gave
+    clearly negative weights (not physical) in several. Returns one dict per timeline:
+    weapon, plateau_hz, frames, seconds, and for "abs" and "rel": w (2,), lo (2,), hi (2,) at 5 and 95%,
+    p_slot0 (share of bootstrap draws with slot 0's weight above slot 1's). Empty fits give frames 0."""
+    if rate != RATE:
+        x = signal.resample_poly(x, RATE, rate)
+    f, tt, Z = signal.stft(x, fs=RATE, nperseg=NFFT, noverlap=NFFT - HOP, boundary=None, padded=False)
+    tt = tt + t0
+    P = np.abs(Z) ** 2
+    df = f[1]
+    band = (f > 150) & (f < F_TOP)
+    floor = 10 * np.log10(np.median(P[band], axis=0) * band.sum() + 1e-20)
+    X = np.full((tt.size, 2), np.nan)
+    for k in range(2):
+        d = np.interp(tt, t_pos, dist[:, k], left=np.nan, right=np.nan)
+        gap = np.interp(tt, t_pos, (~np.isfinite(dist[:, k])).astype(float), left=1, right=1) > 0.01
+        X[:, k] = np.where(gap, np.nan, -20 * np.log10(np.maximum(d, 0.05)))
+    rng = np.random.default_rng(seed)
+    out = []
+    for tl in tls:
+        fi = np.interp(tt, tl.t, np.where(tl.heard, tl.f, np.nan), left=np.nan, right=np.nan)
+        L = np.full(tt.size, np.nan)
+        for i in np.flatnonzero(np.isfinite(fi)):
+            b = np.round(np.arange(1, 9) * fi[i] / df).astype(int)
+            b = b[(b >= 1) & (b * df < F_TOP)]
+            L[i] = 10 * np.log10(sum(P[j - 1:j + 2, i].sum() for j in b) + 1e-20)
+        k = np.isfinite(L) & np.isfinite(X).all(1)
+        r = dict(weapon=tl.label, plateau_hz=float(tl.plateau_hz), frames=int(k.sum()), seconds=0.0)
+        tb = (tt[k] // block_s).astype(int)
+        ub = np.unique(tb)
+        r["seconds"] = float(ub.size * block_s)
+        if k.sum() < 50 or ub.size < 5:
+            out.append(r)
+            continue
+        A = np.c_[X[k], np.ones(k.sum())]
+        rows = [np.flatnonzero(tb == u) for u in ub]
+        draws = [np.concatenate([rows[i] for i in rng.integers(0, ub.size, ub.size)]) for _ in range(n_boot)]
+        for name, y in (("abs", L[k]), ("rel", L[k] - floor[k])):
+            w = np.linalg.lstsq(A, y, rcond=None)[0][:2]
+            bs = np.array([np.linalg.lstsq(A[m], y[m], rcond=None)[0][:2] for m in draws])
+            r[name] = dict(w=w.round(3).tolist(), lo=np.percentile(bs, 5, 0).round(3).tolist(),
+                           hi=np.percentile(bs, 95, 0).round(3).tolist(), p_slot0=float(np.mean(bs[:, 0] > bs[:, 1])))
+        out.append(r)
+    return out
 
 
 def families(tls: list[WeaponTimeline]) -> list[dict]:

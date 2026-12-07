@@ -1316,3 +1316,23 @@ def test_blob_assignment_never_fails_on_a_blob_neither_robot_may_take():
     assert assign(np.ones((2, 1), bool), np.array([[inf], [inf]])) == []
     assert assign(np.ones((2, 1), bool), np.array([[inf], [0.5]])) == [(1, 0)]
     assert assign(np.array([[True, False], [True, True]]), np.array([[0.2, 0.1], [0.3, 0.9]])) == [(0, 0), (1, 1)]
+
+
+def test_weapon_loudness_follows_the_robot_that_owns_it():
+    """A tone whose level falls 20 dB per decade of one robot's distance to the microphone is weighted
+    about 1 on that robot and about 0 on the other, even while the other robot moves too."""
+    from roborcv.weapon import WeaponTimeline, loudness_evidence, RATE
+    rng = np.random.default_rng(3)
+    T = 40.0
+    t = np.arange(0, T, 1 / RATE)
+    tp = np.arange(0, T, 1 / 60)
+    d0 = 2.5 + 1.5 * np.sin(2 * np.pi * tp / 7.0)            # the owner drives toward and away from the mic
+    d1 = 3.0 + 1.2 * np.sin(2 * np.pi * tp / 5.3 + 1.0)
+    amp = 1.0 / np.interp(t, tp, d0)
+    x = sum(amp * np.sin(2 * np.pi * k * 200.0 * t) / k for k in (1, 2, 3)) + 0.02 * rng.normal(size=t.size)
+    tf = np.arange(0, T, 0.02)
+    tl = WeaponTimeline("A", tf, np.full(tf.size, 200.0), np.full(tf.size, 0.5), np.ones(tf.size), 200.0)
+    r = loudness_evidence(x.astype(np.float32), RATE, 0.0, [tl], tp, np.stack([d0, d1], 1))[0]
+    w = r["abs"]["w"]
+    assert 0.8 < w[0] < 1.2 and abs(w[1]) < 0.2 and r["abs"]["p_slot0"] > 0.95
+    assert r["frames"] > 1500 and r["seconds"] >= 35
