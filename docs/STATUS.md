@@ -585,6 +585,29 @@ driving into the hit (worse 1.05x [0.77, 1.38]), and time back to driving at the
 partly turning in just before contact). Suggestive: facing the opponent's weapon line 1.62x worse; a lost
 exchange is followed by another 59% against 52% shuffled. Matchup cells need about 3x the fights.
 
+### 11b. One drive side down, from motion (7 Dec; offline pass, not in the pipeline)
+
+`roborcv/driveside.py` and `scripts/drive_side.py` read from the exported floor tracks when a tank robot
+has one drive side down and when it comes back. With one side dead the robot pivots about that wheel, so
+its centroid travels on arcs of radius about half its width and never straight. The path's radius every
+0.3 s is independent of heading, front and inversion (headings are too sparse to use). A 4-state HMM
+(both, one side down turning either way, immobile) smoothed over the whole fight gives intervals with a
+probability, first lost, recovered and seconds down. Excluded: contacts, 1 s after a hit, track flicker,
+the winner's victory spins after a KO or tap-out, meltybrains and multibots. Under 20 steps of clear
+travel is not judged (154 of 630 robot-fights).
+Validation: synthetic tank (dies, recovers, inverted for part): no false calls in 30 seeds, onset within
+0.3 s median. Commentary mentions where the robot is not pinned or in contact: 25 of 42 found (chance
+control 4 of 43); comfortable KO and tap-out winners: 5 of 125 flagged. Onset is a median 9.5 s before
+the mention. Only 3 recoveries are labelled, so recovery timing rests on the synthetic test. Misses: a
+weakened side that still drives wide arcs, and drive loss while pinned.
+Pooled (315 fights, `roborcv_data/stats/discover_drive_side.md`, local): a side goes down in 19% of
+judged robot-fights (3 lb 13%, 12 lb 19%, 30 lb 24%), comes back in a third of them, and stays down to the
+end in half. Robots that lose a side win 27% against 59%. Horizontal opponents take a side twice as often
+as verticals (33% against 16%).
+Proposed integration (not done, owner's call): in pipeline step 5, run `driveside.fight_drive` on the
+reference track and add `driveside.evidence(...)` to the event evidence as a vision vote for
+`drive_down`. It would let events report recoveries, which the commentary rarely gives.
+
 ### 12. New events by automatic calibration (8 Dec)
 
 `calibrate-auto` was run on four uncalibrated events (`l-cal-*` jobs) and every overlay checked by eye.
