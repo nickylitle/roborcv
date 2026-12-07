@@ -4,7 +4,8 @@
   roborcv calibrate TOURNAMENT GAME CAMERA      mark floor corners/edges once per camera per event
   roborcv process TOURNAMENT GAME               track, measure hits, detect events, store results
   roborcv summary [--robot NAME] [--weight N]   distributions and failure rates from the database
-                  [--owners CSV]                and weapon numbers per robot, given tone owners
+                  [--owners CSV]                and weapon numbers per robot from tone owners
+  roborcv owners [--sweeps N] [--chains K]      whose weapon is each tone, fitted over all stored fights
   roborcv validate --trials N                   synthetic ground-truth coverage test
 
 Video is streamed from BrettZone and never kept, unless --local-dir points at files you already have.
@@ -278,6 +279,12 @@ def export_fight(s, tournament: str, game: str, out: Path, res=None) -> None:
         from .weapon import families
         loud = {r["weapon"]: r for r in getattr(wa, "loudness", [])}
         summary["weapons"] = [dict(fam, loudness=loud.get(fam["weapon"])) for fam in families(wa.timelines)]
+    own = {}
+    for label, robot, p, pb in con.execute("SELECT label, robot, p, p_background FROM weapon_owners WHERE fight_id = ?",
+                                           (fid,)):
+        own.setdefault(label, dict(background=pb))[robot] = p
+    if own:                                      # from the last `roborcv owners` fit
+        summary["weapon_owners"] = own
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=float), encoding="utf-8")
     if samples:
         np.savez_compressed(out / "samples.npz", **samples)
@@ -586,8 +593,10 @@ def cmd_summary(a, s):
             med = np.array([np.median(x) for x in ss])
             print(f"{name}: {len(ss)} robot-hits, median of medians {np.median(med):.3g}, "
                   f"90% of hit medians in [{np.percentile(med, 5):.3g}, {np.percentile(med, 95):.3g}]")
-    if a.owners:                     # weapon numbers per robot, from tones whose owner is known
-        pw = store.pooled_weapon(con, store.read_owner_probs(a.owners), a.min_owner_p, a.weight)
+    # weapon numbers per robot, from tones whose owner is known: the last `roborcv owners` fit, or a CSV
+    owner_p = store.read_owner_probs(a.owners) if a.owners else store.owner_probs(con)
+    if owner_p:
+        pw = store.pooled_weapon(con, owner_p, a.min_owner_p, a.weight)
         for robot in sorted(pw):
             if a.robot and robot != a.robot.lower():
                 continue
@@ -597,6 +606,29 @@ def cmd_summary(a, s):
                   + (f"median {np.median(ke):.0%} over {len(ke)} hits, {sum(k > 0.3 for k in ke)} over 30%" if ke else "none")
                   + "; spin-up to 90%: " + (f"median {np.median(t90):.1f} s over {len(t90)}" if t90 else "none")
                   + f" (tones owned at p >= {a.min_owner_p})")
+
+
+def cmd_owners(a, s):
+    """Whose weapon is each stored tone, fitted over every fight in the database at once; the result
+    replaces the weapon_owners table. rpm results (rpm_<Robot>.json) are read from --rpm-dir, by default
+    the worker's outbox next to the data folder."""
+    import time
+    from . import owners, store
+    from .archetype import Wiki, lookup
+    con = store.connect(s.db_path)
+    rpm_dir = Path(a.rpm_dir) if a.rpm_dir else s.data_dir.parent / "outbox"
+    wiki = Wiki(s)
+
+    def arch(name):                                  # cached wiki answers; unknown when there is none
+        x = lookup(name, wiki)
+        return (x.family, x.kind) if x.family != "unknown" else None
+
+    t0 = time.time()
+    out = owners.run(con, rpm_dir, arch, sweeps=a.sweeps, chains=a.chains, seed=a.seed,
+                     log=lambda m: print(m, flush=True))
+    if out["n_tones"]:
+        print(f"wrote {out['rows']} rows to weapon_owners: {out['owned']} of {out['n_tones']} tones owned at "
+              f"p > 0.9, {out['owned_given_weapon']} at p > 0.9 given the tone is a weapon; {time.time() - t0:.0f} s")
 
 
 def cmd_validate(a, s):
@@ -664,6 +696,12 @@ def main(argv=None):
     q.add_argument("--owners", help="CSV of weapon tone owner probabilities (fight_id, weapon, robot, p)")
     q.add_argument("--min-owner-p", type=float, default=0.9, help="owner probability a tone needs to count")
     q.set_defaults(fn=cmd_summary)
+    q = sub.add_parser("owners", help="whose weapon is each stored tone, one fit over all fights")
+    q.add_argument("--sweeps", type=int, default=800, help="Gibbs sweeps per chain (a quarter are burn-in)")
+    q.add_argument("--chains", type=int, default=2, help="chains, run one after the other")
+    q.add_argument("--seed", type=int, default=0)
+    q.add_argument("--rpm-dir", help="folder searched for rpm_<Robot>.json (default: ../outbox of the data folder)")
+    q.set_defaults(fn=cmd_owners)
     q = sub.add_parser("validate"); q.add_argument("--trials", type=int, default=30); q.set_defaults(fn=cmd_validate)
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO if a.verbose else logging.WARNING, format="%(levelname)s %(message)s")
