@@ -488,11 +488,15 @@ hears a weapon running slow (a heard tone is under 65% of full speed about 1% of
 control cannot be read directly. Mid-fight spin-ups with no hit just before (83) come while the robot
 turns and drives away from the opponent, not at it, and the next hit is a median 8 s later. Weapon speed
 and spin-up time do not predict a robot's driving style (16 and 22 robots).
-Discovery round (8 Dec, local scripts and reports `roborcv_data/stats/discover_*.md`): hits put about 5%
-of the weapon's lost energy into bulk motion and about 95% stays at the contact; holding a weapon at
+Discovery round (8 Dec, local scripts and reports `roborcv_data/stats/discover_*.md`): the weapon-tone energy drop is
+not a clean measure of energy delivered (see below); holding a weapon at
 speed is about 80% of its battery energy (p90 pack 16.5 Wh at 12 lb, 58 Wh at 30 lb); weapons fade 2.2%
 per minute and drives 11% over a fight without deciding it; big hits are rare at walls; winning habits do
-not change by matchup. Feature tables now keep an unresolved dv as missing: reading it as 0 had made
+not change by matchup. Energy budget retracted (8 Dec, owner's
+objection checked): 73% of weapon-tone energy drops (88% of drops over 30%) come with no measurable dv on
+either robot, the drop does not grow with contact time (Spearman 0.08) and tracks robot dv only weakly
+(0.22). The budget assumed each hit stops the tip's normal motion (loss = impulse x tip speed); weapons
+mostly deflect, which loses little. The "95% residual" is unexplained, not absorbed by armour. Feature tables now keep an unresolved dv as missing: reading it as 0 had made
 "dv taken" partly a tracking-quality measure.
 
 ### 12. New events by automatic calibration (8 Dec)
