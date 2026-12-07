@@ -217,6 +217,8 @@ def save_windows(path: Path, res) -> None:
             c = f"{k}.{a.camera}"
             arrs[f"{c}.t"], arrs[f"{c}.uv"] = a.t, np.stack([a.uv, b.uv], 1)
             arrs[f"{c}.good"], arrs[f"{c}.wh"] = np.stack([a.good, b.good], 1), np.array([a.calib.width, a.calib.height])
+            if a.theta is not None and b.theta is not None:      # headings (for the contact view: box yaw)
+                arrs[f"{c}.theta"] = np.stack([a.theta, b.theta], 1)
     if arrs:
         np.savez_compressed(path, **arrs)
 

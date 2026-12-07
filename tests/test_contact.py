@@ -278,3 +278,13 @@ def test_frames_of_unsynchronised_cameras_are_grouped_once():
     # asked for given times instead, each takes the nearest frame of every camera that is close enough
     asked = _groups(views, np.array([0.1, 0.2, 5.0]))
     assert [len(g) for g in asked] == [3, 3]
+
+
+def test_a_contact_resolved_in_another_process_is_the_same():
+    """The pipeline resolves every hit's contact in its own process: the windows and priors must survive
+    the trip, and the answer must be the one resolved here."""
+    from roborcv.pipeline import run_parallel
+    robots, here = _solved(0, True)
+    there = run_parallel(resolve_contact, [(_views(robots, colour=True, seed=0), _priors(robots, 0))] * 2)[0]
+    assert not isinstance(there, Exception), there
+    assert np.allclose(there["t"], here["t"]) and np.allclose(there["robots"][0]["xy"], here["robots"][0]["xy"])

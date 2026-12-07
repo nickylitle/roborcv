@@ -651,12 +651,12 @@ class ContactGrab:
         return out
 
 
-def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], out: "FightResult", wc: int,
-                    z: float) -> tuple[float, float] | None:
-    """Both robots' floor positions through the contact, from every camera's hit window at once
-    (contact.py), added to the hit as one more view per robot. With them the impact is where the robots'
-    boxes first touch, not where they part again: returns that gap, or None to keep the old one."""
-    from .contact import RobotPrior, ViewWindow, resolve_contact
+def _contact_prep(views, wins: list[dict], swaps, out: "FightResult", wc: int, z: float):
+    """What contact.resolve_contact needs for one hit: every camera's window (its colour evidence turned
+    round or dropped where the cross-camera check swapped that camera's labels) and both robots' starting
+    places and sizes. Returns (windows, priors, reference view, its whole-fight track), or the reason it
+    cannot start."""
+    from .contact import RobotPrior, ViewWindow
     flips = {}
     for cam, seg in swaps:                 # a camera whose labels the cross-camera check swapped
         flips.setdefault(cam, set()).add(seg)
@@ -673,10 +673,6 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
     i_ref = [v.camera for v in views[0]].index(ref.camera)
     tr_ref = out.tracks.get(ref.camera)
     t_first = min(float(np.min(w["t"])) for w in wins)
-
-    def why(reason: str) -> None:            # the hit keeps its old gap; the note says what stopped this
-        out.notes.append(f"contact {gap[0]:.2f}-{gap[1]:.2f} s not measured through: {reason}")
-
     # where both robots were last seen apart before the windows start, or else the time nearest that
     # inside them (small cages: the robots are near each other for the whole window). The resolver starts
     # from one time, so both robots' places come from the same frame where they can
@@ -686,7 +682,7 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
         v = views[s][i_ref]
         g = both if both.any() else v.good
         if not g.any():
-            return why(f"{ref.camera} has no clean frame of robot {s} near the contact")
+            return f"{ref.camera} has no clean frame of robot {s} near the contact"
         before = np.flatnonzero(g & (v.t < t_first))
         j = before[-1] if before.size else int(np.flatnonzero(g)[np.argmin(np.abs(v.t[g] - t_first))])
         xy0 = backproject(v.calib.theta, v.uv[j][None], z, v.calib.cx, v.calib.cy)[0, :2]
@@ -698,7 +694,26 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
                 L, W = np.median(fp, 0)
         h = out.heights[s] if out.heights is not None and np.isfinite(out.heights[s]) else 2 * z   # no low camera calibrated or recording
         priors.append(RobotPrior(float(L), float(W), float(h), xy0=xy0, t0=float(v.t[j])))
-    R = resolve_contact(vws, tuple(priors))
+    return vws, tuple(priors), ref, tr_ref
+
+
+def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], out: "FightResult", wc: int,
+                    z: float, R: dict | None = None) -> tuple[float, float] | None:
+    """Both robots' floor positions through the contact, from every camera's hit window at once
+    (contact.py), added to the hit as one more view per robot. With them the impact is where the robots'
+    boxes first touch, not where they part again: returns that gap, or None to keep the old one.
+    R: the resolver's answer when it was already worked out (in another process)."""
+    from .contact import resolve_contact
+
+    def why(reason: str) -> None:            # the hit keeps its old gap; the note says what stopped this
+        out.notes.append(f"contact {gap[0]:.2f}-{gap[1]:.2f} s not measured through: {reason}")
+
+    prep = _contact_prep(views, wins, swaps, out, wc, z)
+    if isinstance(prep, str):
+        return why(prep)
+    vws, priors, ref, tr_ref = prep
+    if R is None:
+        R = resolve_contact(vws, priors)
     t = np.asarray(R["t"])
     if len(t) < 4:
         return why(f"only {len(t)} times resolved")
@@ -1049,6 +1064,25 @@ def _witness_job(src: "CameraSource", prep: dict, wc: int, scale: float, anchor_
     return wit
 
 
+def _fit_job(views, t_hit: float, gap, wc: int, floor_m, floor_sd_m: float, specs, heights, launch, bottoms,
+             n_draws: int, seed, prefer, t_impact):
+    """One hit's physics, in its own process: the flight arcs of a robot thrown into the air (from the low
+    cameras' bottom heights, started at the click when there is one), then the hit fit. A throw the lift
+    detector missed counts when the arc is clear: a high one seen by two cameras."""
+    rng = np.random.default_rng(seed)
+    flights = [None, None]
+    for sl_ in range(2):
+        if bottoms[sl_] is not None:
+            t_, z_, c_ = bottoms[sl_]
+            fl_ = flight_fit(t_, z_, gap, n_draws, rng, cam=c_, t_impact=t_impact)
+            if fl_ is not None and (np.isfinite(launch[sl_]) or (fl_["peak"] >= FLIGHT_SURE_M and fl_["n_air"] >= 5
+                                                                 and fl_["n_cams"] >= 2)):
+                flights[sl_] = fl_
+    hr = fit_hit(views, t_hit, gap, wc, floor_m, floor_sd_m, specs=specs, heights=heights, launch=launch,
+                 flights=flights, n_draws=n_draws, rng=rng, prefer=prefer, t_impact=t_impact)
+    return hr, flights
+
+
 def window_jobs(cams: list[str], times: list[float], n_proc: int) -> list[tuple[str, list[float]]]:
     """The 4K hit windows as (camera, hit times) jobs: each camera's hits dealt round to as many jobs as
     there are processes per camera, so every process is busy (one job per camera left most of them idle)."""
@@ -1277,7 +1311,6 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                   audio_source: str | None = None, specs=(None, None), scale: float = 0.5,
                   post_s: float = 20.0, fine: bool = False, contact: bool = False) -> FightResult:
     s = settings or config.Settings()
-    rng = np.random.default_rng(s.seed)
     wc = rec.weight_class
     cage = config.cage_spec(rec.cage, wc)
     floor_m = tuple(cage["floor_m"])
@@ -1430,7 +1463,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     fine_res.setdefault(cam, {}).update(res)
             lap("4K windows")
         lifted = (launches(list(out.witnesses.values()), out.heights) if out.witnesses else []) + out.lifts
-        ready = []
+        ready, pending = [], []
         for c in cands:
             views = [[], []]
             wins = []
@@ -1455,12 +1488,27 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             gap = contact_gap(views, c["t"], prefer=out.anchor)
             contact_s = float(gap[1] - gap[0])       # the robots not seen apart: the contact, or longer
             swaps = harmonize_identities(views, [gap[0], gap[1]], z=z_nom, keep=out.anchor) if len(views[0]) > 1 else []
+            pending.append((c, views, wins, gap, contact_s, swaps))
+        # every hit's contact resolved in its own process
+        prep = {}
+        for i, p_ in enumerate(pending):
+            if contact and p_[2]:
+                try:
+                    prep[i] = _contact_prep(p_[1], p_[2], p_[5], out, wc, z_nom)
+                except Exception as e:  # noqa: BLE001     # through_contact below meets it again and notes it
+                    prep[i] = e
+        todo_ = [i for i, x in prep.items() if isinstance(x, tuple)]
+        from .contact import resolve_contact
+        resolved = dict(zip(todo_, run_parallel(resolve_contact, [prep[i][:2] for i in todo_])))
+        for i, (c, views, wins, gap, contact_s, swaps) in enumerate(pending):
             touch = None
             if contact and not wins:
                 out.notes.append(f"contact {gap[0]:.2f}-{gap[1]:.2f} s not measured through: no camera kept a contact window")
             if contact and wins:
                 try:
-                    touch = through_contact(views, wins, swaps, gap, out, wc, z_nom)
+                    if isinstance(resolved.get(i), Exception):
+                        raise resolved[i]
+                    touch = through_contact(views, wins, swaps, gap, out, wc, z_nom, R=resolved.get(i))
                 except Exception as e:  # noqa: BLE001
                     out.notes.append(f"contact at {c['t']:.2f} s not resolved ({e})")
             gap = touch or gap
@@ -1486,23 +1534,21 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             except Exception as e:  # noqa: BLE001     # the hits are still fitted, without audio times
                 clicks = [None] * len(ready)
                 out.notes.append(f"impact times from audio failed ({e}); hits fitted without them")
-        for (c, views, gap, touch, contact_s, launch), click in zip(ready, clicks):
+        # every hit fitted in its own process, each with its own random draws (seeded from the fight's seed
+        # and the hit's number, so a rerun gives the same numbers)
+        jobs = []
+        for i, ((c, views, gap, touch, contact_s, launch), click) in enumerate(zip(ready, clicks)):
             timed = click is not None and click.confident
-            # a robot thrown into the air: its launch speed from the arc its height readings trace, started
-            # at the click when there is one. The arc also finds throws the lift detector missed, when it is
-            # clear: a high one seen by two cameras
-            flights = [None, None]
-            for sl_ in range(2):
-                if out.witnesses:
-                    t_, z_, c_ = bottom_heights(list(out.witnesses.values()), sl_, gap[0] - 0.5, gap[1] + 1.5)
-                    fl_ = flight_fit(t_, z_, gap, s.n_draws, rng, cam=c_, t_impact=(click.t, click.sd) if timed else None)
-                    if fl_ is not None and (np.isfinite(launch[sl_]) or (fl_["peak"] >= FLIGHT_SURE_M and fl_["n_air"] >= 5
-                                                                         and fl_["n_cams"] >= 2)):
-                        flights[sl_] = fl_
-            hr = fit_hit(views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs=specs,
-                         heights=out.heights, launch=launch, flights=flights,
-                         n_draws=s.n_draws, rng=rng, prefer=out.anchor,
-                         t_impact=(click.t, click.sd) if timed else None)
+            heights = [bottom_heights(list(out.witnesses.values()), sl_, gap[0] - 0.5, gap[1] + 1.5)
+                       if out.witnesses else None for sl_ in range(2)]
+            jobs.append((views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs, out.heights, launch, heights,
+                         s.n_draws, (s.seed, i), out.anchor, (click.t, click.sd) if timed else None))
+        fits = run_parallel(_fit_job, jobs)
+        for (c, views, gap, touch, contact_s, launch), click, fit in zip(ready, clicks, fits):
+            if isinstance(fit, Exception):
+                raise fit
+            timed = click is not None and click.confident
+            hr, flights = fit
             flags = hr.diagnostics.setdefault("flags", [])
             for sl_, fl_ in enumerate(flights):
                 if fl_ is not None:
