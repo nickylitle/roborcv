@@ -403,6 +403,40 @@ def _free_runs(t: np.ndarray, good: np.ndarray, P: np.ndarray, lo: float, hi: fl
     return runs[0], runs[1]
 
 
+SPIKE_M = 0.15     # a frame this far off the path its segment's other frames give is a wrong position
+
+
+def _spikes(t: np.ndarray, P: np.ndarray, use: np.ndarray, t0: float, floor_m: float = SPIKE_M) -> np.ndarray:
+    """Frames of one motion segment whose position is off the path the segment's other frames give: a
+    blob split wrongly as the robots part, a spark or a piece of the other robot taken for the robot.
+    One such frame at the contact end is what the segment fit extrapolates to the impact (Larg v
+    Supernova 45.15 s: 0.83 m off, Supernova's velocity change read 9 m/s against 0.4).
+
+    Each frame is predicted from the others (the segment fit without it); the worst is dropped while it
+    misses by more than floor_m and 5 robust sd of the other frames' scatter about that fit, and the
+    rest are checked again. On Larg v Supernova's 4K windows the misses run 0.7 cm median and 4.5 cm at
+    p90. At most a third of the frames go."""
+    i = np.flatnonzero(use)
+    bad = np.zeros(len(t), bool)
+    n_max = len(i) // 3
+
+    def path(k, at):
+        f = _segment_fit(t[k] - t0, P[k], np.full(len(k), 0.02))
+        tau = (t[at] - t0)[:, None]
+        return sum(f["coef"][p] * tau ** p for p in range(f["order"] + 1))
+
+    while len(i) >= 6 and bad.sum() < n_max:
+        r = np.array([np.linalg.norm(P[x] - path(np.delete(i, j), [x])[0]) for j, x in enumerate(i)])
+        j = int(np.argmax(r))
+        k = np.delete(i, j)
+        scatter = 1.4826 * float(np.median(np.linalg.norm(P[k] - path(k, k), axis=1)))
+        if r[j] <= max(floor_m, 5 * scatter):
+            break
+        bad[i[j]] = True
+        i = np.delete(i, j)
+    return bad
+
+
 def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float, float],
             weight_class: int, floor_m: tuple[float, float], floor_sd_m: float,
             specs: Sequence[Any] = (None, None), n_draws: int = 2000, t_pre: float = 0.30,
@@ -485,7 +519,15 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             z_air = flight_z(v.t, v0n, t0n) if fl is not None else 0.0
             P = backproject(v.calib.theta, v.uv, h_nom + z_air, v.calib.cx, v.calib.cy)[:, :2]
             mpp = _metres_per_px(v.calib, v.uv, h_nom)
-            runs[v.camera] = _free_runs(v.t, v.good, P, lo, hi, floor_m, ROBOT_RADIUS_M.get(weight_class, 0.2) + WALL_INSET_M)
+            reach = ROBOT_RADIUS_M.get(weight_class, 0.2) + WALL_INSET_M
+            rp, rq = _free_runs(v.t, v.good, P, lo, hi, floor_m, reach)
+            # wrong positions out first (a stray one can also end a run at a wall it never reached), over
+            # the span the Monte Carlo can use (its impact times stay inside the gap)
+            bad = (_spikes(v.t, P, rp & (v.t >= min(lo - t_pre, lo - min_side_s)), lo)
+                   | _spikes(v.t, P, rq & (v.t <= min(lim, max(hi + t_post, hi + min_side_s))), hi))
+            runs[v.camera] = _free_runs(v.t, v.good & ~bad, P, lo, hi, floor_m, reach) if bad.any() else (rp, rq)
+            if bad.any():
+                res.diagnostics.setdefault("spikes", {})[f"slot{slot}:{v.camera}"] = [round(float(x), 3) for x in v.t[bad]]
             pre = runs[v.camera][0] & (v.t >= min(t_hit - t_pre, lo - min_side_s))
             post = runs[v.camera][1] & (v.t <= min(lim, max(t_hit + t_post, hi + min_side_s)))
             sig = v.px_sd * mpp                  # px_sd: one number, or one per frame

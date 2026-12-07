@@ -258,6 +258,69 @@ def video_lag(ref: TrackResult, other: TrackResult, max_lag_s: float = 2.5, fps:
     return -(k - n + sub) / fps, ratio
 
 
+def window_lag(t_a: np.ndarray, P_a: np.ndarray, ok_a: np.ndarray, t_b: np.ndarray, P_b: np.ndarray,
+               ok_b: np.ndarray, max_lag_s: float = 0.1, step_s: float = 0.002, min_frames: int = 20,
+               max_sd_s: float = 0.012, far_s: float = 0.025, min_chi2: float = 25.0) -> tuple[float, float] | None:
+    """How far to move camera b's hit-window times to put them on camera a's clock, from both robots'
+    floor positions in the two windows (P (n, 2, 2), ok (n, 2) the clean frames).
+
+    The whole-fight sync (sync_offsets) is measured on the 720p proxies, whose frame times wander from
+    the originals' by up to 40 ms through a fight (Larg v Supernova). The 4K windows are cut from the
+    originals, so two cameras' windows of one hit can be a frame or two apart, and a frame still in
+    contact then falls into the other camera's after-hit segment. A robot changing speed at the hit shows
+    the offset: b's positions are compared with a's at the same moment for every trial lag, each robot's
+    constant offset between the two cameras (calibration) taken out. Returns (lag, its sd) or None when
+    the lag is not clear: too few frames, a best lag at the edge of the search, or an sd over max_sd_s."""
+    lags = np.arange(-max_lag_s, max_lag_s + step_s / 2, step_s)
+    use, A, K = [], [], []
+    for s in range(2):
+        ia = np.flatnonzero(ok_a[:, s] & np.isfinite(P_a[:, s]).all(1))
+        ib = np.flatnonzero(ok_b[:, s] & np.isfinite(P_b[:, s]).all(1))
+        if len(ia) < 2 or not len(ib):
+            use.append(np.zeros(0, int)), A.append(np.zeros((len(lags), 0, 2))), K.append(np.zeros((len(lags), 0)))
+            continue
+        ta = t_a[ia]
+        tq = t_b[ib][None, :] + lags[:, None]
+        j = np.clip(np.searchsorted(ta, tq), 1, len(ta) - 1)
+        w = np.clip((tq - ta[j - 1]) / np.maximum(ta[j] - ta[j - 1], 1e-9), 0.0, 1.0)
+        X = P_a[ia, s][j - 1] * (1 - w[..., None]) + P_a[ia, s][j] * w[..., None]
+        # never across a hole in a's frames (a contact): only frames that every trial lag can place
+        ok = ((ta[j] - ta[j - 1] <= 0.04) & (tq >= ta[0]) & (tq <= ta[-1])).all(0)
+        # a point interpolated between two of a's frames is less noisy than either: without this weight the
+        # best lag is the one that puts b's frames between a's
+        k = 2.0 / (1.0 + w ** 2 + (1 - w) ** 2)
+        use.append(ib[ok]), A.append(X[:, ok]), K.append(k[:, ok])
+    n = sum(len(u) for u in use)
+    if n < min_frames:
+        return None
+    cost = np.zeros(len(lags))
+    for s in range(2):
+        if not len(use[s]):
+            continue
+        r = P_b[use[s], s][None] - A[s]
+        r = r - np.median(r, axis=1, keepdims=True)
+        # a wrong position (a swap, a stray blob) must not decide it: each frame counts at most 10 cm
+        cost += np.minimum((r ** 2).sum(2) * K[s], 0.01).sum(1)
+    k = int(np.argmin(cost))
+    if k == 0 or k == len(lags) - 1:
+        return None
+    c0, c1, c2 = cost[k - 1:k + 2]
+    curv = (c0 - 2 * c1 + c2) / step_s ** 2           # d2 cost / d lag2
+    if curv <= 0:
+        return None
+    lag = float(lags[k] + 0.5 * (c0 - c2) / (c0 - 2 * c1 + c2) * step_s)
+    # each coordinate's scatter about the best match; no centroid is better than about 5 mm
+    var = max(c1 / max(2 * n - 2, 1), 0.005 ** 2)
+    # positions err together over neighbouring frames (correlation about 0.5): twice the plain sd
+    sd = 2.0 * float(np.sqrt(2 * var / curv))
+    # the noise alone ripples the cost (robots driving straight say nothing about the lag, yet their cost
+    # has dips a few ms wide): the best lag must also beat every lag a frame and a half away, clearly
+    far = np.abs(lags - lags[k]) >= far_s
+    if (cost[far].min() - c1) / var < min_chi2:
+        return None
+    return (lag, sd) if sd <= max_sd_s else None
+
+
 def track_lag(ref: TrackResult, other: TrackResult, z: float, max_lag_s: float = 2.5,
               fps: float = 60.0) -> tuple[float, float]:
     """The same lag as video_lag, from where the two cameras put the robots on the floor: a second off,
