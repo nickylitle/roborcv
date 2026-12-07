@@ -3,7 +3,7 @@
 roborcv measures NHRL fights from BrettZone video and audio: hit physics (velocity change, impulse,
 energy, spin change), failure modes, robot identity, and weapon speed from sound. Every number comes
 with an uncertainty distribution. Start with `README.md` (what it does, commands) and `docs/DESIGN.md`
-(the measurement and uncertainty model).
+(the measurement and uncertainty model). **Current state and open work: `docs/STATUS.md`.**
 
 ## Ground rules
 
