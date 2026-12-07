@@ -1,16 +1,18 @@
 # Live view of the roborcv worker, in its own PowerShell window. Read-only: it never touches the worker.
 #   powershell -ExecutionPolicy Bypass -File scripts\worker_watch.ps1
-# A job's bar is its time so far against the median time of the same command's earlier jobs in
-# worker.log: an estimate, since fights differ (a 3 lb fight is quicker than a 30 lb one).
+# A job's bar is its time so far against the median time of earlier runs of the same job (same
+# command and arguments, e.g. the same fight) in worker.log, else of the same command: an estimate.
 param([string]$Root = "$HOME\roborcv_work", [int]$Every = 5, [switch]$Once)
 
 function Get-Typical {
     $start = @{}; $took = @{}
     foreach ($l in Get-Content "$Root\worker.log" -ErrorAction SilentlyContinue) {
-        if ($l -match '^(\S+) running ([^:]+): (\S+)') { $start[$Matches[2]] = @([datetimeoffset]$Matches[1], $Matches[3]) }
+        if ($l -match '^(\S+) running ([^:]+): ((\S+).*)$') { $start[$Matches[2]] = @([datetimeoffset]$Matches[1], $Matches[4], $Matches[3]) }
         elseif ($l -match '^(\S+) finished (\S+) exit=0' -and $start.ContainsKey($Matches[2])) {
             $s = $start[$Matches[2]]
-            $took[$s[1]] += @((([datetimeoffset]$Matches[1]) - $s[0]).TotalSeconds)
+            $dt = (([datetimeoffset]$Matches[1]) - $s[0]).TotalSeconds
+            $took[$s[1]] += @($dt)            # by command
+            $took[$s[2]] += @($dt)            # by command and arguments: the same fight's earlier runs
         }
     }
     $med = @{}
@@ -34,7 +36,7 @@ do {
             $id = $f -replace '\.json$', ''
             if (-not $start.ContainsKey($id)) { $lines += , @('White', "  $id"); continue }
             $el = ([datetimeoffset]::UtcNow - $start[$id][0]).TotalSeconds
-            $cmd = $start[$id][1]
+            $cmd = if ($typical.ContainsKey($start[$id][2])) { $start[$id][2] } else { $start[$id][1] }
             if ($typical.ContainsKey($cmd)) {
                 $pct = [math]::Min(99, 100 * $el / $typical[$cmd])
                 $n = [int]($pct / 4)
