@@ -20,13 +20,13 @@ from . import weapon as weapon_mod
 from . import config, events
 from .api import FightRecord, Recording
 from .camera import Calibration, backproject, rodrigues, rotation_to_rvec
-from .hits import (ROBOT_RADIUS_M, ViewTrack, _metres_per_px, contact_gap, drop_robot, fit_hit, harmonize_identities,
-                   hit_candidates)
+from .hits import (ROBOT_RADIUS_M, ViewTrack, _metres_per_px, contact_gap, drop_robot, fit_hit, flight_fit,
+                   harmonize_identities, hit_candidates)
 from .identity import contact_segments, label_runs, reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
 from .track import run_tracker as _run_tracker  # noqa: F401
 from .track import SIG_BINS, RobotTracker, TrackResult, foreground, heading_tracks, median_background, run_tracker
-from .witness import fused_floor, identity_votes, is_low, launch_evidence, launches, standing_heights
+from .witness import bottom_heights, fused_floor, identity_votes, is_low, launch_evidence, launches, standing_heights
 
 log = logging.getLogger("roborcv")
 
@@ -479,6 +479,7 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
 
 
 PRE_KEEP_S = 0.25     # s of approach kept before each contact: the hit fit's before-contact segment
+FLIGHT_SURE_M = 0.15  # a flight arc this high, seen by two low cameras, counts as a throw without the lift detector
 
 
 class ContactGrab:
@@ -1331,10 +1332,24 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             for a_, b_, sl_, peak_, _ in lifted:      # lift right after the hit, seen by two low cameras
                 if c["t"] - 0.3 <= a_ <= c["t"] + 0.8:
                     launch[sl_] = np.nanmax([launch[sl_], peak_])
+            # a robot thrown into the air: its launch speed from the arc its height readings trace. The arc
+            # also finds throws the lift detector missed, when it is clear: a high one seen by two cameras
+            flights = [None, None]
+            for sl_ in range(2):
+                if out.witnesses:
+                    t_, z_, c_ = bottom_heights(list(out.witnesses.values()), sl_, gap[0] - 0.5, gap[1] + 1.5)
+                    fl_ = flight_fit(t_, z_, gap, s.n_draws, rng, cam=c_)
+                    if fl_ is not None and (np.isfinite(launch[sl_]) or (fl_["peak"] >= FLIGHT_SURE_M and fl_["n_air"] >= 5
+                                                                         and fl_["n_cams"] >= 2)):
+                        flights[sl_] = fl_
             hr = fit_hit(views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs=specs,
-                         heights=out.heights, launch=launch,
+                         heights=out.heights, launch=launch, flights=flights,
                          n_draws=s.n_draws, rng=rng, prefer=out.anchor)
             flags = hr.diagnostics.setdefault("flags", [])
+            for sl_, fl_ in enumerate(flights):
+                if fl_ is not None:
+                    flags.append(f"{rec.names[sl_]} thrown {fl_['peak']:.2f} m up (launch speed "
+                                 f"{np.median(fl_['v0']):.1f} m/s from {fl_['n_air']} heights in the air): measured in 3-D")
             if touch:
                 flags.append("measured through the contact, at first touch")
             p_id = identity_risk(ref, c["t"])
@@ -1450,5 +1465,7 @@ def flag_launches(out: "FightResult", min_p: float = 0.5, pad_s: float = 1.0, lo
             if near(h["t"], e):
                 why = (f"launch of {rec.names[e.slot] if e.slot is not None else 'a robot'} at {e.t_start:.1f} s "
                        f"(p {e.probability:.2f}): airborne, floor-plane fit not valid")
+                flown = h["result"].diagnostics.get("flight", {})
                 for slot in ([e.slot] if e.slot is not None else [0, 1]):   # the robot that stayed down still counts
-                    drop_robot(h["result"], slot, why)
+                    if f"slot{slot}" not in flown:                         # its flight was fitted: measured in 3-D
+                        drop_robot(h["result"], slot, why)

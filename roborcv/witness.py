@@ -332,6 +332,23 @@ def lifts(w: Witness, s: int, heights: np.ndarray, clear_m: float = 0.4, min_fra
     return runs
 
 
+def bottom_heights(ws: list[Witness], s: int, t0: float, t1: float, clear_m: float = 0.4):
+    """Robot s's bottom above the floor between t0 and t1, from every low camera (each camera's reading
+    with the robot on the floor, its median over the fight, taken off), away from the walls:
+    (t, z, camera index)."""
+    T, Z, C = [], [], []
+    for c, w in enumerate(ws):
+        m = w.seen[:, s] & (np.nan_to_num(w.wall_m[:, s]) >= clear_m) & np.isfinite(w.z_bot[:, s])
+        if m.sum() < 20:
+            continue
+        b0 = float(np.median(w.z_bot[m, s]))
+        k = m & (w.t >= t0) & (w.t <= t1)
+        T.append(w.t[k])
+        Z.append(w.z_bot[k, s] - b0)
+        C.append(np.full(int(k.sum()), c))
+    return tuple(np.concatenate(a) for a in (T, Z, C)) if T else (np.zeros(0), np.zeros(0), np.zeros(0, int))
+
+
 def launches(ws: list[Witness], heights: np.ndarray, tol_s: float = 0.1) -> list[tuple]:
     """Lifts seen by at least two low cameras at the same time: (t_start, t_end, slot, peak height of
     the robot's bottom, cameras)."""

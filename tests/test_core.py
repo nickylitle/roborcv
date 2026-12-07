@@ -190,6 +190,60 @@ def test_repeated_frames_are_skipped():
         assert np.abs(P - np.polyval(c[:, 0], res.t[ok])[:, None] * [1, 0] - np.polyval(c[:, 1], res.t[ok])[:, None] * [0, 1]).max() < 0.01
 
 
+def test_flight_fit_finds_the_launch_speed_from_noisy_heights():
+    """A robot thrown up at 2.2 m/s: its bottom's height read at 60 fps but seen in a third of the frames,
+    7 cm of noise and a few wild readings. The free-flight fit must find v0; one that stayed down gives none."""
+    from roborcv.hits import G, flight_fit, flight_z
+    rng = np.random.default_rng(5)
+    t = np.arange(-0.5, 1.2, 1 / 60)
+    seen = rng.random(t.size) < 0.35
+    z = flight_z(t, 2.2, 0.01) + rng.normal(0, 0.07, t.size)
+    wild = rng.random(t.size) < 0.05
+    z[wild] += rng.normal(0, 0.3, wild.sum())
+    fl = flight_fit(t[seen], z[seen], (-0.01, 0.03), 2000, rng)
+    p5, p50, p95 = np.percentile(fl["v0"], [5, 50, 95])
+    assert p5 <= 2.2 <= p95 and abs(p50 - 2.2) < 0.25, (p5, p50, p95)
+    assert abs(np.median(fl["v0"]) ** 2 / (2 * G) - 2.2 ** 2 / (2 * G)) < 0.06       # the top of the arc
+    flat = rng.normal(0, 0.07, t.size)
+    fl0 = flight_fit(t[seen], flat[seen], (-0.01, 0.03), 2000, rng)
+    assert fl0 is None
+
+
+def test_launched_robot_is_measured_in_3d():
+    """Robot B is thrown up at 2 m/s and sideways by the hit. Seen from a camera 1.3 m up, it looks pushed
+    away from the camera while in the air; with its flight fitted, the hit fit must give the true 3-D
+    velocity change (horizontal change and launch speed together) inside its interval."""
+    from roborcv.hits import ViewTrack, fit_hit, flight_fit, flight_z
+    rng = np.random.default_rng(8)
+    cam = synth.standard_cameras(FLOOR, 960, 540, rng)[0]
+    corners, edges = synth.simulated_clicks(cam, FLOOR, rng)
+    cal = calibrate(cam.name, "sim", cam.width, cam.height, FLOOR, corners, edges, height_prior_m=(1.3, 0.15))
+    t = np.arange(-0.45, 0.45, 1 / 60)
+    pre = t < 0
+    vA = (np.array([1.5, 0.2]), np.array([0.3, 0.1]))
+    vB = (np.array([-0.2, 0.0]), np.array([1.8, 0.9]))
+    v0 = 2.0
+    pA = np.where(pre[:, None], [-0.30, 0.0] + t[:, None] * vA[0], [-0.30, 0.0] + t[:, None] * vA[1])
+    pB = np.where(pre[:, None], [0.0, 0.0] + t[:, None] * vB[0], [0.0, 0.0] + t[:, None] * vB[1])
+    hc = 0.04                                              # centroid above the robot's bottom
+    zB = flight_z(t, v0, 0.0)
+    good = np.abs(t) > 0.02                                # in contact for a frame or two
+    views = []
+    for p, z in ((pA, np.zeros_like(t)), (pB, zB)):
+        uv = cal.to_image(np.c_[p, hc + z]) + rng.normal(0, 0.3, (t.size, 2))
+        views.append([ViewTrack(cam.name, cal, t, uv, good.copy(), sync_sd_s=0.002, px_sd=1.0)])
+    seen = rng.random(t.size) < 0.4
+    fl = flight_fit(t[seen], zB[seen] + rng.normal(0, 0.05, seen.sum()), (-0.02, 0.02), 1000, rng)
+    hr = fit_hit(views, 0.0, (-0.02, 0.02), 3, FLOOR, 0.0127, n_draws=1000, rng=rng,
+                 heights=[2 * hc, 2 * hc], flights=[None, fl])
+    truth = np.linalg.norm(np.r_[vB[1] - vB[0], v0])
+    q = hr.quantities["slot1.dv"].summary()
+    assert q["p5"] <= truth <= q["p95"] and abs(q["p50"] - truth) < 0.15 * truth, (q, truth)
+    qa = hr.quantities["slot0.dv"].summary()
+    assert qa["p5"] <= np.linalg.norm(vA[1] - vA[0]) <= qa["p95"]
+    assert "slot1" in hr.diagnostics["flight"]
+
+
 def test_unresolved_velocity_change_is_an_upper_limit():
     from roborcv.hits import is_resolved
     rng = np.random.default_rng(3)

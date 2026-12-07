@@ -27,6 +27,7 @@ MIN_SPAN_S = 0.025        # a segment's frames must span more than one frame tim
 UNRESOLVED_NOTE = "unresolved: consistent with no change, read p95 as an upper limit"
 NOT_VALID_NOTE = "not valid"
 ROBOT_RADIUS_M = {3: 0.13, 12: 0.21, 30: 0.30}    # half a typical robot's length, by weight class
+G = 9.81
 YAW_RATE_SYS = 0.16     # rad/s on each side of a hit; synthetic hits: errors of 0.2 rad/s that the fit called 0.05
 
 
@@ -263,6 +264,58 @@ def _yaw_rate(t: np.ndarray, theta: np.ndarray, use: np.ndarray, t_at: np.ndarra
     return d[:, 1] + 2 * d[:, 0] * (t_at - t_at.mean())
 
 
+def flight_z(t, v0, t0):
+    """Height (m) of a robot thrown off the floor at t0 with vertical speed v0: free flight, 0 on the floor."""
+    tau = np.asarray(t, float) - t0
+    return np.clip(v0 * tau - 0.5 * G * tau ** 2, 0.0, None)
+
+
+def flight_fit(t: np.ndarray, z: np.ndarray, gap: tuple[float, float], n_draws: int, rng: np.random.Generator,
+               cam: np.ndarray | None = None, z_sd: float | None = None, v_max: float = 8.0) -> dict | None:
+    """Vertical launch speed of a robot thrown off the floor, from the height of its bottom above the
+    floor (low cameras: noisy, and seen in only some frames).
+
+    In free flight z = v0 tau - g tau^2 / 2 from the impact (tau = t - t0, t0 somewhere in the contact
+    gap) until it lands, and z = 0 on the floor before and after. That is energy conservation
+    (v0^2 = v^2 + 2 g z at any height on the way up or down) fitted to every reading at once, so the
+    noisy heights and the time in the air all count. A Student-t likelihood keeps a stray reading from
+    deciding it. Returns draws of v0 (m/s) and t0, or None when the arc does not rise clearly above the
+    readings' scatter or fewer than 3 readings fall in the air: then nothing says how it flew."""
+    t, z = np.asarray(t, float), np.asarray(z, float)
+    cam = np.zeros(t.size, int) if cam is None else np.asarray(cam)
+    ok = np.isfinite(t) & np.isfinite(z)
+    t, z, cam = t[ok], z[ok], cam[ok]
+    lo, hi = gap
+    if z_sd is None:                                   # the readings' own scatter while on the floor
+        fl = z[t < lo - 0.05]
+        z_sd = 1.4826 * float(np.median(np.abs(fl - np.median(fl)))) if fl.size >= 8 else 0.06
+    z_sd = max(z_sd, 0.02)
+    before = z[(t > lo - 0.3) & (t <= lo)]
+    if before.size >= 3 and np.median(before) > max(0.04, 2 * z_sd):
+        return None                                    # already off the floor before the hit: not thrown by it
+    v0 = np.arange(0.0, v_max, 0.02)
+    t0 = np.linspace(lo, hi, 7) if hi > lo else np.array([lo])
+    zm = flight_z(t[None, None, :], v0[:, None, None], t0[None, :, None])
+    for _ in range(2):          # the second pass widens the noise to the arc's own misfit, if larger
+        ll = -2.0 * np.log1p(((z - zm) / z_sd) ** 2 / 3.0).sum(2)   # Student-t, 3 degrees of freedom
+        p = np.exp(ll - ll.max())
+        p /= p.sum()
+        iv, it = np.unravel_index(int(p.argmax()), p.shape)
+        t_land = t0[it] + 2 * v0[iv] / G
+        near = (t > t0[it] - 0.1) & (t < t_land + 0.3)
+        r = (z - zm[iv, it])[near]
+        if r.size < 5:
+            break
+        z_sd = max(z_sd, 1.4826 * float(np.median(np.abs(r - np.median(r)))))
+    air = (t > t0[it]) & (t < t_land)
+    n_air, peak = int(air.sum()), float(v0[iv] ** 2 / (2 * G))
+    if n_air < 3 or peak < 1.5 * z_sd:
+        return None
+    iv, it = np.unravel_index(rng.choice(p.size, n_draws, p=p.ravel()), p.shape)
+    return dict(v0=np.clip(v0[iv] + rng.uniform(-0.01, 0.01, n_draws), 0.0, None), t0=t0[it], n_air=n_air,
+                z_sd=z_sd, peak=peak, n_cams=int(np.unique(cam[air]).size))
+
+
 def _free_runs(t: np.ndarray, good: np.ndarray, P: np.ndarray, lo: float, hi: float, floor_m, reach: float,
                max_hole: float = 0.1) -> tuple[np.ndarray, np.ndarray]:
     """The frames before and after a contact in which the robot moves freely: the unbroken run of good
@@ -293,6 +346,7 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             t_post: float = 0.30, post_limits: Sequence[float] | None = None,
             rng: np.random.Generator | None = None, prefer: str | None = None,
             heights: Sequence[float] | None = None, launch: Sequence[float] | None = None,
+            flights: Sequence[dict | None] | None = None,
             max_contact_s: float = 0.35, min_side_s: float = 0.1) -> HitResult:
     """Fit one hit for both robots.
 
@@ -305,6 +359,9 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
     prefer names the camera to keep when cameras disagree and no majority settles it (the anchor).
     heights[slot]: each robot's measured height (m, low cameras), replacing the centroid-height prior.
     launch[slot]: how high the robot's bottom rose after the hit (m, low cameras), nan if it stayed down.
+    flights[slot]: flight_fit of a robot thrown into the air. Its image positions are back-projected at
+    its height in the flight (an airborne robot looks displaced away from the camera), its after-hit
+    segment ends when it lands, and its launch speed is the vertical part of its velocity change.
     """
     rng = rng or np.random.default_rng()
     D = n_draws
@@ -344,12 +401,18 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         vs = [v for v in views[slot] if v.good.sum() >= 3]
         h_nom = float(np.median(robot[slot]["h"]))
         lim = post_limits[slot] if post_limits is not None else max(t_hit + t_post, hi + min_side_s)
+        fl = flights[slot] if flights is not None else None
+        if fl is not None:
+            v0n, t0n = float(np.median(fl["v0"])), float(np.median(fl["t0"]))
+            if 2 * v0n / G >= 0.15:                      # long enough in the air: the landing ends the segment
+                lim = min(lim, t0n + 2 * v0n / G)
         # ---------- nominal per-view and joint fits (statistical error and cross-camera consistency)
         seg_pts = []
         per_view = {}
         runs = {}
         for v in vs:
-            P = backproject(v.calib.theta, v.uv, h_nom, v.calib.cx, v.calib.cy)[:, :2]
+            z_air = flight_z(v.t, v0n, t0n) if fl is not None else 0.0
+            P = backproject(v.calib.theta, v.uv, h_nom + z_air, v.calib.cx, v.calib.cy)[:, :2]
             mpp = _metres_per_px(v.calib, v.uv, h_nom)
             runs[v.camera] = _free_runs(v.t, v.good, P, lo, hi, floor_m, 1.1 * ROBOT_RADIUS_M.get(weight_class, 0.2))
             pre = runs[v.camera][0] & (v.t >= min(t_hit - t_pre, lo - min_side_s))
@@ -393,7 +456,8 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         proj = {}
         for v, P, mpp, pre, post in seg_pts:
             cd = cam_draw[v.camera]
-            Pd = backproject(cd["theta"], v.uv, hs[:, None], v.calib.cx, v.calib.cy)[..., :2]
+            z_air = flight_z(v.t[None, :], fl["v0"][:, None], fl["t0"][:, None]) if fl is not None else 0.0
+            Pd = backproject(cd["theta"], v.uv, hs[:, None] + z_air, v.calib.cx, v.calib.cy)[..., :2]
             Pd *= scale[:, None, None]
             td = v.t[None, :] + cd["dt"][:, None] + (v.uv[None, :, 1] / v.calib.height) * cd["ro"][:, None]
             proj[v.camera] = (Pd, td, v.px_sd * mpp, v)
@@ -472,18 +536,27 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         dv = v["vpost"] - v["vpre"]
         m = r["m"]
         tag = f"slot{slot}"
+        fl = flights[slot] if flights is not None else None
+        vz = fl["v0"] if fl is not None else np.zeros(D)       # thrown up: the launch speed was 0 before
+        dv3 = np.c_[dv, vz]
         q[f"{tag}.speed_pre"] = Quantity(f"{tag}.speed_pre", "m/s", np.linalg.norm(v["vpre"], axis=1))
-        q[f"{tag}.speed_post"] = Quantity(f"{tag}.speed_post", "m/s", np.linalg.norm(v["vpost"], axis=1))
-        q[f"{tag}.dv"] = Quantity(f"{tag}.dv", "m/s", np.linalg.norm(dv, axis=1))
-        q[f"{tag}.impulse"] = Quantity(f"{tag}.impulse", "N s", m * np.linalg.norm(dv, axis=1))
+        q[f"{tag}.speed_post"] = Quantity(f"{tag}.speed_post", "m/s", np.linalg.norm(np.c_[v["vpost"], vz], axis=1))
+        q[f"{tag}.dv"] = Quantity(f"{tag}.dv", "m/s", np.linalg.norm(dv3, axis=1))
+        q[f"{tag}.impulse"] = Quantity(f"{tag}.impulse", "N s", m * np.linalg.norm(dv3, axis=1))
         # energy the hit gave this robot's motion, measured in the robot's own frame just before the hit:
         # 1/2 m |dv|^2 = J^2 / 2m. Unlike the change in ground-frame KE it does not depend on how fast the
         # robot happened to be driving, and it is never negative.
-        ke_t = 0.5 * m * (dv ** 2).sum(1)
+        ke_t = 0.5 * m * (dv3 ** 2).sum(1)
         q[f"{tag}.ke_trans_delivered"] = Quantity(f"{tag}.ke_trans_delivered", "J", ke_t,
                                                   notes="1/2 m |dv|^2, robot's pre-hit frame")
         q[f"{tag}.dv_x"] = Quantity(f"{tag}.dv_x", "m/s", dv[:, 0])
         q[f"{tag}.dv_y"] = Quantity(f"{tag}.dv_y", "m/s", dv[:, 1])
+        if fl is not None:
+            note = (f"airborne: launch speed from its flight arc ({fl['n_air']} height readings in the air); "
+                    f"positions corrected for its height")
+            q[f"{tag}.dv_z"] = Quantity(f"{tag}.dv_z", "m/s", vz, notes=note)
+            for k in ("dv", "impulse", "speed_post"):
+                q[f"{tag}.{k}"].notes = note
         if np.isfinite(v["wpre"]).any():
             fp = r.get("footprint")
             L, W = fp if fp is not None else (np.nan, np.nan)
@@ -502,11 +575,20 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         else:
             tot = ke_t
         q[f"{tag}.ke_total_delivered"] = Quantity(f"{tag}.ke_total_delivered", "J", tot,
-                                                  notes="horizontal translation + yaw; launch energy not included")
+                                                  notes="translation (launch included) + yaw" if fl is not None
+                                                  else "horizontal translation + yaw; launch energy not included")
     # a launch: the energy that went into lifting the robot, m g h at the top of its flight (the
     # vertical part of the launch; a lower bound if it left the low cameras' view)
     for slot in range(2):
-        if launch is not None and np.isfinite(launch[slot]):
+        fl = flights[slot] if flights is not None else None
+        if fl is not None:
+            tag = f"slot{slot}"
+            q[f"{tag}.launch_height"] = Quantity(f"{tag}.launch_height", "m", fl["v0"] ** 2 / (2 * G),
+                                                 notes="top of the fitted flight arc, v0^2 / 2g")
+            q[f"{tag}.ke_launch"] = Quantity(f"{tag}.ke_launch", "J", 0.5 * robot[slot]["m"] * fl["v0"] ** 2,
+                                             notes="1/2 m v0^2: the vertical part of the launch")
+            res.diagnostics.setdefault("flight", {})[tag] = dict(v0=float(np.median(fl["v0"])), n_air=fl["n_air"])
+        elif launch is not None and np.isfinite(launch[slot]):
             tag = f"slot{slot}"
             hl = np.clip(rng.normal(launch[slot], 0.03, D), 0.0, None)
             q[f"{tag}.launch_height"] = Quantity(f"{tag}.launch_height", "m", hl,
@@ -517,7 +599,8 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
     # the robot was airborne (its projection onto the floor is meaningless) or tracking failed
     unresolved = []
     for slot, v in vel.items():
-        if not is_resolved(v["vpost"] - v["vpre"]):
+        fl = flights[slot] if flights is not None else None
+        if not is_resolved(v["vpost"] - v["vpre"] if fl is None else np.c_[v["vpost"] - v["vpre"], fl["v0"]]):
             unresolved.append(slot)
             for k in ("dv", "impulse", "ke_trans_delivered", "ke_total_delivered", "dv_x", "dv_y"):
                 key = f"slot{slot}.{k}"
