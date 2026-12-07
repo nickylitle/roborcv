@@ -427,6 +427,19 @@ tables are in `roborcv_data/stats/` (not committed; `UNDERCUTTER_FINDINGS.md` th
 the wiki page today, 683 robots have none, and configurations are not known (section 9). None of the
 processed fights has an undercutter yet; about 120 decided undercutter-vs-vertical fights at 12 and 30 lb
 are candidates for video.
+Fight history across all events (8 Dec; `discover_history.md`, local): 5,839 fights and 794 forfeits from
+104 tournaments (2023 to 2026). Bradley-Terry with robot strength per year, 218 tests with Benjamini-Hochberg,
+every finding the same sign in both random halves of the events and with any event or busy robot dropped.
+- A KO or TO loss costs about 8 points in the next fight and raises forfeits to 8.7% (1.5% after a win). A
+  judges' loss costs nothing. Rest, fights that day and layoffs are confident nulls.
+- A robot's first fight runs about 9 points below its later strength; that is gone after about 5 fights.
+- Horizontals beat equally strong verticals 35% of the time at 3 lb, 48% at 12 lb and 50% at 30 lb.
+  Undercutters against verticals: 47% at 3 lb, 36% at 12 lb (77 fights, q 0.11, suggestive only).
+- Fights with a lifter end in a KO or TO 35% of the time (62% otherwise). KOs and TOs fall through the day
+  (65% before noon, 51% after 21:00), even for robots on their first fight of the day; cause unknown.
+- Upsets come from judges' decisions (38% of them are upsets, 26% of tap-outs). Rematches follow strength.
+- Limit: 39% of 2026 entries have no weapon family, so 2026 family results describe established robots.
+
 u1 to u6 (7 Dec): the six calibrated 12 lb undercutter-v-vertical fights (Grim Ripper, Maximizer against
 Robo-Cat, Torrent, Infrared, Blue Cheese, Grandeur). Thin: 58 hits found, 17 robot-hits measured (undercutter
 taken dv median 2.3 m/s, vertical 2.2). Most hits are heard but not seen, and the audio cannot tell whose
@@ -437,7 +450,7 @@ camera is dropped (19% agreement) and Overhead loses Grandeur near both contacts
 and colour learning for robots that meet at once are what limit these fights. Pooled with
 `roborcv_data/stats/ufights.py`.
 
-u6b looked at again (7 Dec, whole-fight colour pass; branch, not yet on main). What stopped it was size
+u6b looked at again (7 Dec, whole-fight colour pass; on main since d1f04cb as a fallback). What stopped it was size
 more than colour: Grandeur is an open frame whose blob reads 0.4 to 0.6 m2 on the Overhead (a typical 12 lb
 is 0.10, the house-bot limit 0.24), so no track was ever allowed to take it, and its colours could not be
 learned either. Now `RobotTracker.learn_looks` runs before tracking on the keyframes already read for the
