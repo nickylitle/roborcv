@@ -86,9 +86,13 @@ def run_job(job: dict, root: Path, repo: Path, pull_log: str, timeout_s: int, wo
         fh.flush()
         env = dict(os.environ, **({"ROBORCV_WORKERS": str(workers)} if workers else {}))
         win = os.name == "nt"
+        # Below-normal priority (inherited by the camera processes): the fights use every idle core, and
+        # whatever the computer's owner is doing gets a core as soon as it asks.
+        if not win and shutil.which("nice"):
+            cmd = ["nice", "-n", "10", *cmd]
         proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, text=True, cwd=str(repo), env=env,
-                                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if win else 0,
-                                start_new_session=not win)
+                                creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+                                if win else 0, start_new_session=not win)
         try:
             status["exit_code"] = proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
@@ -145,8 +149,9 @@ def _beat(root: Path, **kw) -> None:
 
 def default_parallel() -> int:
     """Fights to run at once: a fight runs up to 6 camera processes, and 4 cores stay free for the
-    computer's owner."""
-    return max(1, ((os.cpu_count() or 2) - 4) // 7)
+    computer's owner. One fight cannot use more than about 6 cores (one process per camera, and the hit
+    and audio stages run on one), so more fights at once beat more cores per fight."""
+    return max(1, ((os.cpu_count() or 2) - 4) // 6)
 
 
 def main(root: str, pull: bool = False, poll_s: float = 5.0, timeout_s: int = 3 * 3600, once: bool = False,

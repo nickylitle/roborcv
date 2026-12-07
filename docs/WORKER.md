@@ -22,8 +22,9 @@ Use a clone that you don't edit by hand: with `--pull` the worker fast-forwards 
 .venv/bin/roborcv worker --root ~/roborcv_work --pull
 ```
 
-- `--parallel N` sets how many fights run at once. The default comes from the core count, and the
-  worker always leaves 4 cores free.
+- `--parallel N` sets how many fights run at once. The default comes from the core count (3 on 24
+  cores), and the worker always leaves 4 cores free. Fights run at below-normal priority, so the
+  computer stays usable while they take every idle core.
 - Only one worker runs per folder: a second one exits.
 - Leave the window open. Closing it stops the worker and the jobs it is running. Unfinished jobs go
   back to the inbox at the next start. Ctrl+C in that window stops it too.

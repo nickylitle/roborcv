@@ -533,6 +533,13 @@ either robot, the drop does not grow with contact time (Spearman 0.08) and track
 (0.22). The budget assumed each hit stops the tip's normal motion (loss = impulse x tip speed); weapons
 mostly deflect, which loses little. The "95% residual" is unexplained, not absorbed by armour. Feature tables now keep an unresolved dv as missing: reading it as 0 had made
 "dv taken" partly a tracking-quality measure.
+Energy redone on sound footing (8 Dec; `discover_energy2.md`, local). The struck robot's bulk energy in
+resolved hits: 12 lb median 13 J (p90 58 J), 30 lb 15 J (p90 104 J); only 46% and 28% of hits resolve, so
+the median over all hits is a few joules at most. Tone drops are not a measure of energy delivered: of 1857
+sudden falls, 9% match a measured hit, about 10% happen with the robots clearly apart, and energy lost does
+not predict impulse (Spearman -0.03, n 103). Angular momentum on 109 measured hits: 82% deflection-like (the
+weapon loses under 3% of its speed), 14% bite-like, but 14% is also what chance pairing gives, so bites are
+not confirmed as a population. If a bite is real, its hundreds of joules can only go into cutting and heat.
 
 ### 12. New events by automatic calibration (8 Dec)
 

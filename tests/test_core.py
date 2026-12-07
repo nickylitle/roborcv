@@ -1402,3 +1402,26 @@ def test_auto_calibration_is_checked_against_where_the_camera_usually_sits():
     wrong = np.array([-2.44, 2.43, 0.60])                        # an auto fit that passed its own checks
     assert np.linalg.norm(wrong - usual) > 0.6
     assert usual_camera_center("Cage-9-Nowhere-High") is None
+
+
+def test_worker_runs_fights_at_low_priority(tmp_path, monkeypatch):
+    """A job runs below normal priority, so the computer's owner keeps a responsive machine."""
+    import os
+    import subprocess
+    from roborcv import worker
+    seen = {}
+
+    class FakeProc:
+        def __init__(self, cmd, **kw):
+            seen.update(kw, cmd=cmd)
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(worker, "_git", lambda *a: subprocess.CompletedProcess(a, 0, "abc", ""))
+    monkeypatch.setattr(worker.subprocess, "Popen", FakeProc)
+    worker.run_job({"id": "j0", "cmd": "process", "args": ["a", "b"]}, tmp_path, tmp_path, "", 10)
+    if os.name == "nt":
+        assert seen["creationflags"] & subprocess.BELOW_NORMAL_PRIORITY_CLASS
+    elif worker.shutil.which("nice"):
+        assert seen["cmd"][:3] == ["nice", "-n", "10"]
