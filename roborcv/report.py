@@ -22,6 +22,13 @@ CRITICAL = "#dc3c3d"
 BLUE_RAMP = ["#191919", "#0e3d7e", "#1757ac", "#2370cd", "#338ced", "#6aabf1", "#9dc8f7", "#cce3fd"]
 
 
+def _context(flag: str) -> bool:
+    """A flag that says how a hit was measured (the pipeline adds these after the fit), not why a robot
+    was not measured."""
+    return (flag.startswith(("measured through the contact", "impact time from the audio click", "robot names"))
+            or flag.endswith("measured in 3-D"))
+
+
 def fight_text(res) -> str:
     """Plain-text fight summary: hits with 90% intervals, then events with their evidence."""
     rec = res.record
@@ -68,7 +75,8 @@ def fight_text(res) -> str:
                         parts.append(f"{label} < {sm['p95']:.3g} {q[key].unit}")
                     else:
                         parts.append(f"{label} {sm['p50']:.3g} [{sm['p5']:.3g}, {sm['p95']:.3g}] {q[key].unit}")
-            why = "; ".join(hr.diagnostics.get("flags", [])) or "robot not tracked cleanly before and after"
+            why = ("; ".join(f for f in hr.diagnostics.get("flags", []) if not _context(f))
+                   or "robot not tracked cleanly before and after")
             tag = "  (unresolved: upper limits)" if s in hr.diagnostics.get("unresolved_slots", []) and parts else ""
             lines.append(f"   {rec.names[s]:>16s}: " + (" | ".join(parts) + tag if parts else f"not measured ({why})")
                          + (f" | {launch}" if launch else ""))

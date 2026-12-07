@@ -569,7 +569,7 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     return views, grab.window(cal_f, src.recording.camera, res) if grab else None
 
 
-PRE_KEEP_S = 0.25     # s of approach kept before each contact: the hit fit's before-contact segment
+KEEP_S = 0.25         # s kept before each contact and after it: the hit fit's before and after segments
 FLIGHT_SURE_M = 0.15  # a flight arc this high, seen by two low cameras, counts as a throw without the lift detector
 
 
@@ -583,7 +583,8 @@ class ContactGrab:
         self.tr, self.ds = tracker, ds
         self.clean: list = []
         self.rows: list = []
-        self.trail: list = []          # the last PRE_KEEP_S of frames before the robots close in
+        self.trail: list = []          # the last KEEP_S of frames before the robots close in
+        self.last_close = -np.inf      # when the robots last touched or nearly did
         self.last = np.full((2, 2), np.nan)
         self.shape = (0, 0)
 
@@ -616,8 +617,13 @@ class ContactGrab:
             # the approach too, so the hit's before-contact velocity comes from the same positions as the after
             self.rows += self.trail + [row]
             self.trail = []
+            self.last_close = t
+        elif t <= self.last_close + KEEP_S:
+            # and the parting: a hit throws the robots apart within a few frames, and the resolver needs
+            # their positions after the touch as much as before it
+            self.rows.append(row)
         else:
-            self.trail = [x for x in self.trail if x[0] > t - PRE_KEEP_S] + [row]
+            self.trail = [x for x in self.trail if x[0] > t - KEEP_S] + [row]
 
     def window(self, calib: Calibration, camera: str, res: TrackResult) -> dict | None:
         """The frames kept, with a colour log-likelihood ratio map (robot 0 over robot 1) per frame when

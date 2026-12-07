@@ -717,6 +717,27 @@ def test_hit_window_keeps_the_contact_for_the_resolver():
         assert np.mean(vals > 0 if s == 0 else vals < 0) > 0.9, (s, vals)
 
 
+def test_hit_window_keeps_the_parting_as_well_as_the_approach():
+    """Frames are kept from KEEP_S before the robots close in to KEEP_S after they part again: a hit
+    throws them apart within a few frames, and the resolver needs positions on both sides of the touch."""
+    from roborcv.pipeline import KEEP_S, ContactGrab
+
+    class _Tracker:
+        def _radius_px(self, uv, s):
+            return 10.0
+
+    grab = ContactGrab(_Tracker())
+    frame, fg = np.zeros((200, 400, 3), np.uint8), np.zeros((200, 400), bool)
+    ts = np.arange(0, 1.2, 1 / 60)
+    for t in ts:
+        sep = 20.0 if 0.5 <= t < 0.6 else 100.0          # touching (under 3 radii) for 0.1 s
+        uv = np.array([[150.0, 100.0], [150.0 + sep, 100.0]])
+        grab(float(t), dict(missing=np.zeros(2, bool), uv=uv, fg=fg, merged=np.zeros(2, bool)), frame)
+    kept = np.array([r[0] for r in grab.rows])
+    assert abs(kept.min() - (0.5 - KEEP_S)) < 0.02 and abs(kept.max() - (0.6 + KEEP_S)) < 0.02, (kept.min(), kept.max())
+    assert np.all(np.diff(kept) > 0)                     # each frame once, in order
+
+
 def test_lost_robot_does_not_take_a_light_streak():
     """The stage light turns red, which one gain cannot undo, so colours say nothing, and a light streak on
     the rail shows as a robot-sized blob that stays put. Robot 1 is out of sight when the streak appears:
@@ -1143,3 +1164,19 @@ def test_hit_windows_are_saved_for_later_checks(tmp_path):
     assert z["13.534.contact.uv"].shape == (5, 2, 2) and np.allclose(z["13.534.contact.uv"][:, 1], 2.0)
     assert z["13.534.Overhead.good"].shape == (5, 2) and list(z["13.534.Overhead.wh"]) == [1920, 1080]
     assert np.allclose(z["13.534.contact.theta"][:, 1], 0.5)
+
+
+def test_report_gives_the_reason_a_robot_was_not_measured_not_how_the_hit_was_timed():
+    """Flags that say how a hit was measured (through the contact, timed from the audio click) are not
+    the reason a robot went unmeasured: the report gives the real reason, or says the robot was not
+    tracked cleanly when there is none."""
+    from types import SimpleNamespace
+    from roborcv.report import fight_text
+    rec = SimpleNamespace(names=["A", "B"], weight_class=12, cage=1, win_method="KO", winner_slot=0)
+    info = ["measured through the contact, at first touch", "impact time from the audio click: 3.000 s (sd 2 ms)"]
+    hits = [dict(t=3.0, result=SimpleNamespace(quantities={}, diagnostics=dict(flags=list(info)))),
+            dict(t=5.0, result=SimpleNamespace(quantities={}, diagnostics=dict(flags=["not seen after the contact"] + info)))]
+    text = fight_text(SimpleNamespace(record=rec, tracks={}, notes=[], hits=hits, events=[]))
+    lines = [l.strip() for l in text.splitlines() if l.strip().startswith(("A:", "B:"))]
+    assert lines[0] == "A: not measured (robot not tracked cleanly before and after)", lines
+    assert lines[2] == "A: not measured (not seen after the contact)", lines
