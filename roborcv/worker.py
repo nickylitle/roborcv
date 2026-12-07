@@ -118,6 +118,31 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+def _no_quickedit() -> None:
+    """Windows: a click in a console window starts a text selection ("Select" in its title), and while it
+    is up every program printing to that window is paused. The worker prints at every job, so one click
+    would freeze it. QuickEdit is switched off for this console."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.GetStdHandle(-10)                                   # standard input
+        mode = ctypes.c_uint32()
+        if k.GetConsoleMode(h, ctypes.byref(mode)):
+            k.SetConsoleMode(h, (mode.value & ~0x0040) | 0x0080)  # QuickEdit off, extended flags on
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _beat(root: Path, **kw) -> None:
+    """worker_status.json: who is running, what, and when it last looked (read from afar to tell a live
+    worker from a stopped one)."""
+    tmp = root / "worker_status.json.tmp"
+    tmp.write_text(json.dumps(dict(pid=os.getpid(), time=_now(), unix=time.time(), **kw), indent=2), encoding="utf-8")
+    tmp.replace(root / "worker_status.json")
+
+
 def default_parallel() -> int:
     """Fights to run at once: a fight runs up to 6 camera processes, and 4 cores stay free for the
     computer's owner."""
@@ -126,67 +151,98 @@ def default_parallel() -> int:
 
 def main(root: str, pull: bool = False, poll_s: float = 5.0, timeout_s: int = 3 * 3600, once: bool = False,
          parallel: int | None = None) -> None:
+    import traceback
     from concurrent.futures import ThreadPoolExecutor
     rootp = Path(root).expanduser()
     inbox, outbox, done = rootp / "inbox", rootp / "outbox", rootp / "inbox" / "done"
-    for d in (inbox, outbox, done, rootp / "data"):
+    claimed = inbox / "running"              # a job file moves here when a worker takes it: no other can
+    for d in (inbox, outbox, done, claimed, rootp / "data"):
         d.mkdir(parents=True, exist_ok=True)
+    try:
+        other = json.loads((rootp / "worker_status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        other = {}
+    if other.get("pid") not in (None, os.getpid()) and not other.get("stopped") and time.time() - other.get("unix", 0) < 30:
+        print(f"another worker (pid {other['pid']}) is running on {rootp}: not starting a second", flush=True)
+        return
+    for jf in claimed.glob("*.json"):        # taken by a worker that stopped mid-job: run it again
+        jf.replace(inbox / jf.name)
+    _no_quickedit()
+
+    def log(msg: str) -> None:
+        print(msg, flush=True)
+        with open(rootp / "worker.log", "a", encoding="utf-8") as fh:
+            fh.write(f"{_now()} {msg}\n")
+
     repo = Path(__file__).resolve().parents[1]
     me = Path(__file__).resolve()
     my_hash = _hash(me)
     parallel = parallel or default_parallel()
     per_job = max(1, min(6, ((os.cpu_count() or 2) - 4) // parallel))
-    print(f"roborcv worker watching {inbox} (repo {repo}, pull={pull}; up to {parallel} jobs at once, "
-          f"{per_job} processes each)", flush=True)
+    head = _git(repo, "rev-parse", "--short", "HEAD").stdout.strip() if (repo / ".git").exists() else ""
+    log(f"roborcv worker watching {inbox} (repo {repo} at {head or '?'}, pull={pull}; up to {parallel} jobs at "
+        f"once, {per_job} processes each)")
     pool = ThreadPoolExecutor(parallel)
     running: dict[str, object] = {}
     fetched, behind = 0.0, False
     while True:
-        for name, fut in list(running.items()):
-            if fut.done():
-                try:
-                    st = fut.result()
-                    print(f"finished {st['id']} exit={st.get('exit_code')}", flush=True)
-                except Exception as e:  # noqa: BLE001
-                    print(f"job {name} failed in the worker: {e}", flush=True)
-                if (inbox / name).exists():
-                    shutil.move(str(inbox / name), str(done / name))
-                del running[name]
-        waiting = [jf for jf in sorted(inbox.glob("*.json")) if jf.name not in running]
-        # new code is pulled only between jobs: a pull under a running fight would mix old and new code
-        # (its camera processes import the package afresh). While jobs run, the worker only fetches to
-        # see whether new code is waiting, and if so starts nothing new until they finish.
-        if pull and running and waiting and not behind and time.time() - fetched > 60:
-            fetched = time.time()
-            if _git(repo, "fetch", "-q").returncode == 0:
-                behind = _git(repo, "rev-list", "--count", "HEAD..@{u}").stdout.strip() not in ("", "0")
-        pull_log = ""
-        if not running and waiting:
-            if pull and (repo / ".git").exists():
-                r = _git(repo, "pull", "--ff-only")
-                pull_log = "$ git pull --ff-only\n" + r.stdout + r.stderr
-                behind = False
-            if _changed(me, my_hash):
-                print("worker code updated by git pull: restarting", flush=True)
-                os.execv(sys.executable, [sys.executable, "-m", "roborcv.cli", "worker", "--root", str(rootp)]
-                         + (["--pull"] if pull else []) + (["--parallel", str(parallel)] if parallel != default_parallel() else []))
-        if not behind:
-            for jf in waiting[:parallel - len(running)]:
-                try:
-                    job = json.loads(jf.read_text(encoding="utf-8"))
-                except Exception as e:  # noqa: BLE001
-                    job, why = {}, f"unreadable job file: {e}"
-                else:
-                    why = check_job(job)
-                if why:
-                    bad = outbox / f"rejected_{jf.stem}.json"
-                    bad.write_text(json.dumps(dict(file=jf.name, reason=why, at=_now()), indent=2), encoding="utf-8")
-                    print(f"rejected {jf.name}: {why}", flush=True)
-                    shutil.move(str(jf), str(done / jf.name))
-                    continue
-                print(f"running {job['id']}: {job['cmd']} {' '.join(job.get('args', []))}", flush=True)
-                running[jf.name] = pool.submit(run_job, job, rootp, repo, pull_log, timeout_s, per_job)
-        if once and not running and not any(inbox.glob("*.json")):
-            pool.shutdown()
-            return
+        try:
+            for name, fut in list(running.items()):
+                if fut.done():
+                    try:
+                        st = fut.result()
+                        log(f"finished {st['id']} exit={st.get('exit_code')}")
+                    except Exception as e:  # noqa: BLE001
+                        log(f"job {name} failed in the worker: {e}")
+                    if (claimed / name).exists():
+                        shutil.move(str(claimed / name), str(done / name))
+                    del running[name]
+            waiting = sorted(inbox.glob("*.json"))
+            _beat(rootp, running=sorted(running), waiting=len(waiting), git_head=head)
+            # new code is pulled only between jobs: a pull under a running fight would mix old and new code
+            # (its camera processes import the package afresh). While jobs run, the worker only fetches to
+            # see whether new code is waiting, and if so starts nothing new until they finish.
+            if pull and running and waiting and not behind and time.time() - fetched > 60:
+                fetched = time.time()
+                if _git(repo, "fetch", "-q").returncode == 0:
+                    behind = _git(repo, "rev-list", "--count", "HEAD..@{u}").stdout.strip() not in ("", "0")
+            pull_log = ""
+            if not running and waiting:
+                if pull and (repo / ".git").exists():
+                    r = _git(repo, "pull", "--ff-only")
+                    pull_log = "$ git pull --ff-only\n" + r.stdout + r.stderr
+                    behind = False
+                    head = _git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
+                if _changed(me, my_hash):
+                    log("worker code updated by git pull: restarting")
+                    _beat(rootp, stopped=True)
+                    os.execv(sys.executable, [sys.executable, "-m", "roborcv.cli", "worker", "--root", str(rootp)]
+                             + (["--pull"] if pull else [])
+                             + (["--parallel", str(parallel)] if parallel != default_parallel() else []))
+            if not behind:
+                for jf in waiting[:parallel - len(running)]:
+                    try:
+                        job = json.loads(jf.read_text(encoding="utf-8"))
+                    except Exception as e:  # noqa: BLE001
+                        job, why = {}, f"unreadable job file: {e}"
+                    else:
+                        why = check_job(job)
+                    if why:
+                        bad = outbox / f"rejected_{jf.stem}.json"
+                        bad.write_text(json.dumps(dict(file=jf.name, reason=why, at=_now()), indent=2), encoding="utf-8")
+                        log(f"rejected {jf.name}: {why}")
+                        shutil.move(str(jf), str(done / jf.name))
+                        continue
+                    try:
+                        jf.replace(claimed / jf.name)      # the claim: another worker can no longer see it
+                    except OSError:
+                        continue
+                    log(f"running {job['id']}: {job['cmd']} {' '.join(job.get('args', []))}")
+                    running[jf.name] = pool.submit(run_job, job, rootp, repo, pull_log, timeout_s, per_job)
+            if once and not running and not any(inbox.glob("*.json")):
+                pool.shutdown()
+                _beat(rootp, stopped=True)
+                return
+        except Exception:  # noqa: BLE001     # a surprise is logged, and the worker carries on
+            log("worker error:\n" + traceback.format_exc())
         time.sleep(poll_s)

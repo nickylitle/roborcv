@@ -601,6 +601,29 @@ def test_worker_runs_jobs_side_by_side(tmp_path, monkeypatch):
     assert (tmp_path / "outbox" / "rejected_bad.json").exists()
 
 
+def test_worker_never_runs_a_job_twice(tmp_path, monkeypatch):
+    """A second worker started while one is alive does not start; a job a stopped worker had taken is run
+    again; a live worker leaves a heartbeat that says it is alive and when it stopped."""
+    import json
+    import os
+    import time as _t
+    from roborcv import worker
+    ran = []
+    monkeypatch.setattr(worker, "run_job", lambda job, *a, **k: ran.append(job["id"]) or dict(id=job["id"], exit_code=0))
+    (tmp_path / "inbox" / "running").mkdir(parents=True)
+    job = json.dumps({"id": "j0", "cmd": "process", "args": ["a", "b"]})
+    (tmp_path / "inbox" / "j0.json").write_text(job)
+    (tmp_path / "worker_status.json").write_text(json.dumps({"pid": os.getpid() + 1, "unix": _t.time()}))
+    worker.main(str(tmp_path), poll_s=0.05, once=True)
+    assert ran == [] and (tmp_path / "inbox" / "j0.json").exists()          # the other worker is alive
+    (tmp_path / "worker_status.json").write_text(json.dumps({"pid": os.getpid() + 1, "unix": _t.time() - 60}))
+    (tmp_path / "inbox" / "j0.json").replace(tmp_path / "inbox" / "running" / "j0.json")   # taken, never finished
+    worker.main(str(tmp_path), poll_s=0.05, once=True)
+    assert ran == ["j0"] and (tmp_path / "inbox" / "done" / "j0.json").exists()
+    beat = json.loads((tmp_path / "worker_status.json").read_text())
+    assert beat["pid"] == os.getpid() and beat["stopped"]
+
+
 def test_knocked_camera_is_turned_back_into_one_view():
     """A camera knocked 3 degrees mid-fight: the knock is found and its frames line up with the rest."""
     import cv2
