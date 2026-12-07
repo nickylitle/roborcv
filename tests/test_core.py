@@ -1673,7 +1673,8 @@ def test_hit_window_clock_offset_from_the_robots_changing_speed():
     assert abs(lag + 0.02) < 0.005 and sd < 0.01
     noise = lambda t: rng.normal(0, 0.01, (len(t), 2, 2))
     assert window_lag(ta, pos(ta, False) + noise(ta), ok_a, tb, pos(tb - 0.02, False) + noise(tb), ok_b) is None
-    # the pipeline moves the whole camera by the median over the fight's hits, contact frames included
+    # the pipeline moves the whole camera's hit views by the median over the fight's hits (not the contact
+    # frames: see sync_windows)
     from roborcv.camera import Calibration
     from roborcv.hits import ViewTrack
     from roborcv.pipeline import sync_windows
@@ -1688,7 +1689,7 @@ def test_hit_window_clock_offset_from_the_robots_changing_speed():
     notes = sync_windows(fine, cams[0].name, 0.045)
     assert "+20 ms" in notes[0]
     v, win = fine[cams[1].name][20.0]
-    assert np.allclose(v[0].t, tb + 20.0 - 0.02, atol=0.004) and np.allclose(win["t"], v[1].t)
+    assert np.allclose(v[0].t, tb + 20.0 - 0.02, atol=0.004) and np.allclose(win["t"], tb + 20.0)
     assert np.allclose(fine[cams[0].name][20.0][0][0].t, ta + 20.0)
 
 
@@ -1711,3 +1712,19 @@ def test_hit_window_frames_off_the_whole_fight_track_are_not_used():
     # one reference with the robots swapped there does not overrule the other
     swapped = (own[0], own[1][:, ::-1], ok)
     assert not off_track(t, true, seen, [swapped, anchor]).any()
+
+
+def test_stray_frame_check_keeps_a_fair_last_frame_of_a_scattered_segment():
+    """Larg v Supernova 56.09 s, contact view, after the hit (positions as resolved, m). Larg's last frame
+    is 23 cm off the others' extrapolation, but that is an extrapolation of a scattered segment (leverage
+    4.4): it stays (dropping it moved Larg's velocity change from 6.8 to 9.7 m/s). Supernova's last frame,
+    71 cm off after a 70 ms hole, goes."""
+    from roborcv.hits import _spikes
+    t0 = 56.1228
+    larg = np.array([[56.123, 2.96, 2.30], [56.135, 3.02, 2.31], [56.169, 3.15, 2.31], [56.188, 3.17, 2.37],
+                     [56.202, 3.23, 2.35], [56.235, 3.32, 2.39], [56.256, 3.26, 2.45], [56.290, 3.30, 2.46],
+                     [56.335, 3.49, 2.39]])
+    nova = np.array([[56.123, 2.82, 1.83], [56.135, 2.82, 1.85], [56.156, 2.76, 1.90], [56.169, 2.84, 1.91],
+                     [56.188, 2.80, 1.94], [56.202, 2.88, 1.92], [56.235, 2.83, 1.98], [56.302, 3.55, 2.28]])
+    assert not _spikes(larg[:, 0], larg[:, 1:], np.ones(len(larg), bool), t0).any()
+    assert np.flatnonzero(_spikes(nova[:, 0], nova[:, 1:], np.ones(len(nova), bool), t0)).tolist() == [7]

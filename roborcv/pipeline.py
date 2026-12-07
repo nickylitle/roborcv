@@ -614,8 +614,12 @@ def sync_windows(fine_res: dict, anchor: str, z: float, min_hits: int = 3) -> li
     the 720p proxies, and the 4K originals are a frame or so off it (crosscal.window_lag): over about 95
     fights the ceiling's windows ran 6 ms median, 32 and 27 ms at p10 and p90, from the overhead's. Each hit
     gives a lag; one hit's alone scatters, so the camera is moved by the median over the fight (camera pairs
-    on those fights: within 2.15 sd 0.65 to 0.67, p90 gap 4.0 to 3.8 m/s; per-hit lags did worse). The
-    windows' contact-resolver frames move with them. fine_res: {camera: {hit time: (views, contact window)}}."""
+    on those fights: within 2.15 sd 0.65 to 0.67, p90 gap 4.0 to 3.8 m/s; per-hit lags did worse).
+    The contact-resolver frames are left where they are: contact.py pairs the cameras' frames by time, and a
+    one-frame change in that pairing moved its first touch and parting by up to 0.25 s on Larg v Supernova
+    (8 of 24 robot-hits changed, as many worse as better against the gold track). Moving them waits for a
+    resolver that does not depend on which frames pair up. fine_res: {camera: {hit time: (views, contact
+    window)}}."""
     from .crosscal import window_lag
 
     def floor(views):
@@ -638,8 +642,6 @@ def sync_windows(fine_res: dict, anchor: str, z: float, min_hits: int = 3) -> li
             if ok(fv):
                 for v in fv[0]:
                     v.t = v.t + lag
-                if fv[1] is not None:
-                    fv[1]["t"] = np.asarray(fv[1]["t"]) + lag
         notes.append(f"{cam}: 4K windows run {-1000 * lag:+.0f} ms against {anchor}'s (median of {len(lags)} hits, "
                      f"spread {1000 * 1.4826 * float(np.median(np.abs(np.subtract(lags, lag)))):.0f} ms); moved onto its clock")
     return notes
