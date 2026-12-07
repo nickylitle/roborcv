@@ -216,8 +216,13 @@ def cmd_clip(a, s):
 def save_windows(path: Path, res) -> None:
     """What each hit was fitted from, for checking it later without the video: the contact gap and every
     camera's window of both robots (frame times, pixel centroids, usable frames, the image size). Keys are
-    "<t>.gap" and "<t>.<camera>.t / .uv / .good / .wh", t the hit time to the millisecond."""
+    "<t>.gap" and "<t>.<camera>.t / .uv / .good / .wh", t the hit time to the millisecond. Every contact
+    the resolver worked through, measured or not: "contact@<gap start>.span / .t / .xy / .yaw / .ok / .sizes"
+    (floor positions in metres, both robots in slot order)."""
     arrs = {}
+    for c in getattr(res, "contacts", []):
+        for f, v in c.items():
+            arrs[f"contact@{c['gap'][0]:.3f}.{'span' if f == 'gap' else f}"] = np.asarray(v)   # not ".gap": that marks a hit
     for h in res.hits:
         if "views" not in h:
             continue

@@ -131,10 +131,11 @@ def _segment_fit(tau: np.ndarray, P: np.ndarray, sig: np.ndarray, max_order: int
     n = len(tau)
     if n < 2:
         return None
-    if cam is None:
-        cam = np.zeros(n, int)
-    ucam, ci = np.unique(cam, return_inverse=True)
-    k = len(ucam)
+    if cam is None:                          # one camera (the Monte Carlo's case): no sorting needed
+        ci, k = np.zeros(n, int), 1
+    else:
+        ucam, ci = np.unique(cam, return_inverse=True)
+        k = len(ucam)
     free = n - k
     if free < 1:
         return None
@@ -150,17 +151,56 @@ def _segment_fit(tau: np.ndarray, P: np.ndarray, sig: np.ndarray, max_order: int
         prior[0, -1] = 2.0 / accel_sd            # the tau^2 coefficient is half the acceleration
         Aw, yw = np.vstack([Aw, prior]), np.vstack([yw, np.zeros((1, P.shape[1]))])
         n_prior = 1
-    coef, *_ = np.linalg.lstsq(Aw, yw, rcond=None)
+    # least squares and its covariance from one SVD (what lstsq and pinv(Aw.T Aw) each did with their own):
+    # called about 30,000 times a fight, so the second decomposition was half the hit-fit time
+    U, S, Vt = np.linalg.svd(Aw, full_matrices=False)
+    keep = S > np.finfo(float).eps * max(Aw.shape) * S[0]
+    Si = np.where(keep, 1.0 / np.where(keep, S, 1.0), 0.0)
+    coef = Vt.T @ (Si[:, None] * (U.T @ yw))
     res = yw - Aw @ coef
     chi2 = float((res ** 2).sum())
     dof = max(2 * (n + n_prior - A.shape[1]), 0)
-    cov_full = np.linalg.pinv(Aw.T @ Aw)
+    cov_full = (Vt.T * Si ** 2) @ Vt
     # re-pack so that index 1 is the velocity, matching the single-camera layout
     v_idx = k
     coef_out = np.vstack([coef[:1].mean(0, keepdims=True), coef[v_idx:v_idx + 1], coef[v_idx + 1:]])
     cov_unit = np.zeros((coef_out.shape[0], coef_out.shape[0]))
     cov_unit[1, 1] = cov_full[v_idx, v_idx]
     return dict(coef=coef_out, cov_unit=cov_unit, chi2=chi2, dof=dof, order=order, n=n)
+
+
+def _velocity_draws(tau: np.ndarray, P: np.ndarray, sig: np.ndarray, use: np.ndarray,
+                    accel_sd: float | None = ACCEL_SD) -> tuple[np.ndarray, np.ndarray]:
+    """_segment_fit (one camera) for many Monte Carlo draws at once: tau (D, n), P (D, n, 2), sig (n,),
+    use (D, n) the frames each draw fits, at least 2. Frames left out get zero weight, which changes
+    nothing in a least-squares fit. Returns each draw's velocity at tau = 0 (D, 2) and its variance per
+    axis (D,), scaled up by the fit's reduced chi-squared when that is above 1."""
+    D = len(tau)
+    v, var = np.full((D, 2), np.nan), np.full(D, np.nan)
+    n = use.sum(1)
+    for order in (1, 2):
+        g = np.flatnonzero((n >= 5) == (order == 2))       # 2nd order needs 4 frames beyond the intercept
+        if not g.size:
+            continue
+        u = use[g]
+        sw = np.where(u, 1.0 / sig, 0.0)[..., None]
+        A = np.where(u[..., None], tau[g][..., None] ** np.arange(order + 1), 0.0) * sw
+        y = np.where(u[..., None], P[g], 0.0) * sw
+        n_prior = int(order == 2 and bool(accel_sd))
+        if n_prior:                               # the tau^2 coefficient is half the acceleration
+            prior = np.zeros((len(g), 1, order + 1))
+            prior[..., -1] = 2.0 / accel_sd
+            A, y = np.concatenate([A, prior], 1), np.concatenate([y, np.zeros((len(g), 1, 2))], 1)
+        U, S, Vt = np.linalg.svd(A, full_matrices=False)
+        rows = np.maximum(n[g] + n_prior, order + 1)
+        keep = S > np.finfo(float).eps * rows[:, None] * S[:, :1]
+        Si = np.where(keep, 1.0 / np.where(keep, S, 1.0), 0.0)
+        coef = Vt.transpose(0, 2, 1) @ (Si[..., None] * (U.transpose(0, 2, 1) @ y))
+        chi2 = ((y - A @ coef) ** 2).sum((1, 2))
+        dof = np.maximum(2 * (n[g] + n_prior - (order + 1)), 1)
+        v[g] = coef[:, 1]
+        var[g] = (Vt[:, :, 1] ** 2 * Si ** 2).sum(1) * np.maximum(1.0, chi2 / dof)
+    return v, var
 
 
 def _metres_per_px(cal: Calibration, uv: np.ndarray, z: float) -> np.ndarray:
@@ -499,21 +539,16 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         for cam, (Pd, td, sig, v) in proj.items():
             a_pre = np.full((D, 2), np.nan)
             a_post = np.full((D, 2), np.nan)
-            for d in range(D):
-                th_d = t_hit_draws[d]
-                t = td[d]
-                pre = runs[cam][0] & (t >= min(th_d - t_pre, lo - min_side_s))
-                post = runs[cam][1] & (t <= min(lim, max(th_d + t_post, hi + min_side_s)))
-                if pre.sum() < 2 or post.sum() < 2 or np.ptp(t[pre]) < MIN_SPAN_S or np.ptp(t[post]) < MIN_SPAN_S:
-                    continue                        # frames too close in time to give a velocity
-                fp = _segment_fit(t[pre] - th_d, Pd[d][pre], sig[pre])
-                fq = _segment_fit(t[post] - th_d, Pd[d][post], sig[post])
-                if fp is None or fq is None:
-                    continue
-                for f, dst in ((fp, a_pre), (fq, a_post)):
-                    red = max(1.0, f["chi2"] / max(f["dof"], 1))
-                    cb = f["cov_unit"][1, 1] * red
-                    dst[d] = f["coef"][1] + rng.normal(0.0, np.sqrt(cb), 2)
+            th = t_hit_draws[:, None]
+            pre = runs[cam][0] & (td >= np.minimum(th - t_pre, lo - min_side_s))
+            post = runs[cam][1] & (td <= np.minimum(lim, np.maximum(th + t_post, hi + min_side_s)))
+            span = lambda m: np.where(m, td, -np.inf).max(1) - np.where(m, td, np.inf).min(1)
+            # frames too close in time to give a velocity: the draw is left out
+            ok = (pre.sum(1) >= 2) & (post.sum(1) >= 2) & (span(pre) >= MIN_SPAN_S) & (span(post) >= MIN_SPAN_S)
+            if ok.any():
+                for m, dst in ((pre, a_pre), (post, a_post)):
+                    vd, var = _velocity_draws(td[ok] - th[ok], Pd[ok], sig, m[ok])
+                    dst[ok] = vd + rng.normal(0.0, 1.0, vd.shape) * np.sqrt(var)[:, None]
             # a draw past any physical speed is a fit that blew up (two frames almost at the same time, one
             # stray position), not a possibility: it is left out and filled from the camera's sound draws
             wild = (np.linalg.norm(a_pre, axis=1) > 3 * V_PLAUSIBLE_MPS) | (np.linalg.norm(a_post, axis=1) > 3 * V_PLAUSIBLE_MPS)

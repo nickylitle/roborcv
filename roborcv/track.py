@@ -519,8 +519,11 @@ class RobotTracker:
         # share of the floor that changed since the last frame, before any light correction: robots
         # moving and the arena lights switching, which every camera sees at the same instant (sync)
         raw = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
-        sync = float((cv2.absdiff(raw, self.prev_raw)[self.mask] > 12).mean()) \
-            if self.prev_raw is not None and self.prev_raw.shape == raw.shape else np.nan
+        if getattr(self, "_n_floor", (None, 0))[0] is not self.mask:
+            self._n_floor = (self.mask, int(self.mask.sum()))
+        # counted under the mask rather than copied out of it: the same share, without a copy of the floor
+        sync = float(np.count_nonzero((cv2.absdiff(raw, self.prev_raw) > 12) & self.mask) / self._n_floor[1]) \
+            if self.prev_raw is not None and self.prev_raw.shape == raw.shape and self._n_floor[1] else np.nan
         self.prev_raw = raw
         lit = frame                     # as the arena lights left it: a flame makes its own light
         frame = self._match_lighting(frame)
@@ -837,7 +840,7 @@ class RobotTracker:
             fire = cv2.inRange(cv2.cvtColor(lit, cv2.COLOR_BGR2HSV), FIRE_HSV_LO, FIRE_HSV_HI).astype(bool) & fg
             for x, y, w, h in house_boxes:      # the 3 lb house bot's big red button is not a fire
                 fire[max(y - 4, 0):y + h + 4, max(x - 4, 0):x + w + 4] = False
-            ys, xs = np.nonzero(fire)
+            ys, xs = np.nonzero(fire) if fire.any() else (np.empty(0, int), np.empty(0, int))   # mostly no fire
             out["fire_px"] = int(len(xs))
             out["fire_xy"] = np.array([xs.mean(), ys.mean()]) if len(xs) else np.full(2, np.nan)
             sat, val = hsv[..., 1], hsv[..., 2]
@@ -845,8 +848,9 @@ class RobotTracker:
                 self._bgv = cv2.cvtColor(self.bg, cv2.COLOR_BGR2HSV)[..., 2] if self.bg.ndim == 3 else self.bg
                 self._bgv_of = self.bg
             bgv = self._bgv
-            smoke = (sat < 40) & (val.astype(int) > bgv.astype(int) + 25) & self.mask
-            out["smoke_px"] = int(smoke.sum())
+            # val > bgv + 25, as an 8-bit difference that stops at zero (no copy of either in wider integers)
+            smoke = (sat < 40) & (cv2.subtract(val, bgv) > 25) & self.mask
+            out["smoke_px"] = int(np.count_nonzero(smoke))
         else:
             out["fire_px"], out["fire_xy"], out["smoke_px"] = 0, np.full(2, np.nan), 0
         out["n_other"] = int(len(bl) - len(used))

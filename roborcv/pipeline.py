@@ -64,6 +64,7 @@ class FightResult:
     votes: dict[tuple[float, float], list[int]] = field(default_factory=dict)  # per anchor segment: +1 kept, -1 swapped
     heights: Any = None                               # (2,) each robot's height (m) from the low cameras
     lifts: list = field(default_factory=list)         # two-camera lifts (high_lifts), found before the floor check
+    contacts: list = field(default_factory=list)      # every contact the resolver worked through, measured or not
 
 
 # ---------------------------------------------------------------- backgrounds
@@ -748,6 +749,13 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
             x, y = np.array(getattr(a, f)), np.array(getattr(b, f))     # copies: R keeps the resolver's naming
             x[flip], y[flip] = y[flip], x[flip]
             setattr(a, f, x), setattr(b, f, y)
+    # kept, in slot order, whether or not a touch is found below: what the touch rule can be checked on later
+    flip = flip if tr_ref is not None else np.zeros(len(t), bool)
+    sw = lambda x: np.where(flip.reshape((-1,) + (1,) * (x.ndim - 1)), x[:, ::-1], x)
+    getattr(out, "contacts", []).append(dict(gap=np.asarray(gap, float), t=t, sizes=np.asarray(R["sizes"], float),
+                             xy=sw(np.stack([np.asarray(R["robots"][q]["xy"], float) for q in range(2)], 1)),
+                             yaw=sw(np.stack([np.asarray(R["robots"][q]["yaw"], float) for q in range(2)], 1)),
+                             ok=sw(np.stack([np.asarray(R["robots"][q]["ok"], bool) for q in range(2)], 1))))
     # the impact: the first time the two boxes touch after a time they were apart
     sizes = np.asarray(R["sizes"])
     ok = np.asarray(R["robots"][0]["ok"]) & np.asarray(R["robots"][1]["ok"])

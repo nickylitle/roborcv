@@ -133,6 +133,20 @@ keeping frames the moment they parted, and a hit throws them apart within a few 
 keeps 0.25 s of parting too (e1 rechecks Larg v Supernova with both changes).
 Synthetic push hits through the contact with this: 16 of 16 robot-hits measured, 90% intervals hold
 the truth in 0.94, median error 4.4%.
+e1 (Larg v Supernova, before the parting fix) gives the closest approach of the six "never resolved
+touching" contacts: the boxes come within 6, 7, 9, 9 and 14 cm (27 cm once) and never within the 2 cm
+called a touch. Both are spinners: the weapon reaches past the body box fitted from the silhouette, so
+weapon meets body with the boxes still apart. Possible change (core, for the owner): call the touch at
+the closest approach when it is a clear minimum within a weapon's reach (about 15 cm), not only under 2 cm.
+e2 (same fight, with the parting fix) against the gold reference: 90% intervals hold it in 0.46 of 24
+robot-hits (e1: 0.42), median vector error 1.17 m/s (e1: 1.23). The 70.79 s hit is now measured through
+the contact and reads too low (0.6 and 1.1 m/s against 3.6 and 4.5): worth a look before trusting
+contact fits on long shoves. Cause: the boxes came within 2 cm at 70.67 s, but Supernova keeps driving in at
+a steady speed until about 70.80 s, when both fly apart; the "after" fit is still the approach. Where an audio
+click exists, first touch agrees with it (13.47 s and 56.05 s: 10 to 27 ms), and a plain velocity break over
+the window does worse (56.05 s: 0.19 s late), so the rule itself holds; the 70.67 s box sizes are the suspect.
+The next Larg run exports the resolver's per-frame boxes (contact@ in windows.npz) to check this and the
+closest-approach rule above offline (scratch scripts: eval_touch.py, breakpt.py).
 
 d batch so far: d2 (Buzzzz-Kill v Bigheera) gives the same hits and velocity changes as b2 to the
 digit; that fight had no label swaps, so the relabelling leaves a clean fight alone.
@@ -299,6 +313,12 @@ from real runs as they happen, not from dedicated timing runs.
 d2 (Buzzzz-Kill v Bigheera, 3347eda, sharing the laptop with a test run): tracking 513 s, low cameras
 208 s, 4K windows 92 s, contacts 56 s, hit fits 55 s, audio 14 s, events 22 s; 961 s in all.
 d3 (KRATOS v Tomahawk, 5 hits): 234, 115, 140, 17, 77, 5, 0 s; 589 s in all.
+e1 (Larg v Supernova, 660fe8a, beside another fight): 302, 147, 123, 15, 45, 10, 10 s; 652 s (c5: 965 s).
+e2 (same fight, f32caf5, beside e3): 285, 76, 133, 23, 45, 13, 14 s; 587 s. e3 (KRATOS v Tomahawk): 199, 57, 50, 12, 38, 8, 0 s; 365 s (d3: 589 s).
+Hit fits: the Monte Carlo now fits all draws of a camera in one batched SVD (frames a draw leaves out get
+zero weight) instead of 2,000 small fits per robot and camera. On e2's windows the whole fight's hit fits went
+from 32.8 s to 4.1 s, with the same intervals within Monte Carlo noise; synthetic validation (30 trials) gives
+dv coverage 0.88 and 0.96, as before.
 d4: 272, 115, 98, 9, 66, 9, 7 s; 576 s. d5: 484, 160, 59, 10, 48, 11, 17 s; 789 s. d6: 169, 72, 30, 7, 28,
 7, 0 s; 314 s. d7: 394, 0, 72, 23, 68, 20, 43 s; 620 s. d8: 223, 0, 67, 8, 17, 7, 7 s; 330 s. Tracking (high cameras) is now the bulk everywhere.
 

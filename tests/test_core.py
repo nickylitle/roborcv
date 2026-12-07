@@ -1164,6 +1164,13 @@ def test_hit_windows_are_saved_for_later_checks(tmp_path):
     assert z["13.534.contact.uv"].shape == (5, 2, 2) and np.allclose(z["13.534.contact.uv"][:, 1], 2.0)
     assert z["13.534.Overhead.good"].shape == (5, 2) and list(z["13.534.Overhead.wh"]) == [1920, 1080]
     assert np.allclose(z["13.534.contact.theta"][:, 1], 0.5)
+    # every contact the resolver worked through goes too, measured or not, without looking like a hit
+    res.contacts = [dict(gap=np.array([20.219, 20.253]), t=t, sizes=np.ones((2, 3)), xy=np.zeros((5, 2, 2)),
+                         yaw=np.zeros((5, 2)), ok=np.ones((5, 2), bool))]
+    save_windows(tmp_path / "w2.npz", res)
+    z = np.load(tmp_path / "w2.npz")
+    assert np.allclose(z["contact@20.219.span"], [20.219, 20.253]) and z["contact@20.219.xy"].shape == (5, 2, 2)
+    assert sorted(k for k in z.files if k.endswith(".gap")) == ["13.534.gap"]
 
 
 def test_report_gives_the_reason_a_robot_was_not_measured_not_how_the_hit_was_timed():
@@ -1180,3 +1187,24 @@ def test_report_gives_the_reason_a_robot_was_not_measured_not_how_the_hit_was_ti
     lines = [l.strip() for l in text.splitlines() if l.strip().startswith(("A:", "B:"))]
     assert lines[0] == "A: not measured (robot not tracked cleanly before and after)", lines
     assert lines[2] == "A: not measured (not seen after the contact)", lines
+
+
+def test_monte_carlo_velocity_fits_all_draws_at_once_as_one_at_a_time():
+    """The Monte Carlo fits every draw in one batch, frames a draw leaves out weighted zero: each draw's
+    velocity and variance are what the one-draw fit gives on that draw's frames alone."""
+    from roborcv.hits import _segment_fit, _velocity_draws
+    rng = np.random.default_rng(3)
+    n, D = 12, 30
+    t = np.sort(rng.uniform(-0.3, 0.3, n))
+    tau = t[None] + rng.normal(0, 0.004, (D, 1))
+    P = (np.c_[2.0 * t, -t] + 0.3 * t[:, None] ** 2)[None] + rng.normal(0, 0.01, (D, n, 2))
+    P[:, 5] = np.nan                                  # a frame no draw uses
+    sig = rng.uniform(0.003, 0.02, n)
+    use = (rng.random((D, n)) < 0.6) & np.isfinite(P).all(2)
+    use[:, [0, 11]] = True
+    v, var = _velocity_draws(tau, P, sig, use)
+    for d in range(D):
+        m = use[d]
+        f = _segment_fit(tau[d][m], P[d][m], sig[m])
+        assert np.allclose(v[d], f["coef"][1], rtol=1e-8, atol=1e-10)
+        assert np.isclose(var[d], f["cov_unit"][1, 1] * max(1.0, f["chi2"] / max(f["dof"], 1)), rtol=1e-8)
