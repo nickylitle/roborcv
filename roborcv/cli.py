@@ -152,10 +152,12 @@ def cmd_process(a, s):
     res.notes += ["archetype " + lookup(n, wiki).describe() for n in rec.names]
     con = store.connect(s.db_path)
     store.save_fight(con, res)
-    for f in s.tracks_dir.glob(f"{a.tournament}__{a.game}__*.npz"):
+    for f in [*s.tracks_dir.glob(f"{a.tournament}__{a.game}__*.npz"), *s.tracks_dir.glob(f"{a.tournament}__{a.game}__*.calib.yaml")]:
         f.unlink()                                  # a re-run replaces this fight's earlier tracks
     for cam, tr in res.tracks.items():
         tr.save(s.tracks_dir / f"{a.tournament}__{a.game}__{cam}.npz")
+        if tr.meta.get("calib") is not None:        # the camera as refitted to this fight's cage edges
+            tr.meta["calib"].save(s.tracks_dir / f"{a.tournament}__{a.game}__{cam}.calib.yaml")
     save_windows(s.tracks_dir / f"{a.tournament}__{a.game}__windows.npz", res)
     for cam, w in res.witnesses.items():          # low cameras: heights per frame (no video kept)
         np.savez_compressed(s.tracks_dir / f"{a.tournament}__{a.game}__{cam}_witness.npz", t=w.t, seen=w.seen,
@@ -278,7 +280,7 @@ def export_fight(s, tournament: str, game: str, out: Path, res=None) -> None:
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=float), encoding="utf-8")
     if samples:
         np.savez_compressed(out / "samples.npz", **samples)
-    for f in s.tracks_dir.glob(f"{tournament}__{game}__*.npz"):
+    for f in [*s.tracks_dir.glob(f"{tournament}__{game}__*.npz"), *s.tracks_dir.glob(f"{tournament}__{game}__*.calib.yaml")]:
         shutil.copy(f, out / f.name)
     for f in (s.data_dir / "figures").glob(f"{tournament}__{game}*"):
         shutil.copy(f, out / f.name)

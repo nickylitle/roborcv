@@ -135,3 +135,31 @@ def test_last_driven_stops_at_a_knocked_out_robots_last_drive():
     assert abs(last_driven(t, vel, 1, 40.0) - 20.0) < 0.05
     assert abs(last_driven(t, vel, 0, 35.0) - 35.0) < 0.05
     assert np.isnan(last_driven(t, np.zeros_like(vel), 1, 40.0))
+
+
+def test_a_fight_exported_with_its_own_refitted_camera_is_measured_with_it(tmp_path, monkeypatch):
+    """The pipeline refits each camera to the fight's cage edges; the export now carries that calibration
+    (<fight>__<camera>.calib.yaml) and the driving metrics use it rather than the event's."""
+    import json
+    from roborcv import camera
+    from roborcv.behaviour import fight_behaviour
+    from roborcv.track import TrackResult
+    cam = "Cage-1-Overhead-High"
+    cal = camera.Calibration.load(f"calibrations/nhrl_oct26_cage1/{cam}.yaml")
+    cal.save(tmp_path / f"nhrl_oct26_12lb__W-1__{cam}.calib.yaml")
+    t = np.arange(0, 30, 1 / 30)
+    F = len(t)
+    xy = np.stack([np.c_[np.sin(t / 3), np.zeros(F)], np.c_[np.zeros(F), np.cos(t / 4)]], 1)   # metres
+    uv = np.stack([cal.to_image(np.c_[xy[:, s], np.full(F, 0.06)])[:, :2] for s in range(2)], 1)
+    z2, z1 = np.zeros((F, 2)), np.zeros(F)
+    TrackResult(cam, t, uv, z2 + 100, np.zeros((F, 2), bool), np.zeros((F, 2), bool), z2, z2, z2, z2, z2, z2,
+                np.full((F, 2, 2), np.nan), z1, cal.width, cal.height).save(tmp_path / f"nhrl_oct26_12lb__W-1__{cam}.npz")
+    fight = dict(fight_id="nhrl_oct26_12lb/W-1", tournament_id="nhrl_oct26_12lb", game_id="W-1", weight_class=12,
+                 cage="1", slot0="A", slot1="B", winner_slot=0, win_method="JD", duration_s=30.0)
+    (tmp_path / "summary.json").write_text(json.dumps(dict(fight=fight, hits=[], events=[], robots=[])))
+    loaded = []
+    real = camera.Calibration.load.__func__
+    monkeypatch.setattr(camera.Calibration, "load", classmethod(lambda cls, p: loaded.append(str(p)) or real(cls, p)))
+    b = fight_behaviour(tmp_path)
+    assert b is not None and any(p.endswith(".calib.yaml") for p in loaded)
+    assert 0.2 < b["robots"][0]["speed_p50"] < 0.4                    # |d/dt sin(t/3)| is at most 1/3 m/s

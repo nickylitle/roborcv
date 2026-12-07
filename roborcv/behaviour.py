@@ -298,7 +298,8 @@ def fight_behaviour(export_dir, calib_root=None) -> dict | None:
         return None
     tr = best[1]
     zp = config.league()["priors"]["centroid_height_m"][int(f["weight_class"])]
-    cal = Calibration.load(cals / f"{tr.camera}.yaml").scaled(tr.width, tr.height)
+    own = sorted(d.glob(f"*__{tr.camera}.calib.yaml"))      # the camera refitted to this fight, if exported
+    cal = Calibration.load(own[0] if own else cals / f"{tr.camera}.yaml").scaled(tr.width, tr.height)
     xy = floor_xy(tr, cal, 0.5 * (zp["low"] + zp["high"]))
     clean = ~tr.missing & ~tr.merged & np.isfinite(xy).all(2)
     pos, vel = kinematics(tr.t, xy, clean, tr.held)
