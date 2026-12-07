@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 ALLOWED = {"process", "clip", "calibrate-auto", "frames", "rpm", "export", "validate", "fights", "summary", "sheet",
-           "overlay"}
+           "overlay", "owners"}
 SAFE_ARG = re.compile(r"^[A-Za-z0-9_.:\-]+$")
 MAX_ARGS = 40
 

@@ -317,10 +317,15 @@ result decides it.
     139, x3). Leaving the rpm priors out gives more owners (53), not fewer.
   - Limits: chains disagree on about 5% of tones (spread > 0.5); within-event scatter of a robot's
     plateau is about 4 to 5%, so one-fight robots are never decided. More fights per robot is what helps.
-  - Pooling per robot: `roborcv summary --owners tone_owner_probs.csv` counts a tone's energy losses and
-    spin-ups for a robot only when it owns the tone at p >= 0.9 (`--min-owner-p`).
-  - Open: put the joint fit into the package as a command that writes owner probabilities to the
-    database (a design change, needs the owner's approval), and parallel tempering for the chains.
+  - **In the package (8 Dec): `roborcv owners [--sweeps N] [--chains K]`** (`roborcv/owners.py`) runs
+    the fit over every stored fight and replaces the `weapon_owners` table (fight_id, label, robot, p,
+    p_background, fitted_at). `summary` and `store.pooled_weapon` read it by default (`--owners CSV`
+    overrides); `export` puts it in summary.json as `weapon_owners`. Reprocessing a fight clears its
+    rows. Deterministic for a seed; one process; the worker may run it (`{"cmd": "owners"}`). Defaults
+    (2 chains of 800 sweeps) took 8.3 min on one core for 419 fights and 583 tones (time grows with the
+    tone count): 60 tones owned at p > 0.9, 188 given a weapon. The
+    validation stays in `roborcv_data/stats/discover_tone_owners.py`, which now imports the package.
+  - Open: parallel tempering for the chains; per-tone shape (spin-up time, harmonics) as extra evidence.
 
 ### 5. Weapon tones split by an octave
 

@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS weapons (
 CREATE TABLE IF NOT EXISTS spinups (
   fight_id TEXT, label TEXT, robot TEXT, t_start REAL, t_end REAL, f_start_hz REAL, plateau_hz REAL,
   fit_rms_hz REAL, tau_p5 REAL, tau_p50 REAL, tau_p95 REAL, t90_p5 REAL, t90_p50 REAL, t90_p95 REAL);
+CREATE TABLE IF NOT EXISTS weapon_owners (
+  fight_id TEXT, label TEXT, robot TEXT, p REAL, p_background REAL, fitted_at TEXT);
 CREATE INDEX IF NOT EXISTS q_name ON quantities(name);
 CREATE INDEX IF NOT EXISTS q_robot ON quantities(robot);
 CREATE INDEX IF NOT EXISTS e_kind ON events(kind);
@@ -75,7 +77,8 @@ def save_fight(con: sqlite3.Connection, result) -> None:
     """Replace everything stored for this fight with the new result."""
     rec = result.record
     fid = rec.fight_id
-    for tbl in ("fights", "hits", "quantities", "events", "tones", "weapons", "spinups"):
+    # weapon_owners too: its tone labels belong to the old result (`roborcv owners` fits them again)
+    for tbl in ("fights", "hits", "quantities", "events", "tones", "weapons", "spinups", "weapon_owners"):
         con.execute(f"DELETE FROM {tbl} WHERE fight_id = ?", (fid,))
     dur = (rec.stop_unix - rec.start_unix) if (rec.stop_unix and rec.start_unix) else rec.timer_s
     con.execute("INSERT INTO fights VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -160,11 +163,20 @@ def read_owner_probs(path: str | Path) -> dict:
     return out
 
 
-def pooled_weapon(con: sqlite3.Connection, owner_p: dict, min_p: float = 0.9,
+def owner_probs(con: sqlite3.Connection) -> dict:
+    """Owner probabilities from the last `roborcv owners` fit, {(fight_id, weapon): {robot: p}}; {} if none."""
+    out: dict = {}
+    for fid, label, robot, p in con.execute("SELECT fight_id, label, robot, p FROM weapon_owners"):
+        out.setdefault((fid, label), {})[robot] = float(p)
+    return out
+
+
+def pooled_weapon(con: sqlite3.Connection, owner_p: dict | None = None, min_p: float = 0.9,
                   weight_class: int | None = None) -> dict:
-    """Weapon numbers per robot from the tones it owns with probability at least min_p (owner_p as from
-    read_owner_probs). Energy lost per hit leaves out unresolved drops (upper limits). Returns
-    {robot: dict(ke_lost_fraction=[(p50, owner p)], spinup_t90_s=[(p50, owner p)])}."""
+    """Weapon numbers per robot from the tones it owns with probability at least min_p. owner_p as from
+    read_owner_probs; by default the weapon_owners table. Energy lost per hit leaves out unresolved drops
+    (upper limits). Returns {robot: dict(ke_lost_fraction=[(p50, owner p)], spinup_t90_s=[(p50, owner p)])}."""
+    owner_p = owner_probs(con) if owner_p is None else owner_p
     wc = {r[0]: r[1] for r in con.execute("SELECT fight_id, weight_class FROM fights")}
     out: dict = {}
 
