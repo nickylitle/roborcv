@@ -162,6 +162,13 @@ push trials are all of that kind). e4's windows refitted offline, against the ha
 contact to after the robots part): 7 robot-hits, median error 2.60 to 0.95 m/s, 90% intervals holding the
 reference 0.29 to 0.50; 70.79 s now reads 5.0 and 5.5 m/s against 3.4 and 4.0 (was 0.6 and 1.4). Small
 sample: check on the next Larg run (scratch: gold_part.py).
+e5 (1e7971c) looked worse on the gold set (coverage 0.46 to 0.39, median error 1.13 to 1.42 m/s), but not
+from the after-hit fit: refitted from e5's own windows with one fixed reference, parting still beats first
+touch (8 to 9 robot-hits, median error 1.06 against 1.58 m/s, coverage 0.50 against 0.44). The cause was the
+audio: the click finder sets the audio offset from clicks inside each hit's gap, and the gap now ran to the
+parting. The offset's sd went from 9 to 17 ms and clicks moved on other hits (30.18 s gained one, 56.09 s
+went from 56.046 to 56.094 s, after first touch). Clicks are now looked for up to first touch again
+(`impact_window`); e6 rechecks.
 
 d batch so far: d2 (Buzzzz-Kill v Bigheera) gives the same hits and velocity changes as b2 to the
 digit; that fight had no label swaps, so the relabelling leaves a clean fight alone.

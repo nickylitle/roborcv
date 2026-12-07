@@ -1294,3 +1294,15 @@ def test_hit_after_segment_starts_when_the_robots_part_unless_it_is_a_shove():
     assert 70.84 < hi < 70.9
     assert after_contact(t, sep, ok, 70.703, 70.67, 70.87, max_contact_s=0.1) == 70.703      # a shove
     assert after_contact(t, np.where(t > 70.703, -0.01, sep), ok, 70.703, 70.67, 70.95) == 70.95   # never parts
+
+
+def test_audio_clicks_are_looked_for_up_to_first_touch_not_until_the_robots_part():
+    """The audio offset comes from clicks inside every hit's impact window. Larg v Supernova e5 passed the
+    gap stretched to the parting instead: the offset's sd went 9 to 17 ms and clicks moved on hits with no
+    resolved contact at all (56.09 s: 56.046 to 56.094 s)."""
+    from roborcv.pipeline import impact_window, touch_time
+    gap, touch = (56.035, 56.123), (56.035, 56.123, 56.056)
+    assert impact_window(gap, touch) == (56.035, 56.056)
+    assert impact_window((30.087, 30.187), None) == (30.087, 30.187)        # no resolved touch: the gap as is
+    m, sd = touch_time(gap, touch)
+    assert abs(m - 56.0455) < 1e-9 and abs(sd - 0.021 / np.sqrt(12)) < 1e-9

@@ -798,10 +798,17 @@ def after_contact(t: np.ndarray, sep: np.ndarray, ok: np.ndarray, t_touch: float
     return t_touch if hi - lo > max_contact_s else hi
 
 
+def impact_window(gap: tuple[float, float], touch: tuple[float, float, float] | None) -> tuple[float, float]:
+    """Where the impact can be: up to first touch when the contact was resolved, not up to where the
+    after-hit segment starts. The audio offset is set from clicks inside these windows, so a window
+    stretched to when the robots part loosens it and moves every hit's click."""
+    return (gap[0], touch[2]) if touch else gap
+
+
 def touch_time(gap: tuple[float, float], touch: tuple[float, float, float]) -> tuple[float, float]:
     """The impact time through_contact found, as the (mean, sd) fit_hit draws it from: evenly between the
     last frame the boxes were apart and the first they touched."""
-    a, b = gap[0], touch[2]
+    a, b = impact_window(gap, touch)
     return 0.5 * (a + b), max(b - a, 1e-3) / np.sqrt(12)
 
 
@@ -1577,7 +1584,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             try:
                 audio = read_audio(audio_source)
                 clicks, ck = impact_mod.impact_times(audio[1], audio[0], audio[2] - (src.offset_s if src else 0.0),
-                                                     [r[2] for r in ready])
+                                                     [impact_window(r[2], r[3]) for r in ready])
                 out.notes.append(f"impact times from audio clicks: {sum(k.confident for k in clicks)} of {len(clicks)} hits; "
                                  + (f"audio runs {1000 * ck['offset_s']:+.0f} ms against the video "
                                     f"(sd {1000 * ck['offset_sd_s']:.0f} ms, {ck['n_hits']} hits agree)"
