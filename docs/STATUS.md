@@ -618,7 +618,7 @@ driving into the hit (worse 1.05x [0.77, 1.38]), and time back to driving at the
 partly turning in just before contact). Suggestive: facing the opponent's weapon line 1.62x worse; a lost
 exchange is followed by another 59% against 52% shuffled. Matchup cells need about 3x the fights.
 
-### 11b. One drive side down, from motion (7 Dec; offline pass, not in the pipeline)
+### 11b. One drive side down, from motion (7 Dec; in the pipeline since 8 Dec, 15e3d69)
 
 `roborcv/driveside.py` and `scripts/drive_side.py` read from the exported floor tracks when a tank robot
 has one drive side down and when it comes back. With one side dead the robot pivots about that wheel, so
@@ -675,6 +675,17 @@ dropped. The first pass is unchanged, so every fit that worked is the same fit. 
 [2.32, -0.02, 2.38], rms 0.37 px, overlap 0.99. Neither is in `calibrations/` yet: check the overlays
 first. The second pass is not for low cameras: it accepted a wrong sep26pro SW fit (left edge on the
 skirt's outer face). The low oct25 and Cage 8 cameras still fail.
+
+### 13. Data from 2024 to mid 2025 (8 Dec)
+
+The matchup and exchange analyses ran out of fights (3 to 31 hits per matchup cell). `calibrate-auto` ran
+on 41 cages from January 2024 to June 2025 (`a-cal-*` jobs): 34 Overhead fits passed an eye check of the
+overlay and are in `calibrations/` (95d1a3d). Failed: apr24 Cage 1, mar24 Cage 4, and 3 lb Cage 2 at
+mar25, may25 and june25, oct24 Cage 5, june25 Cage 6. About 1,240 decided filmed fights in the 33 passing
+cages are queued (`r1*`, `r4*` 12 and 30 lb; `s*` 3 lb). Jan to Apr 2024 cameras are 1080p only (no 4K
+windows); three fights were moved to the front of the queue (`a0-canary-*`) to check that before the rest.
+Analysis tables, scouting reports per robot (`roborcv_data/stats/scout.py`) and the undercutter design
+brief (`UNDERCUTTER_DESIGN_BRIEF.md`) rebuild from `roborcv_data/stats/refresh.py`.
 
 ## Gold set
 
