@@ -293,6 +293,9 @@ def _complete_corners(corners: np.ndarray, edge_points) -> np.ndarray:
     return out
 
 
+_GRAD: list = [None, None, None, None]     # the last image snap_edge_points read, its blur and gradient
+
+
 def snap_edge_points(img: np.ndarray, p0, p1, n: int = 8, search_px: int = 14, margin: float = 0.08) -> np.ndarray:
     """Refine points along a roughly marked straight floor edge to the strongest intensity edge.
 
@@ -300,8 +303,10 @@ def snap_edge_points(img: np.ndarray, p0, p1, n: int = 8, search_px: int = 14, m
     sub-pixel edge points between them (endpoints excluded, so corners are not double counted).
     """
     import cv2
-    g = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img, (0, 0), 1.2).astype(float)
-    gy, gx = np.gradient(g)
+    if _GRAD[0] is not img:          # callers snap one point at a time on the same image: blur it once
+        g = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img, (0, 0), 1.2).astype(float)
+        _GRAD[:] = [img, g, *np.gradient(g)]
+    _, g, gy, gx = _GRAD
     p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
     d = (p1 - p0) / np.linalg.norm(p1 - p0)
     nrm = np.array([-d[1], d[0]])

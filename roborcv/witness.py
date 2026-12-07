@@ -144,11 +144,22 @@ def measure(fg: np.ndarray, cal: Calibration, rays: np.ndarray, p: np.ndarray, r
     return float(np.percentile(z, 97)), float(np.percentile(z, 3)), xs, ys
 
 
+_BG_LEVEL: dict = {}
+
+
 def _foreground(fr: np.ndarray, bg: np.ndarray, floor: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Robot pixels against the background after a gain per colour channel from the floor (so a light
     change of the whole cage is not a robot), and that gain."""
-    g = np.median(fr.reshape(-1, 3)[floor], 0) / np.maximum(np.median(bg.reshape(-1, 3)[floor], 0), 1.0)
-    d = np.abs(fr.astype(np.int16) - np.clip(bg * g, 0, 255).astype(np.int16))
+    hit = _BG_LEVEL.get(id(bg))            # the background's floor level, once per background (kept with it)
+    if hit is None or hit[0] is not bg or hit[1] is not floor:
+        if len(_BG_LEVEL) >= 64:
+            _BG_LEVEL.clear()
+        hit = _BG_LEVEL[id(bg)] = (bg, floor, np.maximum(np.median(bg.reshape(-1, 3)[floor], 0), 1.0))
+    g = np.median(fr.reshape(-1, 3)[floor], 0) / hit[2]
+    # the gained background through a table per channel: both images are 8-bit, so this is the same as
+    # clip(bg * g) and |fr - that| worked out pixel by pixel, about 5 times faster
+    lut = np.clip(np.arange(256)[:, None] * g, 0, 255).astype(np.uint8)[None]
+    d = cv2.absdiff(fr, cv2.LUT(bg, lut))
     return np.maximum(np.maximum(d[..., 0], d[..., 1]), d[..., 2]) > FG_DIFF, g    # as d.max(2), far faster
 
 

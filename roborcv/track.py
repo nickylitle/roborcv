@@ -78,19 +78,22 @@ def foreground(frame: np.ndarray, bg: np.ndarray, mask: np.ndarray | None, k_sig
     if d.ndim == 3:            # the largest channel difference (as d.max(axis=2), about 15 times faster)
         d = np.maximum(np.maximum(d[..., 0], d[..., 1]), d[..., 2]) if d.shape[2] == 3 else d.max(axis=2)
     if mask is not None:
-        vals = d.ravel()[_floor_sample(mask)]
+        idx, m8, whole = _floor_sample(mask)
+    if mask is not None and whole and d.dtype == np.uint8:
+        # every floor pixel is read: OpenCV counts them under the mask without copying them out first
+        med, mad = _median_mad_hist(cv2.calcHist([d], [0], m8, [256], [0, 256]).ravel().astype(np.int64))
     else:
-        vals = d.ravel()
-        if vals.size > 200000:
+        vals = d.ravel()[idx] if mask is not None else d.ravel()
+        if mask is None and vals.size > 200000:
             vals = vals[:: vals.size // 200000]
-    med, mad = _median_mad_u8(vals) if vals.dtype == np.uint8 else (np.median(vals), None)
-    if mad is None:
-        mad = np.median(np.abs(vals - med))
+        med, mad = _median_mad_u8(vals) if vals.dtype == np.uint8 else (np.median(vals), None)
+        if mad is None:
+            mad = np.median(np.abs(vals - med))
     mad = mad * 1.4826 + 1e-6
     thr = max(min_thresh, float(med + k_sigma * mad))
     fg = (d > thr).astype(np.uint8)
     if mask is not None:
-        fg &= mask.astype(np.uint8)
+        fg &= m8
     fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
     return fg.astype(bool), thr
@@ -99,23 +102,29 @@ def foreground(frame: np.ndarray, bg: np.ndarray, mask: np.ndarray | None, k_sig
 _FLOOR_SAMPLES: dict = {}
 
 
-def _floor_sample(mask: np.ndarray) -> np.ndarray:
+def _floor_sample(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, bool]:
     """Flat indices of the mask's pixels, thinned evenly to about 200,000: the pixels foreground() reads
-    its threshold from. Kept per mask (with the mask, so its id cannot be reused while kept)."""
+    its threshold from; the mask as 8-bit; and whether the indices are the whole mask. Kept per mask
+    (with the mask, so its id cannot be reused while kept)."""
     hit = _FLOOR_SAMPLES.get(id(mask))
     if hit is None or hit[0] is not mask:
         idx = np.flatnonzero(mask)
-        if idx.size > 200000:
+        whole = idx.size <= 200000
+        if not whole:
             idx = idx[:: idx.size // 200000]
         if len(_FLOOR_SAMPLES) >= 32:
             _FLOOR_SAMPLES.clear()
-        hit = _FLOOR_SAMPLES[id(mask)] = (mask, idx)
-    return hit[1]
+        hit = _FLOOR_SAMPLES[id(mask)] = (mask, idx, mask.astype(np.uint8), whole)
+    return hit[1:]
 
 
 def _median_mad_u8(v: np.ndarray) -> tuple[float, float]:
     """np.median(v) and np.median(|v - median|) of 8-bit values, exactly, from a 256-bin histogram."""
-    h = np.bincount(v, minlength=256).astype(np.int64)
+    return _median_mad_hist(np.bincount(v, minlength=256).astype(np.int64))
+
+
+def _median_mad_hist(h: np.ndarray) -> tuple[float, float]:
+    """The same from the histogram h (256 counts) itself."""
     n = int(h.sum())
     if n == 0:
         return float("nan"), float("nan")
@@ -309,24 +318,34 @@ def headings(patch: np.ndarray, n_ang: int = 72, max_shift: int = 5, min_conf: f
     win = np.r_[0:max_shift + 1, n - max_shift:n]            # correlation lags within +-max_shift
     lag = np.r_[0:max_shift + 1, -max_shift:0]
     rival = np.abs((np.arange(n_ang)[None] - np.arange(n_ang)[:, None] + n_ang // 2) % n_ang - n_ang // 2) > n_ang // 12
+    # the inverse transform only at the lags kept (11 x 11 of n x n), as two small matrix products: the
+    # same numbers as irfft2 at those lags, about 3 times faster
+    L = n // 2 + 1
+    Er = (np.exp(2j * np.pi * np.outer(win, np.arange(n)) / n) / n).astype(np.complex64)
+    half = np.where((np.arange(L) == 0) | ((np.arange(L) == n // 2) & (n % 2 == 0)), 1.0, 2.0)
+    Wc = half * np.exp(2j * np.pi * np.outer(win, np.arange(L)) / n) / n
+    Wr, Wi = Wc.real.astype(np.float32), Wc.imag.astype(np.float32)
 
     def turn(g, deg, shift=(0.0, 0.0)):
         M = cv2.getRotationMatrix2D((c, c), deg, 1.0)
         M[:, 2] += shift
         return cv2.warpAffine(g, M, (n, n))
 
-    def match(g, T, chunk=32):
+    def match(g, T, chunk=64):
         import os
         import scipy.fft as sfft
         nw = int(os.environ.get("ROBORCV_THREADS", "-1"))      # 2 inside a camera process of a fight
         B = np.stack([turn(T, -360.0 * a / n_ang) for a in range(n_ang)])
         B = np.conj(sfft.rfft2((B / (np.linalg.norm(B, axis=(1, 2), keepdims=True) + 1e-9)).astype(np.float32),
                                workers=nw))
+        Bl = np.ascontiguousarray(B.transpose(2, 1, 0)).astype(np.complex64)     # (column freq, row freq, angle)
         Gf = sfft.rfft2(np.asarray(g, np.float32), workers=nw)
         th, cf, sc, sh = np.zeros(len(g)), np.zeros(len(g)), np.zeros(len(g)), np.zeros((len(g), 2))
         for i0 in range(0, len(g), chunk):
-            cc = sfft.irfft2(Gf[i0:i0 + chunk, None] * B[None], s=(n, n), workers=nw)
-            cc = cc[:, :, win][:, :, :, win].reshape(len(cc), n_ang, -1).astype(float)
+            G_ = Gf[i0:i0 + chunk]
+            Y = np.matmul(np.einsum("pk,gkl->lgpk", Er, G_).reshape(L, -1, n), Bl).reshape(L, -1)   # rows done
+            cc = (Wr @ Y.real - Wi @ Y.imag).reshape(len(win), len(G_), len(win), n_ang)           # columns done
+            cc = cc.transpose(1, 3, 2, 0).reshape(len(G_), n_ang, -1).astype(float)
             s = cc.max(2)
             j = s.argmax(1)
             r = np.arange(len(s))
@@ -889,10 +908,16 @@ class RobotTracker:
         more than the frame-wide change (lighting flicker, the arena strobe)."""
         if self.prev_gray is None or self.prev_gray.shape != gray.shape:
             return None
-        d = self._LOG[gray] - self._LOG[self.prev_gray]
+        # log brightness by table lookup; the previous frame's was worked out on the last call
+        prev = getattr(self, "_log_prev", (None, None))
+        L0 = prev[1] if prev[0] is self.prev_gray else cv2.LUT(self.prev_gray, self._LOG)
+        L1 = cv2.LUT(gray, self._LOG)
+        self._log_prev = (gray, L1)
+        d = L1 - L0
         idx = self._light_samples(self.mask)[0]
         d -= float(np.median(d.ravel()[idx]))
-        mo = (np.abs(d) > 0.12) & self.mask
+        np.abs(d, out=d)
+        mo = (d > 0.12) & self.mask
         # a large share of the floor changing at once is the light switching, not motion: unknown
         if getattr(self, "_n_floor", (None, 0))[0] is not self.mask:
             self._n_floor = (self.mask, int(self.mask.sum()))
