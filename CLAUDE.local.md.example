@@ -1,0 +1,12 @@
+# Personal instructions for Claude Code in this clone
+
+Copy this file to `CLAUDE.local.md` (git ignores it) and edit it. Claude Code reads it after
+`CLAUDE.md`, so lines here can add to the ground rules there.
+
+- **Python:** use the virtual environment in `.venv` (`scripts/setup.ps1` or `scripts/setup.sh` makes it).
+- **Where my changes go:** commit on a local branch. Push to my fork, github.com/<my-account>/roborcv,
+  when I ask.
+- **My machine:** <NVIDIA GPU or none>. Leave <2> CPU cores free while processing.
+- **My worker (optional, see docs/WORKER.md):** queue jobs by writing JSON files to
+  `<path>/roborcv_work/inbox`; results appear in `<path>/roborcv_work/outbox/<job id>`. Never start or
+  stop the worker.
