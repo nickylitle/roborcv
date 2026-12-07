@@ -1396,6 +1396,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                                      f"used the proxy")
                 else:
                     fine_res.setdefault(cam, {}).update(res)
+            lap("4K windows")
         lifted = (launches(list(out.witnesses.values()), out.heights) if out.witnesses else []) + out.lifts
         ready = []
         for c in cands:
@@ -1421,7 +1422,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                                                px_sd=1.0, theta=r.theta[w, sl], area=r.area[w, sl]))
             gap = contact_gap(views, c["t"], prefer=out.anchor)
             contact_s = float(gap[1] - gap[0])       # the robots not seen apart: the contact, or longer
-            swaps = harmonize_identities(views, [gap[0], gap[1]], z=z_nom) if len(views[0]) > 1 else []
+            swaps = harmonize_identities(views, [gap[0], gap[1]], z=z_nom, keep=out.anchor) if len(views[0]) > 1 else []
             touch = None
             if contact and not wins:
                 out.notes.append(f"contact {gap[0]:.2f}-{gap[1]:.2f} s not measured through: no camera kept a contact window")
@@ -1436,6 +1437,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                 if c["t"] - 0.3 <= a_ <= c["t"] + 0.8:
                     launch[sl_] = np.nanmax([launch[sl_], peak_])
             ready.append((c, views, gap, touch, contact_s, launch))
+        lap("contacts" if contact else "hit views")
         # the impact inside each contact from its click in the audio. All hits are needed first: together
         # they set how far the audio runs off the video
         clicks = [None] * len(ready)
@@ -1488,7 +1490,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         out.notes.append("hit physics from 4K windows (true timestamps)" if fine else
                          "hit physics from 720p proxies (constant-rate timestamps); run with --fine for 4K windows")
 
-    lap("hits" + (" (4K windows)" if fine else ""))
+    lap("hit fits")
 
     # 4. audio weapon tones
     if audio_source is not None:

@@ -325,6 +325,30 @@ def test_hit_window_takes_its_labels_from_the_whole_fight_track():
     assert follow_coarse(fine, coarse, cal_f, cal_c, 0.045, 0.42) == 0
 
 
+def test_two_cameras_that_disagree_keep_the_anchors_labels():
+    """Two cameras, one swapped after the contact: there is no majority, so the anchor's labels must stand
+    and the other camera is the one swapped back, whichever order the cameras come in."""
+    from roborcv.camera import Calibration
+    from roborcv.hits import ViewTrack, harmonize_identities
+    rng = np.random.default_rng(5)
+    cams = synth.standard_cameras(FLOOR, 640, 360, rng)[:2]
+    t = np.arange(-0.3, 0.3, 1 / 60)
+    true = [np.c_[-0.2 - t, 0.1 * t], np.c_[0.2 + t, -0.1 * t]]
+    for anchor_first in (True, False):
+        views = [[], []]
+        for k, cam in enumerate(cams):
+            cal = Calibration(cam.name, "sim", 640, 360, cam.theta.copy(), np.eye(9) * 1e-6, FLOOR, 1.0, 20)
+            uv = [cal.to_image(np.c_[p, np.full(len(t), 0.04)]) for p in true]
+            if k == 1:                                   # the second camera swapped from the contact on
+                uv[0][t > 0], uv[1][t > 0] = uv[1][t > 0].copy(), uv[0][t > 0].copy()
+            for s_ in range(2):
+                views[s_].append(ViewTrack(cam.name, cal, t, uv[s_], np.abs(t) > 0.03))
+        if not anchor_first:
+            views = [v[::-1] for v in views]
+        swaps = harmonize_identities(views, [-0.03, 0.03], keep=cams[0].name)
+        assert swaps == [(cams[1].name, 2)]
+
+
 def test_hit_windows_are_spread_over_every_process():
     """Two cameras and six processes: each camera's hits go to three jobs, every hit once per camera."""
     from roborcv.pipeline import window_jobs

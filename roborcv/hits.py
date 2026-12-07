@@ -683,13 +683,14 @@ def set_footprints(robot_fp: Sequence[tuple[float, float] | None], res: HitResul
 # ---------------------------------------------------------------- cross-camera identity check
 
 def harmonize_identities(views: Sequence[list[ViewTrack]], split_times: Sequence[float], z: float = 0.04,
-                         margin_m: float = 0.05) -> list[tuple[str, int]]:
+                         margin_m: float = 0.05, keep: str | None = None) -> list[tuple[str, int]]:
     """Fix robot identity swaps that happen in some cameras but not others.
 
     views[slot][i] must be camera i for both slots. Time is cut into segments at split_times
     (contacts). In each segment every camera votes on whether its slot labels agree with each
     other camera's (positions compared on the floor). The swap pattern that minimises
-    disagreement (ties: fewest swaps) is applied in place. Returns (camera, segment) swaps.
+    disagreement (ties: fewest swaps) is applied in place; when as many cameras would flip as stay, camera
+    keep (the anchor) stays. Returns (camera, segment) swaps.
     """
     n = len(views[0])
     if n < 2:
@@ -735,6 +736,8 @@ def harmonize_identities(views: Sequence[list[ViewTrack]], split_times: Sequence
                 best, best_score = x, key
         if best.sum() * 2 > n:            # keep the majority labelling, flip the minority
             best = 1 - best
+        elif best.sum() * 2 == n and keep in cams and best[cams.index(keep)]:
+            best = 1 - best               # no majority (two cameras disagreeing): the anchor's labels stand
         for i in np.nonzero(best)[0]:
             v0, v1 = views[0][i], views[1][i]
             seg = (v0.t > a) & (v0.t < b)
