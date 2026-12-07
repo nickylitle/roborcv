@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "roborcv"
-version = "0.1.0"
+version = "0.2.0"
 description = "Computer-vision and audio measurement of NHRL fights from BrettZone, with uncertainty on every number"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -54,6 +54,7 @@ roborcv archetype Larg Blue_Cheese                               # weapon type f
 roborcv owners                                                   # whose weapon is each tone, over all fights
 roborcv summary --weight 12                                      # pooled numbers across stored fights
 roborcv validate --trials 10                                     # synthetic fights with known truth
+roborcv validate --trials 30 --real-noise                        # the same with drifting motion and centroids, as measured
 ```
 
 - **A full fight takes about 15 minutes** on a strong laptop. `--fine` measures hits on full-resolution

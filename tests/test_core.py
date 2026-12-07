@@ -1276,12 +1276,55 @@ def test_monte_carlo_velocity_fits_all_draws_at_once_as_one_at_a_time():
     sig = rng.uniform(0.003, 0.02, n)
     use = (rng.random((D, n)) < 0.6) & np.isfinite(P).all(2)
     use[:, [0, 11]] = True
-    v, var = _velocity_draws(tau, P, sig, use)
-    for d in range(D):
-        m = use[d]
-        f = _segment_fit(tau[d][m], P[d][m], sig[m])
-        assert np.allclose(v[d], f["coef"][1], rtol=1e-8, atol=1e-10)
-        assert np.isclose(var[d], f["cov_unit"][1, 1] * max(1.0, f["chi2"] / max(f["dof"], 1)), rtol=1e-8)
+    tau[:, 5] = np.nan                                # nor does it have a time
+    for drift in (0.0, 16.0):
+        v, var = _velocity_draws(tau, P, sig, use, drift=drift)
+        for d in range(D):
+            m = use[d]
+            f = _segment_fit(tau[d][m], P[d][m], sig[m], drift=drift)
+            assert np.allclose(v[d], f["coef"][1], rtol=1e-8, atol=1e-10)
+            assert np.isclose(var[d], f["var_v"], rtol=1e-8)
+            if not drift:
+                assert np.isclose(var[d], f["cov_unit"][1, 1] * max(1.0, f["chi2"] / max(f["dof"], 1)), rtol=1e-8)
+
+
+def test_velocity_interval_holds_when_the_acceleration_drifts():
+    """A robot's acceleration drifts while it drives (a random walk away from the impact, as measured on
+    real 4K windows). Segments fitted with that drift in their covariance hold the true velocity at the
+    impact in their 90% intervals about 90% of the time; without it far less often (the fit's own
+    residuals cannot see a drift that bends the path smoothly)."""
+    from roborcv import synth
+    from roborcv.hits import _segment_fit
+    rng = np.random.default_rng(11)
+    q = 20.0
+    t = 0.02 + np.arange(16) / 60                     # the after-hit frames, impact at 0
+    inside = {0.0: [], q: []}
+    for _ in range(400):
+        dp = synth.drift_path(rng, q, q, span=0.4)
+        P = np.c_[2.0 * t, -1.0 * t] + np.stack([np.interp(t, dp[:, 0], dp[:, k]) for k in (1, 2)], 1)
+        P += rng.normal(0.0, 0.003, P.shape)
+        for drift in inside:
+            f = _segment_fit(t, P, np.full(len(t), 0.003), drift=drift)
+            z = (f["coef"][1] - [2.0, -1.0]) / np.sqrt(f["var_v"])
+            inside[drift] += list(np.abs(z) < 1.645)
+    assert 0.85 < np.mean(inside[q]) < 0.95, np.mean(inside[q])
+    assert np.mean(inside[0.0]) < 0.75, np.mean(inside[0.0])
+
+
+def test_synthetic_wander_matches_the_measured_one():
+    """synth's centroid wander grows with the time between frames as measured on the n batch (one camera,
+    per axis: 2.5 mm over 33 ms, 6.3 mm over 0.13 s, 9.8 mm over 0.27 s for 0.45 m robots), and a drift
+    path leaves the robot's position and velocity at the hit unchanged."""
+    from roborcv import synth
+    rng = np.random.default_rng(2)
+    w = np.concatenate([synth.centroid_wander(rng, 120, 60.0, synth.WANDER_SD * 0.45) for _ in range(300)], 1)
+    w = w.reshape(120, -1)
+    for lag, mm in ((2, 2.5), (8, 6.3), (16, 9.8)):
+        got = 1000 * np.sqrt(0.5 * np.mean((w[lag:] - w[:-lag]) ** 2))
+        assert abs(got - mm) < 0.25 * mm, (lag, got)
+    dp = synth.drift_path(rng, 12.0, 16.5)
+    k = np.flatnonzero(dp[:, 0] == 0.0)[0]
+    assert np.allclose(dp[k, 1:], 0.0) and np.allclose(dp[k + 1, 1:], 0.0, atol=1e-6) and np.allclose(dp[k - 1, 1:], 0.0, atol=1e-6)
 
 
 def test_heading_reads_a_robot_whose_underside_looks_different():

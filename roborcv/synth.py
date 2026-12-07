@@ -14,6 +14,14 @@ import numpy as np
 
 from .camera import backproject, project, rotation_to_rvec, floor_corners
 
+# Measured on the n batch's 4K hit windows (about 95 fights, 12 and 30 lb; overhead against ceiling, robust):
+# one camera's centroid wander grows from 2.5 mm over 33 ms to 9.8 mm over 0.27 s, which two first-order
+# filters of 0.1 s with an sd of 11 mm match. 11 mm is 2.4% of the robots' typical 0.45 m length.
+WANDER_SD = 0.024
+WANDER_TAU_S = 0.1
+# The robots' acceleration drifts too (hits.ACCEL_DRIFT): q per axis before and after the hit, m/s^2.5
+DRIFT_Q = (12.0, 16.5)   # the overhead's, lower than the ceiling's (whose own wander adds to it)
+
 
 @dataclass
 class SynthRobot:
@@ -32,6 +40,7 @@ class SynthRobot:
     yaw_hit: float
     w_pre: float
     w_post: float
+    drift: np.ndarray | None = None    # (K, 3) tau, dx, dy: departure from the smooth motion (drift_path)
 
     def state(self, t: np.ndarray | float, t_hit: float):
         tau = np.atleast_1d(np.asarray(t, float) - t_hit)
@@ -45,7 +54,24 @@ class SynthRobot:
         tq = np.minimum(tau[~pre], sp / self.decel if self.decel > 0 else np.inf)
         p[~pre] = self.p_hit + np.outer(tq * sp - 0.5 * self.decel * tq ** 2, u)
         yaw[~pre] = self.yaw_hit + self.w_post * tau[~pre]
+        if self.drift is not None:
+            p += np.stack([np.interp(tau, self.drift[:, 0], self.drift[:, k]) for k in (1, 2)], 1)
         return p, yaw
+
+
+def drift_path(rng: np.random.Generator, q_pre: float, q_post: float, span: float = 1.0, dt: float = 0.001) -> np.ndarray:
+    """A robot's acceleration drifting as a random walk away from the hit (intensity q, m/s^2.5, per axis;
+    hits.ACCEL_DRIFT): its position departs from the smooth path as a twice-integrated random walk that is
+    zero, with zero slope, at the hit, so the velocities at the hit (the truth) are unchanged. Returns
+    (K, 3) rows of tau, dx, dy for SynthRobot.drift."""
+    n = int(round(span / dt))
+    out = []
+    for sgn, q in ((-1, q_pre), (1, q_post)):
+        a = np.cumsum(rng.normal(0.0, q * np.sqrt(dt), (n, 2)), 0)    # acceleration
+        x = np.cumsum(np.cumsum(a, 0) * dt, 0) * dt
+        out.append(np.c_[sgn * dt * np.arange(1, n + 1), x])
+    pre, post = out
+    return np.vstack([pre[::-1], [[0.0, 0.0, 0.0]], post])
 
 
 @dataclass
@@ -165,24 +191,47 @@ def _draw_robot(img: np.ndarray, cam: SynthCamera, p, yaw, r: SynthRobot) -> Non
         cv2.fillPoly(img, [np.round(uv * 16).astype(np.int32)], col, lineType=cv2.LINE_AA, shift=4)
 
 
+def centroid_wander(rng: np.random.Generator, n: int, fps: float, sd_m: float, tau_s: float = WANDER_TAU_S) -> np.ndarray:
+    """(n, 2) slow errors (m) in where one camera sees one robot, frame by frame: white noise through two
+    first-order filters of tau_s, which matches how the measured wander grows with the time between frames
+    (WANDER_SD), started from its steady state."""
+    rho = np.exp(-1.0 / (fps * tau_s))
+    gain = np.sqrt((1 + rho) ** 2 / (1 + rho ** 2))     # the filtered wander's sd back to 1
+    burn = int(5 * tau_s * fps)
+    e = rng.normal(0.0, np.sqrt(1 - rho ** 2), (burn + n, 2))
+    x, y, out = rng.normal(0.0, 1.0, 2), np.zeros(2), np.empty((burn + n, 2))
+    for i in range(burn + n):
+        x = rho * x + e[i]
+        y = rho * y + (1 - rho) * x
+        out[i] = y
+    return sd_m * gain * out[burn:]
+
+
 def render_frames(cam: SynthCamera, bg: np.ndarray, robots: list[SynthRobot], t_hit: float,
-                  t_start: float, t_end: float, rng: np.random.Generator, n_sub: int = 3):
-    """Yield (camera-clock timestamp, frame) for frames whose fight-clock time is in [t_start, t_end]."""
+                  t_start: float, t_end: float, rng: np.random.Generator, n_sub: int = 3, wander: float = 0.0):
+    """Yield (camera-clock timestamp, frame) for frames whose fight-clock time is in [t_start, t_end].
+
+    wander: sd of a slow error in where this camera sees each robot, as a fraction of the robot's length
+    (WANDER_SD; 0 = none). Real blob centroids wander with the robot's look (shadows, its weapon, the side
+    it shows): a different wander per camera and robot (centroid_wander)."""
     n0 = int(np.floor((t_start + cam.clock_offset) * cam.fps))
     n1 = int(np.ceil((t_end + cam.clock_offset) * cam.fps))
+    offs = [centroid_wander(rng, n1 - n0 + 1, cam.fps, wander * r.L) if wander else np.zeros((n1 - n0 + 1, 2))
+            for r in robots]
     for n in range(n0, n1 + 1):
+        off = [o[n - n0] for o in offs]
         ts_cam = n / cam.fps + rng.normal(0, cam.jitter_sd)       # timestamp written in the file
         t_fight = ts_cam - cam.clock_offset                        # true capture start (row 0), fight clock
         acc = np.zeros(bg.shape, np.float32)
         for k in range(n_sub):
             img = bg.copy()
             dt_exp = (k + 0.5) / n_sub * cam.exposure - cam.exposure / 2
-            for r in robots:
+            for r, o in zip(robots, off):
                 p0, _ = r.state(t_fight, t_hit)
                 row = project(cam.theta, np.array([[p0[0, 0], p0[0, 1], r.H / 2]]), cam.cx, cam.cy)[0, 1]
                 tr = t_fight + (np.clip(row, 0, cam.height) / cam.height) * cam.readout + dt_exp
                 p, yaw = r.state(tr, t_hit)
-                _draw_robot(img, cam, p[0], yaw[0], r)
+                _draw_robot(img, cam, p[0] + o, yaw[0], r)
             acc += img
         fr = acc / n_sub + rng.normal(0, cam.noise_sd, bg.shape)
         fr = cv2.GaussianBlur(np.clip(fr, 0, 255).astype(np.uint8), (0, 0), 0.6)

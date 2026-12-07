@@ -15,10 +15,15 @@ QUANTITIES = ["slot0.dv", "slot1.dv", "slot0.impulse", "slot1.impulse", "slot0.k
 
 def run_trial(seed: int, width: int = 960, height: int = 540, weight_class: int = 3, n_draws: int = 600,
               sync_sd: float = 0.004, readout_max: float = 0.016, window: float = 0.4,
-              cameras: list[str] | None = None, verbose: bool = False) -> dict:
+              cameras: list[str] | None = None, verbose: bool = False, real_noise: bool = False) -> dict:
+    """real_noise: the robots' acceleration drifts (synth.DRIFT_Q) and every camera's centroids wander
+    (synth.WANDER_SD), as measured on real fights; off, the motion is smooth and the noise independent."""
     rng = np.random.default_rng(seed)
     floor = (2.4384, 2.4384) if weight_class == 3 else (4.8768, 4.8768)
     robots, truth = synth.random_hit_scenario(rng, floor, weight_class)
+    if real_noise:
+        for r in robots:
+            r.drift = synth.drift_path(rng, *synth.DRIFT_Q)
     cams = synth.standard_cameras(floor, width, height, rng, cage="small" if weight_class == 3 else "large")
     if cameras:
         cams = [c for c in cams if c.name in cameras]
@@ -32,7 +37,8 @@ def run_trial(seed: int, width: int = 960, height: int = 540, weight_class: int 
         start = np.array([r.state(t0, 0.0)[0][0] for r in robots]) + rng.normal(0, 0.02, (2, 2))
         area = float(np.mean([r.L * r.W for r in robots]))
         tr = RobotTracker(cal, bg, start, area, centroid_z=float(np.mean([r.H for r in robots])) * 0.8)
-        frames = synth.render_frames(cam, bg, robots, 0.0, -window, window, rng)
+        frames = synth.render_frames(cam, bg, robots, 0.0, -window, window, rng,
+                                     wander=synth.WANDER_SD if real_noise else 0.0)
         res = run_tracker(frames, tr, cam.name)
         off_est = cam.clock_offset + rng.normal(0, sync_sd)
         t_fight = res.t - off_est
