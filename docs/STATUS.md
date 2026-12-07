@@ -359,6 +359,26 @@ on a quiet run.
 d4: 272, 115, 98, 9, 66, 9, 7 s; 576 s. d5: 484, 160, 59, 10, 48, 11, 17 s; 789 s. d6: 169, 72, 30, 7, 28,
 7, 0 s; 314 s. d7: 394, 0, 72, 23, 68, 20, 43 s; 620 s. d8: 223, 0, 67, 8, 17, 7, 7 s; 330 s. Tracking (high cameras) is now the bulk everywhere.
 
+### 9. Configuration matching (owner's request, 7 Dec; future, not started)
+
+Robots change setup between fights: which weapon, a wedge or forks on the front, and what the wedge is made
+of. The owner wants matchup statistics per configuration, e.g. how well a **steel wedge** does against an
+undercutter compared with a **printed plastic** one. Use every source: robot pictures across fights (the
+identity crops and windows), the impact sound (metal rings, plastic thuds), the wiki and BrettZone, and how
+hits play out (a steel wedge deflects an undercutter; plastic gets chewed). Needs a per-fight configuration
+label per robot first.
+
+### 10. Archetype matchup statistics (7 Dec; first pass done, results local)
+
+Fight results for every BrettZone event (8,727 fights) joined with each robot's NHRL wiki archetype. A
+Bradley-Terry fit (robot strength plus an archetype-pair effect, bootstrapped) gives the win chance for two
+equally strong robots. First finding: an undercutter beats an equally strong vertical about 42% of the time
+(90%: 36 to 48%, 317 fights), and loses to lifters mostly by judges' decision (24 of 31 losses). Scripts and
+tables are in `roborcv_data/stats/` (not committed; `UNDERCUTTER_FINDINGS.md` there). Limits: archetype is
+the wiki page today, 683 robots have none, and configurations are not known (section 9). None of the
+processed fights has an undercutter yet; about 120 decided undercutter-vs-vertical fights at 12 and 30 lb
+are candidates for video.
+
 ## Gold set
 
 `gold/larg_supernova/`: 520 blind labels and a hand-checked overhead track for Larg v Supernova, with
