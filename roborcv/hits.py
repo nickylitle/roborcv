@@ -27,6 +27,8 @@ MIN_SPAN_S = 0.025        # a segment's frames must span more than one frame tim
 UNRESOLVED_NOTE = "unresolved: consistent with no change, read p95 as an upper limit"
 NOT_VALID_NOTE = "not valid"
 ROBOT_RADIUS_M = {3: 0.13, 12: 0.21, 30: 0.30}    # half a typical robot's length, by weight class
+WALL_INSET_M = 0.15     # the kick plate and rail stand inside the floor edge: on Larg v Supernova's overhead
+                        # robot centres stop 0.34 to 0.37 m from the side walls' floor edge
 G = 9.81
 YAW_RATE_SYS = 0.16     # rad/s on each side of a hit; synthetic hits: errors of 0.2 rad/s that the fit called 0.05
 
@@ -414,7 +416,7 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             z_air = flight_z(v.t, v0n, t0n) if fl is not None else 0.0
             P = backproject(v.calib.theta, v.uv, h_nom + z_air, v.calib.cx, v.calib.cy)[:, :2]
             mpp = _metres_per_px(v.calib, v.uv, h_nom)
-            runs[v.camera] = _free_runs(v.t, v.good, P, lo, hi, floor_m, 1.1 * ROBOT_RADIUS_M.get(weight_class, 0.2))
+            runs[v.camera] = _free_runs(v.t, v.good, P, lo, hi, floor_m, ROBOT_RADIUS_M.get(weight_class, 0.2) + WALL_INSET_M)
             pre = runs[v.camera][0] & (v.t >= min(t_hit - t_pre, lo - min_side_s))
             post = runs[v.camera][1] & (v.t <= min(lim, max(t_hit + t_post, hi + min_side_s)))
             sig = v.px_sd * mpp                  # px_sd: one number, or one per frame
