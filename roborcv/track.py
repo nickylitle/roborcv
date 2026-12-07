@@ -75,11 +75,14 @@ def foreground(frame: np.ndarray, bg: np.ndarray, mask: np.ndarray | None, k_sig
         d = cv2.max(cv2.subtract(frame, cv2.dilate(bg, k)), cv2.subtract(cv2.erode(bg, k), frame))
     else:
         d = cv2.absdiff(frame, bg)
-    if d.ndim == 3:
-        d = d.max(axis=2)
-    vals = d[mask] if mask is not None else d.ravel()
-    if vals.size > 200000:
-        vals = vals[:: vals.size // 200000]
+    if d.ndim == 3:            # the largest channel difference (as d.max(axis=2), about 15 times faster)
+        d = np.maximum(np.maximum(d[..., 0], d[..., 1]), d[..., 2]) if d.shape[2] == 3 else d.max(axis=2)
+    if mask is not None:
+        vals = d.ravel()[_floor_sample(mask)]
+    else:
+        vals = d.ravel()
+        if vals.size > 200000:
+            vals = vals[:: vals.size // 200000]
     med, mad = _median_mad_u8(vals) if vals.dtype == np.uint8 else (np.median(vals), None)
     if mad is None:
         mad = np.median(np.abs(vals - med))
@@ -91,6 +94,23 @@ def foreground(frame: np.ndarray, bg: np.ndarray, mask: np.ndarray | None, k_sig
     fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
     return fg.astype(bool), thr
+
+
+_FLOOR_SAMPLES: dict = {}
+
+
+def _floor_sample(mask: np.ndarray) -> np.ndarray:
+    """Flat indices of the mask's pixels, thinned evenly to about 200,000: the pixels foreground() reads
+    its threshold from. Kept per mask (with the mask, so its id cannot be reused while kept)."""
+    hit = _FLOOR_SAMPLES.get(id(mask))
+    if hit is None or hit[0] is not mask:
+        idx = np.flatnonzero(mask)
+        if idx.size > 200000:
+            idx = idx[:: idx.size // 200000]
+        if len(_FLOOR_SAMPLES) >= 32:
+            _FLOOR_SAMPLES.clear()
+        hit = _FLOOR_SAMPLES[id(mask)] = (mask, idx)
+    return hit[1]
 
 
 def _median_mad_u8(v: np.ndarray) -> tuple[float, float]:
@@ -833,24 +853,36 @@ class RobotTracker:
         if frame.ndim != 3 or self.bg.ndim != 3 or frame.shape != self.bg.shape:
             return frame
         m = self.mask
-        fs, bs = frame[m][::16].astype(np.float32) + 1.0, self.bg[m][::16].astype(np.float32) + 1.0
+        idx, tiles = self._light_samples(m)
+        fr, bg = frame.reshape(-1, 3), self.bg.reshape(-1, 3)
+        fs, bs = fr[idx].astype(np.float32) + 1.0, bg[idx].astype(np.float32) + 1.0
         glob = np.median(bs / fs, axis=0)
         resid = float(np.median(np.abs(fs * glob - bs)))
         if resid < 2.5 and np.all(np.abs(glob - 1.0) < 0.06):
             return frame
         self.light_changed = resid > 3.0 or bool(np.any(np.abs(glob - 1.0) > 0.15))
-        f = frame.astype(np.float32) + 1.0
-        r = (self.bg.astype(np.float32) + 1.0) / f
         H, W = m.shape
         G = np.empty((3, 4, 3), np.float32)
-        for i in range(3):
-            for j in range(4):
-                sl = (slice(i * H // 3, (i + 1) * H // 3), slice(j * W // 4, (j + 1) * W // 4))
-                mm = m[sl]
-                G[i, j] = np.clip(np.median(r[sl][mm][::4], axis=0), glob / 1.25, glob * 1.25) \
-                    if mm.sum() > 300 else glob
+        for (i, j), (ti, n) in tiles.items():
+            r = (bg[ti].astype(np.float32) + 1.0) / (fr[ti].astype(np.float32) + 1.0)
+            G[i, j] = np.clip(np.median(r, axis=0), glob / 1.25, glob * 1.25) if n > 300 else glob
         G = cv2.resize(G, (W, H), interpolation=cv2.INTER_LINEAR)
-        return np.clip(f * G - 1.0, 0, 255).astype(np.uint8)
+        return np.clip((frame.astype(np.float32) + 1.0) * G - 1.0, 0, 255).astype(np.uint8)
+
+    def _light_samples(self, m: np.ndarray) -> tuple[np.ndarray, dict]:
+        """The floor pixels _match_lighting reads, as flat indices: every 16th floor pixel, and every 4th
+        of each of 3 x 4 tiles with the tile's floor pixel count. Worked out once per mask: picking them
+        out of every full frame cost more than the medians."""
+        if getattr(self, "_lit_mask", None) is not m:
+            H, W = m.shape
+            tiles = {}
+            for i in range(3):
+                for j in range(4):
+                    y0, y1, x0, x1 = i * H // 3, (i + 1) * H // 3, j * W // 4, (j + 1) * W // 4
+                    ty, tx = np.nonzero(m[y0:y1, x0:x1])
+                    tiles[(i, j)] = (((y0 + ty) * W + x0 + tx)[::4], ty.size)
+            self._lit_mask, self._lit = m, (np.flatnonzero(m)[::16], tiles)
+        return self._lit
 
     def _motion(self, gray: np.ndarray) -> np.ndarray | None:
         """Event-camera style change mask: pixels whose log brightness changed since the last frame by
@@ -858,10 +890,13 @@ class RobotTracker:
         if self.prev_gray is None or self.prev_gray.shape != gray.shape:
             return None
         d = self._LOG[gray] - self._LOG[self.prev_gray]
-        d -= float(np.median(d[self.mask][::16]))
+        idx = self._light_samples(self.mask)[0]
+        d -= float(np.median(d.ravel()[idx]))
         mo = (np.abs(d) > 0.12) & self.mask
         # a large share of the floor changing at once is the light switching, not motion: unknown
-        return None if mo.sum() > 0.05 * self.mask.sum() else mo
+        if getattr(self, "_n_floor", (None, 0))[0] is not self.mask:
+            self._n_floor = (self.mask, int(self.mask.sum()))
+        return None if mo.sum() > 0.05 * self._n_floor[1] else mo
 
     def _hold_pins(self, motion: np.ndarray | None, dt: float) -> None:
         """Keep each vanished robot's prediction where it was last seen until that spot changes."""
@@ -1109,14 +1144,15 @@ class RobotTracker:
     def _m2_per_px2(self, uv: np.ndarray) -> np.ndarray:
         """Floor area (m2) per pixel at each image point: exact on a 2 px grid (computed once per
         calibration), bilinear in between; it changes smoothly, so the difference is negligible."""
-        key = self.cal.theta.tobytes()
-        if getattr(self, "_area_key", None) != key:
-            H, W = self.bg.shape[:2]
+        H, W = self.bg.shape[:2]
+        key = (self.cal.theta.tobytes(), self.cal.width, self.cal.height, H, W)
+        if key not in _AREA_GRIDS:           # shared by every tracker on this calibration (each 4K window)
             gy, gx = np.mgrid[0:H + 2:2, 0:W + 2:2]
-            self._area_grid = _floor_px_area(self.cal, np.c_[gx.ravel(), gy.ravel()].astype(float)).reshape(gy.shape)
-            self._area_key = key
+            if len(_AREA_GRIDS) >= 16:
+                _AREA_GRIDS.clear()
+            _AREA_GRIDS[key] = _floor_px_area(self.cal, np.c_[gx.ravel(), gy.ravel()].astype(float)).reshape(gy.shape)
         uv = np.asarray(uv, float).reshape(-1, 2)
-        return map_coordinates(self._area_grid, [uv[:, 1] / 2.0, uv[:, 0] / 2.0], order=1, mode="nearest")
+        return map_coordinates(_AREA_GRIDS[key], [uv[:, 1] / 2.0, uv[:, 0] / 2.0], order=1, mode="nearest")
 
 
 def _drives(c: dict) -> bool:
@@ -1128,6 +1164,9 @@ def _drives(c: dict) -> bool:
     path = float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
     disp = float(np.linalg.norm(pts[-1] - pts[0]))
     return disp >= 0.3 and path <= 3.0 * disp + 0.3
+
+
+_AREA_GRIDS: dict = {}     # floor area per pixel on a 2 px grid, per calibration and image size
 
 
 def _floor_px_area(cal: Calibration, uv: np.ndarray) -> np.ndarray:

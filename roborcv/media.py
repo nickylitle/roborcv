@@ -77,7 +77,21 @@ def _open(src: str | os.PathLike, hw: bool = False):
     return av.open(str(src), options=opts)
 
 
+_INFO: dict = {}
+
+
 def video_info(src: str | os.PathLike) -> VideoInfo:
+    """Size, rate, length and audio of a video. A URL's answer is kept for the process (each 4K hit
+    window asks again, and opening the remote file costs about a second)."""
+    if str(src).startswith("http") and str(src) in _INFO:
+        return _INFO[str(src)]
+    info = _video_info(src)
+    if str(src).startswith("http"):
+        _INFO[str(src)] = info
+    return info
+
+
+def _video_info(src: str | os.PathLike) -> VideoInfo:
     with contextlib.closing(_open(src)) as c:
         v = c.streams.video[0]
         a = c.streams.audio[0] if c.streams.audio else None

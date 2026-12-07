@@ -148,7 +148,8 @@ def _foreground(fr: np.ndarray, bg: np.ndarray, floor: np.ndarray) -> tuple[np.n
     """Robot pixels against the background after a gain per colour channel from the floor (so a light
     change of the whole cage is not a robot), and that gain."""
     g = np.median(fr.reshape(-1, 3)[floor], 0) / np.maximum(np.median(bg.reshape(-1, 3)[floor], 0), 1.0)
-    return np.abs(fr.astype(np.int16) - np.clip(bg * g, 0, 255).astype(np.int16)).max(2) > FG_DIFF, g
+    d = np.abs(fr.astype(np.int16) - np.clip(bg * g, 0, 255).astype(np.int16))
+    return np.maximum(np.maximum(d[..., 0], d[..., 1]), d[..., 2]) > FG_DIFF, g    # as d.max(2), far faster
 
 
 def _fill(fg: np.ndarray, cal: Calibration, p: np.ndarray, r: float, h: float) -> float:

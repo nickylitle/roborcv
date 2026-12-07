@@ -143,6 +143,9 @@ def floor_edges(L: float, W: float) -> list[tuple[np.ndarray, np.ndarray]]:
 
 # ---------------------------------------------------------------- calibration
 
+_MASKS: dict = {}       # Calibration.floor_mask results
+
+
 @dataclass
 class Calibration:
     camera: str
@@ -223,14 +226,21 @@ class Calibration:
     def floor_mask(self, H: int, W: int, inset_m: float = 0.0) -> np.ndarray:
         """Pixels whose ray meets the floor in front of the camera, inside the floor (shrunk by inset_m;
         negative grows it). Built by back-projecting every pixel, so it stays right for low corner cameras
-        whose view of the floor runs behind them."""
+        whose view of the floor runs behind them. Kept per calibration and size (every hit window of a
+        camera asks again), read-only."""
         cal = self if (self.width, self.height) == (W, H) else self.scaled(W, H)
-        ys, xs = np.mgrid[0:H, 0:W]
-        P = backproject(cal.theta, np.stack([xs.ravel() + 0.5, ys.ravel() + 0.5], 1), 0.0, cal.cx, cal.cy)
-        zc = P @ rodrigues(cal.theta[3:6])[2] + cal.theta[8]
-        L, Wf = cal.floor_m
-        ok = (zc > 0) & (np.abs(P[:, 0]) <= L / 2 - inset_m) & (np.abs(P[:, 1]) <= Wf / 2 - inset_m)
-        return ok.reshape(H, W)
+        key = (cal.theta.tobytes(), tuple(cal.floor_m), H, W, float(inset_m))
+        if key not in _MASKS:
+            ys, xs = np.mgrid[0:H, 0:W]
+            P = backproject(cal.theta, np.stack([xs.ravel() + 0.5, ys.ravel() + 0.5], 1), 0.0, cal.cx, cal.cy)
+            zc = P @ rodrigues(cal.theta[3:6])[2] + cal.theta[8]
+            L, Wf = cal.floor_m
+            ok = (zc > 0) & (np.abs(P[:, 0]) <= L / 2 - inset_m) & (np.abs(P[:, 1]) <= Wf / 2 - inset_m)
+            if len(_MASKS) >= 16:
+                _MASKS.clear()
+            _MASKS[key] = ok.reshape(H, W)
+            _MASKS[key].flags.writeable = False
+        return _MASKS[key]
 
     # -- persistence
     def save(self, path: str | Path) -> None:
