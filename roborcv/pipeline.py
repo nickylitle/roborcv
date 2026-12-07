@@ -511,6 +511,33 @@ def label_flips(t: np.ndarray, P: np.ndarray, seen: np.ndarray, refs: list, min_
     return np.where(v > 0, True, np.where(v < 0, False, flip))
 
 
+def off_track(t: np.ndarray, P: np.ndarray, seen: np.ndarray, refs: list, tol_m: float = 0.3,
+              lag_s: float = 0.05, need_all: bool = True) -> np.ndarray:
+    """(n, 2) frames of a hit window whose robot is far from where the whole-fight tracks (floor_track)
+    put that robot at that moment: the window's tracker followed something else there (a piece of the
+    other robot, debris, the other robot itself), and a stretch of such frames is a velocity change that
+    never happened. A reference counts only where it sees both robots apart. The 720p proxies' frame times
+    wander up to about 40 ms from the 4K originals', so the tolerance grows with the robot's speed by
+    lag_s. need_all: flagged only when every reference that sees the robot disagrees (one reference can
+    have the robots swapped)."""
+    seen = np.asarray(seen, bool)
+    n_far = np.zeros(P.shape[:2], int)
+    n_ref = np.zeros(P.shape[:2], int)
+    for tc, Q, ok in refs:
+        if len(tc) < 3:
+            continue
+        j = np.clip(np.searchsorted(tc, t), 1, len(tc) - 1)
+        j = np.where(np.abs(tc[j - 1] - t) < np.abs(tc[j] - t), j - 1, j)
+        near = ok[j] & (np.abs(tc[j] - t) < 0.02)
+        v = np.linalg.norm(np.gradient(np.where(ok[:, None, None], Q, np.nan), tc, axis=0), axis=2)[j]
+        tol = tol_m + lag_s * np.clip(np.nan_to_num(v, nan=10.0), 0.0, 10.0)
+        d = np.linalg.norm(P - Q[j], axis=2)
+        chk = near[:, None] & seen & np.isfinite(d)
+        n_ref += chk
+        n_far += chk & (d > tol)
+    return (n_far > 0) & ((n_far == n_ref) if need_all else True)
+
+
 def follow_coarse(res: TrackResult, coarse: TrackResult, cal_f, cal_c, z: float, min_sep_m: float,
                   anchor: tuple | None = None) -> int:
     """Give a hit window's robots the labels the camera's whole-fight track has (and the anchor's, when
@@ -571,12 +598,53 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     res = run_tracker(frames, tr, src.recording.camera, on_frame=grab)
     reidentify(res, ref_window=(res.t[0], res.t[0] + 0.15)) if len(res.t) > 10 else None
     follow_coarse(res, coarse, cal_f, cal_c, z, 2 * ROBOT_RADIUS_M[weight_class], anchor)
+    _, Pf, _ = floor_track(res, cal_f, z)
+    off = off_track(res.t, Pf, ~res.merged & ~res.missing & np.isfinite(Pf).all(2),
+                    [floor_track(coarse, cal_c, z)] + ([anchor] if anchor is not None else []))
     views = []
     for s_ in range(2):
-        g = ~res.missing[:, s_] & ~res.merged[:, s_] & np.isfinite(res.uv[:, s_]).all(1) & steady(coarse, res.t)
+        g = ~res.missing[:, s_] & ~res.merged[:, s_] & np.isfinite(res.uv[:, s_]).all(1) & steady(coarse, res.t) & ~off[:, s_]
         views.append(ViewTrack(src.recording.camera, cal_f, res.t, res.uv[:, s_], g, sync_sd_s=src.sync_sd_s,
                                px_sd=1.0, theta=res.theta[:, s_], area=res.area[:, s_]))
     return views, grab.window(cal_f, src.recording.camera, res) if grab else None
+
+
+def sync_windows(fine_res: dict, anchor: str, z: float, min_hits: int = 3) -> list[str]:
+    """Put every camera's 4K hit windows on the anchor's windows' clock. The whole-fight sync is measured on
+    the 720p proxies, and the 4K originals are a frame or so off it (crosscal.window_lag): over about 95
+    fights the ceiling's windows ran 6 ms median, 32 and 27 ms at p10 and p90, from the overhead's. Each hit
+    gives a lag; one hit's alone scatters, so the camera is moved by the median over the fight (camera pairs
+    on those fights: within 2.15 sd 0.65 to 0.67, p90 gap 4.0 to 3.8 m/s; per-hit lags did worse).
+    The contact-resolver frames are left where they are: contact.py pairs the cameras' frames by time, and a
+    one-frame change in that pairing moved its first touch and parting by up to 0.25 s on Larg v Supernova
+    (8 of 24 robot-hits changed, as many worse as better against the gold track). Moving them waits for a
+    resolver that does not depend on which frames pair up. fine_res: {camera: {hit time: (views, contact
+    window)}}."""
+    from .crosscal import window_lag
+
+    def floor(views):
+        P = np.stack([backproject(v.calib.theta, v.uv, z, v.calib.cx, v.calib.cy)[:, :2] for v in views], 1)
+        return views[0].t, P, np.stack([v.good for v in views], 1)
+
+    ok = lambda fv: isinstance(fv, tuple) and fv[0] is not None
+    ref = {t: fv for t, fv in fine_res.get(anchor, {}).items() if ok(fv)}
+    notes = []
+    for cam, wins in fine_res.items():
+        if cam == anchor or not ref:
+            continue
+        lags = [r[0] for t, fv in wins.items() if ok(fv) and t in ref
+                for r in [window_lag(*floor(ref[t][0]), *floor(fv[0]))] if r is not None]
+        if len(lags) < min_hits:
+            notes.append(f"{cam}: 4K window clock not checked against {anchor}'s ({len(lags)} hits show it)")
+            continue
+        lag = float(np.median(lags))
+        for fv in wins.values():
+            if ok(fv):
+                for v in fv[0]:
+                    v.t = v.t + lag
+        notes.append(f"{cam}: 4K windows run {-1000 * lag:+.0f} ms against {anchor}'s (median of {len(lags)} hits, "
+                     f"spread {1000 * 1.4826 * float(np.median(np.abs(np.subtract(lags, lag)))):.0f} ms); moved onto its clock")
+    return notes
 
 
 KEEP_S = 0.25         # s kept before each contact and after it: the hit fit's before and after segments
@@ -1572,6 +1640,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                                      f"used the proxy")
                 else:
                     fine_res.setdefault(cam, {}).update(res)
+            out.notes += sync_windows(fine_res, out.anchor, z_nom)
             lap("4K windows")
         lifted = (launches(list(out.witnesses.values()), out.heights) if out.witnesses else []) + out.lifts
         ready, pending = [], []

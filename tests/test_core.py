@@ -1614,3 +1614,117 @@ def test_weapon_analysis_on_a_thread_matches_step_4():
     spec0, tones0 = audio_mod.weapon_tones(x, sr, 0.0 - 0.5)
     weapons0 = weapon_mod.analyse(x, sr, 0.0 - 0.5, [12.0], t_to=25.0)
     assert x_ is x and pickle.dumps((spec, tones, weapons)) == pickle.dumps((spec0, tones0, weapons0))
+
+
+def test_hit_fit_drops_a_stray_position_at_the_contact_edge():
+    """Larg v Supernova 45.15 s: the first frame after the contact had Supernova 0.83 m off its path (a blob
+    split wrongly as the robots parted), and the after-hit segment extrapolated it to the impact: 9 m/s
+    against 0.4. That frame must be left out, and a clean hit must keep every frame."""
+    from roborcv.camera import Calibration
+    from roborcv.hits import ViewTrack, fit_hit
+    rng = np.random.default_rng(7)
+    cam = synth.standard_cameras(FLOOR, 1280, 720, rng)[0]
+    cal = Calibration(cam.name, "sim", 1280, 720, cam.theta.copy(), np.eye(9) * 1e-6, FLOOR, 1.0, 20)
+    t = np.arange(-0.4, 0.4, 1 / 30)
+    v0, v1 = np.array([1.0, 0.0]), np.array([-0.5, 1.0])
+    xy = [np.where(t[:, None] < 0, np.outer(t, v0), np.outer(t, v1)) + rng.normal(0, 0.005, (len(t), 2))
+          for _ in range(2)]
+    xy[1] = -xy[1] + [0.3, 0.0]
+    first = int(np.flatnonzero(t > 0.03)[0])                      # first frame after the contact
+    good = (t < -0.01) | (t > 0.03)
+
+    def fit(stray):
+        P = [p.copy() for p in xy]
+        if stray:
+            P[0][first] += [0.6, -0.5]
+        views = [[ViewTrack(cam.name, cal, t, cal.to_image(np.c_[p, np.full(len(t), 0.03)]), good)] for p in P]
+        return fit_hit(views, 0.0, (float(t[good & (t < 0)][-1]), float(t[first])), 3, FLOOR, 0.0127,
+                       n_draws=300, rng=np.random.default_rng(1))
+
+    clean, hit = fit(False), fit(True)
+    assert "spikes" not in clean.diagnostics
+    assert hit.diagnostics["spikes"] == {f"slot0:{cam.name}": [round(float(t[first]), 3)]}
+    for r in (clean, hit):
+        dv = np.array([r.quantities["slot0.dv_x"].median, r.quantities["slot0.dv_y"].median])
+        assert np.linalg.norm(dv - (v1 - v0)) < 0.4        # 9.4 m/s off with the stray frame kept
+
+
+def test_hit_window_clock_offset_from_the_robots_changing_speed():
+    """Two cameras' 4K windows of one hit, the second camera's times 20 ms late (its whole-fight sync was
+    measured on the 720p proxies): the lag that puts it on the first camera's clock comes from the robots
+    changing speed at the hit. Robots that only drive straight on say nothing about it."""
+    from roborcv.crosscal import window_lag
+    rng = np.random.default_rng(2)
+    ta = np.arange(-0.4, 0.4, 1 / 30)
+    tb = np.arange(-0.4, 0.4, 1 / 60) + 0.004
+
+    def pos(t, hit=True):
+        if not hit:
+            return np.stack([np.outer(t, [1.0, 0.5]), np.outer(t, [-1.0, 0.2]) + [0.5, 0.0]], 1)
+        a = np.where(t[:, None] < 0, np.outer(t, [2.0, 0.0]), np.outer(t, [-1.5, 1.0]))
+        b = np.where(t[:, None] < 0, np.outer(t, [-1.0, 0.0]), np.outer(t, [2.0, -0.5])) + [0.5, 0.0]
+        return np.stack([a, b], 1)
+
+    ok_a = np.repeat((np.abs(ta) > 0.05)[:, None], 2, 1)
+    ok_b = np.repeat((np.abs(tb) > 0.05)[:, None], 2, 1)
+    Pa = pos(ta) + rng.normal(0, 0.01, (len(ta), 2, 2))
+    Pb = pos(tb - 0.02) + [0.06, -0.03] + rng.normal(0, 0.01, (len(tb), 2, 2))      # a calibration offset too
+    lag, sd = window_lag(ta, Pa, ok_a, tb, Pb, ok_b)
+    assert abs(lag + 0.02) < 0.005 and sd < 0.01
+    noise = lambda t: rng.normal(0, 0.01, (len(t), 2, 2))
+    assert window_lag(ta, pos(ta, False) + noise(ta), ok_a, tb, pos(tb - 0.02, False) + noise(tb), ok_b) is None
+    # the pipeline moves the whole camera's hit views by the median over the fight's hits (not the contact
+    # frames: see sync_windows)
+    from roborcv.camera import Calibration
+    from roborcv.hits import ViewTrack
+    from roborcv.pipeline import sync_windows
+    cams = synth.standard_cameras(FLOOR, 1280, 720, rng)[:2]
+    cal = [Calibration(c.name, "sim", 1280, 720, c.theta.copy(), np.eye(9) * 1e-6, FLOOR, 1.0, 20) for c in cams]
+    fine = {c.name: {} for c in cams}
+    for k, th in enumerate((10.0, 20.0, 30.0)):
+        for c, cl, t, P, ok in ((cams[0], cal[0], ta, Pa, ok_a), (cams[1], cal[1], tb, Pb, ok_b)):
+            vs = [ViewTrack(c.name, cl, t + th, cl.to_image(np.c_[P[:, s] * 0.5, np.full(len(t), 0.045)]), ok[:, s])
+                  for s in range(2)]
+            fine[c.name][th] = (vs, dict(t=t + th))
+    notes = sync_windows(fine, cams[0].name, 0.045)
+    assert "+20 ms" in notes[0]
+    v, win = fine[cams[1].name][20.0]
+    assert np.allclose(v[0].t, tb + 20.0 - 0.02, atol=0.004) and np.allclose(win["t"], tb + 20.0)
+    assert np.allclose(fine[cams[0].name][20.0][0][0].t, ta + 20.0)
+
+
+def test_hit_window_frames_off_the_whole_fight_track_are_not_used():
+    """n038 Kazaa Lite v Black Rose 116.90 s: the overhead window lost Black Rose by the wall and its track
+    went to debris, then to Kazaa Lite, while the whole-fight tracks kept her by the wall. Those frames must
+    go; frames on the track, of a robot driving fast (the proxies' frame times wander), must stay."""
+    from roborcv.pipeline import off_track
+    t = np.arange(-0.4, 0.4, 1 / 30)
+    true = np.stack([np.c_[-1.8 - 0.1 * t, np.full(len(t), 1.1)], np.c_[-1.2 + 4.0 * t, 0.8 - 0.5 * t]], 1)
+    ok = np.ones(len(t), bool)
+    own = (t + 0.01, true + 0.02, ok)
+    anchor = (t - 0.004, true - [0.05, 0.03], ok)
+    win = true.copy()
+    win[(t > 0.05) & (t < 0.15), 0] = [-0.3, 0.8]                 # debris
+    win[t >= 0.15, 0] = win[t >= 0.15, 1] + 0.05                   # the other robot
+    seen = np.ones((len(t), 2), bool)
+    off = off_track(t, win, seen, [own, anchor])
+    assert np.array_equal(off[:, 0], t > 0.05) and not off[:, 1].any()
+    # one reference with the robots swapped there does not overrule the other
+    swapped = (own[0], own[1][:, ::-1], ok)
+    assert not off_track(t, true, seen, [swapped, anchor]).any()
+
+
+def test_stray_frame_check_keeps_a_fair_last_frame_of_a_scattered_segment():
+    """Larg v Supernova 56.09 s, contact view, after the hit (positions as resolved, m). Larg's last frame
+    is 23 cm off the others' extrapolation, but that is an extrapolation of a scattered segment (leverage
+    4.4): it stays (dropping it moved Larg's velocity change from 6.8 to 9.7 m/s). Supernova's last frame,
+    71 cm off after a 70 ms hole, goes."""
+    from roborcv.hits import _spikes
+    t0 = 56.1228
+    larg = np.array([[56.123, 2.96, 2.30], [56.135, 3.02, 2.31], [56.169, 3.15, 2.31], [56.188, 3.17, 2.37],
+                     [56.202, 3.23, 2.35], [56.235, 3.32, 2.39], [56.256, 3.26, 2.45], [56.290, 3.30, 2.46],
+                     [56.335, 3.49, 2.39]])
+    nova = np.array([[56.123, 2.82, 1.83], [56.135, 2.82, 1.85], [56.156, 2.76, 1.90], [56.169, 2.84, 1.91],
+                     [56.188, 2.80, 1.94], [56.202, 2.88, 1.92], [56.235, 2.83, 1.98], [56.302, 3.55, 2.28]])
+    assert not _spikes(larg[:, 0], larg[:, 1:], np.ones(len(larg), bool), t0).any()
+    assert np.flatnonzero(_spikes(nova[:, 0], nova[:, 1:], np.ones(len(nova), bool), t0)).tolist() == [7]

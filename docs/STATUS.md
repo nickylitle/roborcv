@@ -192,6 +192,70 @@ Ceiling calibration puts robots 0.4 m from the overhead's (3.6% in scale) and th
 refuses it, but the cross-check refits its pose on the robot tracks (1.7 px) and the 4K windows use
 that refit, so results are not hurt. Raw files elsewhere: 0.07 to 0.17 m apart, scale within 2%.
 
+**4K windows against the 720p tracks and the gold track (7 Dec, evening).** Checked frame by frame on e7's
+`windows.npz`. Note first: `oh_gt.npz` is the 720p overhead whole-fight track with hand-checked labels (it
+matches e7's 720p overhead track to 0.0 cm, repeated proxy frames included), so it tests 4K against 720p.
+- **Positions now agree.** After the label fixes above, the overhead 4K windows sit 0.1 to 2 cm (median per
+  hit) from the 720p track at every hit; the ceiling's sit a constant 2 to 9 cm off (its calibration, which
+  does not move a velocity change), except where it still swaps (20.11, 67.54, 79.28 s; those views are
+  left out of the fit already). Fitting the gold positions instead of the window's at the same frames gives
+  about the same error against the reference (median 1.22 against 1.43 m/s): what is left is the fit and the
+  reference, not the 4K positions. No calibration or scale difference between 4K and 720p was found.
+- **Cause 1, one stray frame at the contact edge** (the hit fit blowing up, as at 30.18 s on b1's 720p track).
+  45.15 s: Supernova's first frame after the contact is 0.83 m off its path (blob split as the robots part,
+  marked good), and the after-hit quadratic takes it to the impact: 9.2 m/s against 0.4, and Overhead v
+  Ceiling 7.6 m/s apart. Fix: `hits._spikes` predicts each frame of a segment from the others (the segment
+  fit without it) and drops the worst while it misses by more than 15 cm and 5 robust sd of the rest, at most
+  a third of the frames (`diagnostics["spikes"]` lists them). Leave-one-out misses on e7 run 0.7 cm median,
+  4.5 cm p90. A robust scale from all the misses failed: the stray frame inflates every other frame's miss.
+  A segment's last frame is predicted by extrapolation, so its miss is divided by sqrt(1 + leverage),
+  leverage capped at 4: without that a fair last frame of the 56.09 s contact view went (23 cm off at
+  leverage 4.4) and Larg's velocity change read 9.7 m/s against main's 6.8.
+- **Cause 2, the windows' clocks.** The whole-fight sync is measured on the 720p proxies, whose frame times
+  wander 0 to 40 ms from the 4K originals' through a fight (e7 overhead, per hit). The ceiling's 4K windows
+  therefore run about a frame off the overhead's: e7 median 18 ms; over 380 hits of 95 n-batch fights, p10 to
+  p90 -32 to +27 ms, half over a frame. `crosscal.window_lag` measures it per hit from the robots changing
+  speed (constant offset per robot removed; interpolation weights so noise ripples do not pick the lag; the
+  best lag must beat every lag 25 ms away by chi2 25, else none: 1 false lag in 100 straight-driving trials).
+  One hit's lag scatters (per-hit lags made agreement worse), so `pipeline.sync_windows` moves each camera's
+  hit views by the median over the fight. Not the contact-resolver frames: moving those too changed 8 of
+  e7's 24 robot-hits by 0.6 to 8 m/s, as many worse as better (53.34 s 8.8 to 0.5 m/s error, but 16.64 s
+  Larg 0.6 to 4.1, 79.28 s Supernova 0.8 to 2.8, and 56.51 s measured the 56.09 s impact a second time).
+  `contact.py` pairs the cameras' frames by time (`_groups`, within half a 60 fps frame), and a one-frame
+  change in the pairing moved its first touch and parting by up to 0.25 s. Next for contacts: a resolver
+  whose touch and parting do not hang on which frames pair up, and a check that two hits do not take the
+  same first touch.
+- **Cause 3, a window following something else for a stretch** (n038 116.90 s: the overhead window lost Black
+  Rose by the wall, took debris, then Kazaa Lite; overhead 11 m/s against ceiling 0.2). `pipeline.off_track`
+  drops window frames more than 0.3 m (plus 0.05 s times the robot's speed, for the proxies' wandering
+  clocks) from where every whole-fight track that sees the robots apart puts that robot. 4% of frames go.
+- **Effect,** offline refits of the n-batch's 4K windows (overhead and ceiling, about 95 fights; scratch
+  `eval_pairs.py`), camera pairs:
+
+  | | before | + stray frames | + window clocks | + off-track frames |
+  |---|---|---|---|---|
+  | pairs | 344 | 342 | 346 | 320 |
+  | gap median / p90 (m/s) | 0.89 / 5.75 | 0.84 / 4.02 | 0.79 / 3.81 | 0.74 / 2.89 |
+  | within 2.15 sd (target 0.90) | 0.64 | 0.65 | 0.68 | 0.69 |
+  | robot-hits measured | 568 | 576 | 577 | 574 |
+
+  With the stray-frame check's extrapolation allowance (above), the last column reads 320 pairs, gap 0.74 /
+  3.32 m/s, within 2.15 sd 0.68, 573 robot-hits.
+
+  Gold (e7's windows refitted, overhead and ceiling, 1000 draws): median vector error 1.40 to 1.28 m/s, p90
+  2.55 either way, coverage 0.41 either way; the overhead's own fits p90 4.49 to 2.65 m/s.
+- **Left:** pairs within 2.15 sd at 0.69 means each camera's sd is about 1.4 times too small (the correlated
+  centroid errors above). 53.34 s stays wrong (8.6 m/s): Larg is in the air over Supernova and its blob is
+  counted as Supernova's for 10 frames; neither check can see that. Synthetic validation (30 trials) is
+  unchanged to the digit: dv cover90 0.88 and 0.96, median error 1.9 and 2.0% (no stray frame is dropped
+  on clean tracks, and the synthetic fights have no 4K windows); the same after the changes below.
+- **End to end, Larg v Supernova against main** (a38c8c9, same data and seed; main gives e7's numbers to the
+  digit): gold 23 robot-hits, inside the 90% interval 0.39 both, median vector error 1.10 main and 1.14
+  branch. No robot-hit moves by more than 0.3 m/s (16.64 s Larg 0.6 to 0.8; 31.39 s Larg 0.7 to 0.4; 30.18 s
+  Supernova 2.6 to 2.3). On this fight the fixes mostly change which views are used, not the result: its
+  big errors (53.34 s, 13.53 s Larg, 56.09 s Larg) sit in the contact resolver and the airborne overlap.
+  The gain is in the camera pairs over many fights (table above).
+
 Next: the contacts that are not measured through (where
 the gold misses are). Then the fusion question:
 `hits.consistent_views` keeps the more informative camera and drops the other, which is overconfident
