@@ -7,3 +7,5 @@ roborcv_data/
 *.mov
 *.sqlite
 calibrations/**/*.check.jpg
+.venv/
+CLAUDE.local.md
