@@ -69,10 +69,11 @@ def test_hit_ratio_and_energy(one):
     for h, r in zip(one.hits, (0.6, 0.85, 0.3)):
         d = h["weapons"][0]
         assert d["status"] == "ok" and d["sudden"]
-        assert d["speed_ratio"].median == pytest.approx(r, abs=0.04)
+        silent = d["t_drop"][1] - d["t_drop"][0] > 0.15            # the deep drop is lost for 0.5 s: wider, see hit_drop
+        assert d["speed_ratio"].median == pytest.approx(r, abs=0.12 if silent else 0.04)
         assert covers(d["speed_ratio"], r)
         assert covers(d["ke_lost"], 1 - r ** 2)
-        assert d["speed_ratio"].pct(97.5) - d["speed_ratio"].pct(2.5) < 0.25
+        assert d["speed_ratio"].pct(97.5) - d["speed_ratio"].pct(2.5) < (0.45 if silent else 0.25)
         assert "plateau 2" in d["speed_ratio"].notes
 
 
@@ -111,20 +112,54 @@ def test_two_weapons_keep_their_identity():
         assert not np.any(np.abs(tl.f - other)[apart] < 0.03 * other[apart])   # never on the other weapon
     for h, (owner, other, r) in zip(an.hits, ((150.0, 260.0, 0.5), (260.0, 150.0, 0.7), (260.0, 150.0, 0.4))):
         res = {round(d["plateau_hz"], -1): d for d in h["weapons"]}
-        assert res[owner]["speed_ratio"].median == pytest.approx(r, abs=0.05)
+        assert res[owner]["speed_ratio"].median == pytest.approx(r, abs=0.1 if r == 0.4 else 0.05)   # 0.4: silent 0.3 s
         assert covers(res[owner]["speed_ratio"], r)
         assert res[other]["speed_ratio"].median == pytest.approx(1.0, abs=0.02)   # the other weapon kept its speed
 
 
 def test_tone_lost_at_the_impact():
-    """The tone vanishes for 0.3 s at the hit: the after value is extrapolated back over the gap."""
+    """The tone vanishes for 0.3 s at the hit: the after value lies between a free climb through the
+    gap (the truth here) and the first speed heard again."""
     w = (200.0, [(8.0, 0.5)], 0.8)
     an = weapon.analyse(fight([w], dur=14.0, seed=2, mute=[(8.0, 8.3)]), RATE, 0.0, [8.0])
     d = an.hits[0]["weapons"][0]
     assert d["status"] == "ok"
     assert d["t_drop"][1] - d["t_drop"][0] > 0.25
-    assert covers(d["speed_ratio"], 0.5)
-    assert d["speed_ratio"].median == pytest.approx(0.5, abs=0.08)
+    q, first = d["speed_ratio"], speed(np.array([8.3]), *w)[0] / 200.0
+    assert q.pct(1) < 0.5 + 0.01 and q.median == pytest.approx(0.5, abs=0.08) and q.pct(99) < first + 0.03
+
+
+def test_hit_while_still_climbing_and_drops_without_a_video_hit():
+    """A second hit 0.6 s after the first, with the weapon at 60% of full speed and climbing: measured
+    from the speed it had reached. impacts() lists every drop, with or without a video hit."""
+    w = (220.0, [(8.0, 0.5), (8.6, 0.7), (14.0, 0.8)], 0.8)
+    an = weapon.analyse(fight([w], dur=18.0, seed=7), RATE, 0.0, [8.6])
+    d = an.hits[0]["weapons"][0]
+    truth_pre = speed(np.array([8.5999]), *w)[0]
+    assert d["status"] == "ok" and d["climbing"]
+    assert d["speed_pre"].median == pytest.approx(truth_pre, rel=0.03) and truth_pre < 0.8 * 220
+    assert covers(d["speed_ratio"], 0.7) and d["speed_ratio"].median == pytest.approx(0.7, abs=0.05)
+    falls = {round(f["t_drop"][0]): f for f in an.impacts}
+    assert set(falls) == {8, 9, 14}
+    assert falls[9]["hit_t"] == 8.6 and falls[8]["hit_t"] is None and falls[14]["hit_t"] is None
+    assert covers(falls[14]["speed_ratio"], 0.8) and falls[8]["speed_ratio"].median == pytest.approx(0.5, abs=0.06)
+
+
+def test_third_family_does_not_break_a_weapon():
+    """A louder third tone starts below a steady weapon: the weapon's track must not go down to it
+    (a false drop), and the two main weapons are the ones returned."""
+    t = np.arange(int(20 * RATE)) / RATE
+    x = fight([(250.0, [(12.0, 0.6)], 0.6), (330.0, [], 0.9)], dur=20.0, seed=8)
+    third = np.where((t > 6.0) & (t < 9.0), 170.0, 0.0)
+    x = x + 2.5 * tone(third).astype(np.float32)
+    an = weapon.analyse(x, RATE, 0.0, [7.0, 12.0])
+    assert sorted(round(tl.plateau_hz, -1) for tl in an.timelines) == [250.0, 330.0]
+    tl = min(an.timelines, key=lambda w: w.plateau_hz)
+    m = tl.heard & (tl.t > 5.5) & (tl.t < 9.5)
+    assert np.all(np.abs(tl.f[m] - 250.0) < 8.0)                           # never on the 170 Hz tone
+    by = {round(d["plateau_hz"], -1): d for d in an.hits[1]["weapons"]}
+    assert by[250.0]["speed_ratio"].median == pytest.approx(0.6, abs=0.05)
+    assert not [f for f in an.impacts if 5.5 < f["t_drop"][0] < 9.5 and "speed_ratio" in f and f["speed_ratio"].pct(95) < 0.95]
 
 
 def test_long_silence_gives_an_upper_limit():
@@ -178,3 +213,21 @@ def test_pipeline_hook_and_storage(one, tmp_path):
     taus = [r[0] for r in con.execute("SELECT tau_p50 FROM spinups ORDER BY t_start")]
     assert len(taus) == 3 and taus[0] == pytest.approx(0.7, rel=0.15)
     con.close()
+
+
+def test_visit_to_another_family_is_removed():
+    """The track falls to 137 Hz for 2 s while the 182 Hz tone it left sounds on: not this weapon.
+    The same fall with the old tone gone (a hit) is kept."""
+    df, n = 7.8125, 400
+    f = np.full(n, 182.0)
+    f[100:200] = 137.0
+    L = np.zeros((260, n), np.float32)
+    for h in (1, 2, 3, 4):
+        L[int(round(h * 182.0 / df)), :] = 20.0                           # the 182 Hz family never stops
+    g = f.copy()
+    weapon._drop_visits(g, L, df)
+    assert np.all(np.isnan(g[100:200])) and np.all(g[:100] == 182.0) and np.all(g[200:] == 182.0)
+    L[:, 100:200] = 0.0                                                    # now it does stop: a real drop
+    g = f.copy()
+    weapon._drop_visits(g, L, df)
+    assert np.all(g == f)
