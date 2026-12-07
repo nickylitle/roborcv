@@ -484,6 +484,9 @@ by hand (`calibrations/marks`). Found on
 the way: the worker's local may26 Overhead and SW fits are wrong too (harmless, because the repo's
 checked May 2026 calibrations win). Queued: 46 apr26 (`o*`) and 51 dec26pro (`p*`) decided 12 and 30 lb
 Cage 1 fights, after the n-batch. oct25 is not queued.
+The four good fits (apr26 Overhead, Ceiling, NE; dec26pro Overhead) are now in `calibrations/`, checked
+by eye against the overlays in `outbox/l-cal-apr26` and `l-cal-dec26pro`. The driving metrics also take
+a fight whose camera has only its exported refitted calibration (before, such fights were skipped).
 
 Gate added: the Cage 1 cameras sit on the same mounts at every checked event (within about 0.25 m), so
 a fit more than 0.6 m from the camera's usual position (median of the repo's checked calibrations of

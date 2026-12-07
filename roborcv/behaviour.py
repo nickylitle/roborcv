@@ -361,7 +361,7 @@ def fight_behaviour(export_dir, calib_root=None) -> dict | None:
         if p.endswith("_witness.npz") or not any(p.endswith(h + ".npz") for h in HIGH):
             continue
         tr = TrackResult.load(p)
-        if not (cals / f"{tr.camera}.yaml").exists() or len(tr.t) < 10:
+        if not ((cals / f"{tr.camera}.yaml").exists() or any(d.glob(f"*__{tr.camera}.calib.yaml"))) or len(tr.t) < 10:
             continue
         n = int((~tr.missing & ~tr.merged)[(tr.t >= 0) & (tr.t <= dur)].sum())
         if best is None or n > best[0]:
