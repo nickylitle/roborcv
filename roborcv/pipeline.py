@@ -1480,6 +1480,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
 
     for cam, tr_ in out.tracks.items():          # headings from each look template's own zero to the front
         hf = forward_heading(tr_, z_nom)
+        tr_.meta["heading_front_info"] = [{k: v for k, v in h.items() if k in ("ok", "n", "peak", "front", "front_from", "looks")}
+                                          for h in hf]           # how each front was decided, for later filtering
         out.notes.append(f"{cam}: heading front " + "; ".join(
             f"{rec.names[s_]} " + (f"from {h['front_from']} ({h['n']} frames, peak {h['peak']:.1f}x the mean, "
                                    f"{100 * h['front']:.0f}% one way)" if h["ok"] else

@@ -10,6 +10,8 @@ event detectors (weapon-region activity, fire-coloured and smoke-coloured pixel 
 """
 from __future__ import annotations
 
+import json
+
 from dataclasses import dataclass, field
 from typing import Iterable
 
@@ -253,7 +255,9 @@ class TrackResult:
                             video_lag_s=float(self.meta.get("video_lag_s", np.nan)),
                             # the turn that put each robot's heading on its front, per frame (nan: relative only)
                             heading_front=np.broadcast_to(np.asarray(self.meta.get("heading_front_rad", np.nan), np.float32),
-                                                          (len(self.t), 2)))
+                                                          (len(self.t), 2)),
+                            # how each robot's front was decided (forward_heading: ok, n, peak, front, front_from)
+                            heading_front_info=json.dumps(self.meta.get("heading_front_info", []), default=float))
 
     @classmethod
     def load(cls, path) -> "TrackResult":
@@ -269,6 +273,7 @@ class TrackResult:
             tr.meta["video_lag_s"] = float(z["video_lag_s"])
         tr.meta["heading_front_rad"] = (np.broadcast_to(z["heading_front"].astype(float), (len(tr.t), 2)).copy()
                                         if "heading_front" in z else np.full((len(tr.t), 2), np.nan))
+        tr.meta["heading_front_info"] = json.loads(str(z["heading_front_info"])) if "heading_front_info" in z else []
         return tr
 
     def swap_slots(self, mask: np.ndarray) -> None:

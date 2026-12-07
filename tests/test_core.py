@@ -1336,3 +1336,16 @@ def test_weapon_loudness_follows_the_robot_that_owns_it():
     w = r["abs"]["w"]
     assert 0.8 < w[0] < 1.2 and abs(w[1]) < 0.2 and r["abs"]["p_slot0"] > 0.95
     assert r["frames"] > 1500 and r["seconds"] >= 35
+
+
+def test_track_export_keeps_how_each_front_was_decided(tmp_path):
+    from roborcv.track import TrackResult
+    F = 5
+    z2 = np.zeros((F, 2))
+    tr = TrackResult("cam", np.arange(F, dtype=float), np.zeros((F, 2, 2)), z2, np.zeros((F, 2), bool),
+                     np.zeros((F, 2), bool), z2, z2, z2, z2, z2, z2, np.zeros((F, 2, 2)), np.zeros(F), 640, 360)
+    tr.meta["heading_front_info"] = [dict(ok=True, n=46, peak=3.2, front=1.0, front_from="driving at the other robot"),
+                                     dict(ok=False, n=4)]
+    tr.save(tmp_path / "t.npz")
+    back = TrackResult.load(tmp_path / "t.npz").meta["heading_front_info"]
+    assert back[0]["front_from"] == "driving at the other robot" and back[0]["peak"] == 3.2 and back[1] == dict(ok=False, n=4)

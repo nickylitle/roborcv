@@ -352,11 +352,15 @@ def fight_behaviour(export_dir, calib_root=None) -> dict | None:
         r.update(hit_id=h.get("hit_id"), robot=f[f"slot{s}"], opponent=f[f"slot{1 - s}"],
                  dv_p50=num(h["quantities"], f"slot{s}.dv"), opp_dv_p50=num(h["quantities"], f"slot{1 - s}.dv"),
                  identity_p=h.get("identity_p"))
+    fi = tr.meta.get("heading_front_info") or []      # how each front was decided (older exports: none)
     for s, r in enumerate(robots):
         a = arch.get(s) or {}
         r.update(slot=s, robot=f[f"slot{s}"], opponent=f[f"slot{1 - s}"], family=a.get("family", ""),
                  kind=a.get("kind", ""), won=(None if f.get("winner_slot") is None else int(f["winner_slot"] == s)),
                  measured_to_s=round(float(t_end), 1), contact_filled=int(n_filled),
+                 front_from=(fi[s].get("front_from", "") if fi[s].get("ok") else "unknown") if s < len(fi) else "",
+                 front_share=float(fi[s].get("front", np.nan)) if s < len(fi) else np.nan,
+                 front_peak=float(fi[s].get("peak", np.nan)) if s < len(fi) else np.nan,
                  clean_share=float(clean[in_fight, s].mean()) if in_fight.any() else np.nan,
                  held_share=float(tr.held[in_fight, s].mean()) if tr.held is not None and in_fight.any() else 0.0,
                  **hit_summary([h for h in hits if h["slot"] == s]))
