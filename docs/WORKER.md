@@ -26,7 +26,12 @@ Use a clone that you don't edit by hand: with `--pull` the worker fast-forwards 
   worker always leaves 4 cores free.
 - Only one worker runs per folder: a second one exits.
 - Leave the window open. Closing it stops the worker and the jobs it is running. Unfinished jobs go
-  back to the inbox at the next start.
+  back to the inbox at the next start. Ctrl+C in that window stops it too.
+
+To watch it, open a second PowerShell window in a clone and run
+`powershell -ExecutionPolicy Bypass -File scripts\worker_watch.ps1`. It refreshes every 5 s: whether
+the worker is alive, each running job's time against the usual time for that command (from
+`worker.log`), the queue and the last finished jobs. It only reads files, so closing it is safe.
 
 ## The folder
 
