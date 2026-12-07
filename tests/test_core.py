@@ -244,6 +244,39 @@ def test_launched_robot_is_measured_in_3d():
     assert "slot1" in hr.diagnostics["flight"]
 
 
+def test_hit_window_takes_its_labels_from_the_whole_fight_track():
+    """A hit window's own tracker swaps the robots in the contact; the camera's whole-fight track (already
+    relabelled) has them right. The window's stretch after the contact must be swapped back, and a window
+    that is right must be left alone."""
+    from roborcv.camera import Calibration
+    from roborcv.pipeline import follow_coarse
+    from roborcv.track import TrackResult
+    rng = np.random.default_rng(4)
+    cam = synth.standard_cameras(FLOOR, 640, 360, rng)[0]
+    cal_c = Calibration(cam.name, "sim", 640, 360, cam.theta.copy(), np.eye(9) * 1e-6, FLOOR, 1.0, 20)
+    cal_f = cal_c.scaled(1280, 720)
+
+    def track(cal, t, swap_after=None):
+        a = np.where(t[:, None] < 0, [-0.1, 0.0] + np.outer(-t, [-1.0, 0.0]), [-0.1, 0.0] + np.outer(t, [-0.6, 0.8]))
+        b = np.where(t[:, None] < 0, [0.1, 0.0] + np.outer(-t, [1.0, 0.0]), [0.1, 0.0] + np.outer(t, [0.7, -0.6]))
+        uv = np.stack([cal.to_image(np.c_[p, np.full(len(t), 0.045)]) for p in (a, b)], 1)
+        merged = np.repeat((np.abs(t) < 0.04)[:, None], 2, 1)
+        F = len(t)
+        tr = TrackResult(cam.name, t, uv, np.ones((F, 2)), merged, np.zeros((F, 2), bool), np.full((F, 2), np.nan),
+                         np.ones((F, 2)), np.ones((F, 2, 2)), np.zeros((F, 2)), np.zeros(F), np.zeros(F),
+                         np.full((F, 2), np.nan), np.zeros(F))
+        if swap_after is not None:
+            tr.swap_slots(t > swap_after)
+        return tr
+
+    coarse = track(cal_c, np.arange(-0.6, 0.6, 1 / 30))
+    fine = track(cal_f, np.arange(-0.4, 0.4, 1 / 60) + 0.004, swap_after=-0.04)     # swapped from the contact on
+    truth = track(cal_f, fine.t)
+    assert follow_coarse(fine, coarse, cal_f, cal_c, 0.045) == 1
+    assert np.allclose(fine.uv, truth.uv)
+    assert follow_coarse(fine, coarse, cal_f, cal_c, 0.045) == 0
+
+
 def test_unresolved_velocity_change_is_an_upper_limit():
     from roborcv.hits import is_resolved
     rng = np.random.default_rng(3)

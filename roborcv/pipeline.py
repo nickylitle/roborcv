@@ -430,6 +430,33 @@ def check_bump(cal: Calibration, bgs: list, max_rot_deg: float = 3.0) -> tuple[C
     return out, info
 
 
+def follow_coarse(res: TrackResult, coarse: TrackResult, cal_f, cal_c, z: float, margin_m: float = 0.05) -> int:
+    """Give a hit window's robots the labels the camera's whole-fight track has. The window's own tracker
+    can swap them in a contact, and its colour check has only the window's first 0.15 s to learn from;
+    the whole-fight track was relabelled with the whole fight's colour evidence. Each stretch between
+    contacts takes the labelling that puts it on the whole-fight track's robots (frames where both
+    tracks see both robots apart vote). Returns how many stretches were swapped."""
+    if len(res.t) < 3 or len(coarse.t) < 3:
+        return 0
+    j = np.clip(np.searchsorted(coarse.t, res.t), 1, len(coarse.t) - 1)
+    j = np.where(np.abs(coarse.t[j - 1] - res.t) < np.abs(coarse.t[j] - res.t), j - 1, j)
+    apart = lambda tr, k: ~tr.merged[k].any(1) & ~tr.missing[k].any(1) & np.isfinite(tr.uv[k]).all((1, 2))
+    use = (np.abs(coarse.t[j] - res.t) < 0.02) & apart(res, slice(None)) & apart(coarse, j)
+    Pf = [backproject(cal_f.theta, res.uv[:, s_], z, cal_f.cx, cal_f.cy)[:, :2] for s_ in range(2)]
+    Pc = [backproject(cal_c.theta, coarse.uv[j, s_], z, cal_c.cx, cal_c.cy)[:, :2] for s_ in range(2)]
+    same = np.linalg.norm(Pf[0] - Pc[0], axis=1) + np.linalg.norm(Pf[1] - Pc[1], axis=1)
+    cross = np.linalg.norm(Pf[0] - Pc[1], axis=1) + np.linalg.norm(Pf[1] - Pc[0], axis=1)
+    vote = np.where(use & (cross + margin_m < same), 1, np.where(use & (same + margin_m < cross), -1, 0))
+    stretch = np.cumsum(np.r_[0, np.diff(res.merged.any(1).astype(int)) == 1])    # a new stretch per contact
+    n = 0
+    for k in np.unique(stretch):
+        m = stretch == k
+        if vote[m].sum() > 0:
+            res.swap_slots(m)
+            n += 1
+    return n
+
+
 def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, weight_class: int,
                window: float = 0.4, scale: float = 0.5, z: float = 0.045, grab: bool = False,
                start_fallback: np.ndarray | None = None):
@@ -471,6 +498,7 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     grab = ContactGrab(tr) if grab else None       # the contact resolver's view of the window (--contact)
     res = run_tracker(frames, tr, src.recording.camera, on_frame=grab)
     reidentify(res, ref_window=(res.t[0], res.t[0] + 0.15)) if len(res.t) > 10 else None
+    follow_coarse(res, coarse, cal_f, cal_c, z)
     views = []
     for s_ in range(2):
         g = ~res.missing[:, s_] & ~res.merged[:, s_] & np.isfinite(res.uv[:, s_]).all(1) & steady(coarse, res.t)
