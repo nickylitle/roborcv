@@ -293,13 +293,83 @@ def cmd_export(a, s):
     export_fight(s, a.tournament, a.game, Path(a.out))
 
 
-def usual_camera_center(camera: str, skip_key: str = "", root: Path | None = None):
+def mount_calibrations(camera: str, skip_key: str = "", root: Path | None = None, floor_m=None) -> list:
+    """[(event key, Calibration)] checked fits of this camera at other events. A high camera with fewer
+    than two of its own borrows the same camera of the other cages of its size: every cage of a size
+    has its Overhead on the same mount (the 3 lb Cage 2, 5 and 6 Overheads sit within 0.3 m of each
+    other). floor_m (the cage's size) turns that on. Low cameras are not pooled: their corners differ
+    between cages."""
+    from .camera import Calibration, is_high_camera
+    root = root or REPO_CALIB_DIR
+    cs = [(p.parent.name, Calibration.load(p)) for p in sorted(root.glob(f"*/{camera}.yaml")) if p.parent.name != skip_key]
+    if len(cs) < 2 and floor_m is not None and is_high_camera(camera):
+        cs = [(p.parent.name, c) for p in sorted(root.glob(f"*/Cage-*-{config.short_camera_name(camera)}.yaml"))
+              if p.parent.name != skip_key and np.allclose((c := Calibration.load(p)).floor_m, floor_m)]
+    return cs
+
+
+def usual_camera_center(camera: str, skip_key: str = "", root: Path | None = None, floor_m=None):
     """Median position of a camera across the checked calibrations of other events (the cage cameras
-    stay on the same mounts, within about 0.25 m, from event to event). None with fewer than two."""
-    from .camera import Calibration
-    cs = [Calibration.load(p).center for p in sorted((root or REPO_CALIB_DIR).glob(f"*/{camera}.yaml"))
-          if p.parent.name != skip_key]
+    stay on the same mounts, within about 0.25 m, from event to event; see mount_calibrations). None
+    with fewer than two."""
+    cs = [c.center for _, c in mount_calibrations(camera, skip_key, root, floor_m)]
     return np.median(cs, axis=0) if len(cs) >= 2 else None
+
+
+def calibrate_camera(tries: list, camera: str, cage: str, floor_m: tuple, marks: dict | None, key: str,
+                     ref: tuple | None = None):
+    """calibrate-auto for one camera: tries = [(label, image)], robot-free median first. Returns
+    (calibration or None, info, image used). The first fit that passes every check wins, so views that
+    fit already fit as before. After the floor edges of each image:
+      * a high camera: each image again with the floor colour fitted for uneven light
+        (camera.floor_region), then the checked fits of its usual mount re-fitted to this view's edges
+        (camera.calibrate_from_mount);
+      * a low camera, given ref = (calibration, image) of a high camera of the same fight: its floor
+        print matched to the high camera's (camera.calibrate_from_print). A low camera's edge fit must
+        also agree with that print: its far edges can land on the skirt's outer face."""
+    from .camera import (auto_calibrate, calibrate_from_marks, calibrate_from_mount, calibrate_from_print,
+                         floor_image, is_high_camera, plausible_camera, print_agreement)
+    cal, info, img = None, {}, tries[-1][1]
+    reasons = []
+    high = is_high_camera(camera)
+    starts = mount_calibrations(camera, key, floor_m=floor_m)
+    usual = np.median([c.center for _, c in starts], axis=0) if len(starts) >= 2 else None
+    if marks is not None:
+        attempts = [(lb + " (repo marks)", im, lambda im: calibrate_from_marks(im, camera, cage, floor_m, marks))
+                    for lb, im in tries]
+    else:
+        attempts = [(lb, im, lambda im: auto_calibrate(im, camera, cage, floor_m)) for lb, im in tries]
+        if high:
+            attempts += [(lb + " (uneven light)", im,
+                          lambda im: auto_calibrate(im, camera, cage, floor_m, uneven_light=True)) for lb, im in tries]
+            if starts:
+                attempts.append((tries[0][0] + " (usual mount)", tries[0][1],
+                                 lambda im: calibrate_from_mount(im, camera, starts)))
+        elif ref is not None:
+            attempts.append((tries[0][0] + f" (floor print, {ref[0].camera})", tries[0][1],
+                             lambda im: calibrate_from_print(im, camera, ref[0], ref[1])))
+    ref_top = floor_image(ref[0], ref[1]) if ref is not None and not high and marks is None else None
+    for label, im, fit in attempts:
+        c_, i_ = fit(im)
+        if c_ is not None and not plausible_camera(c_, floor_m):
+            i_ = dict(i_, reason=f"implausible camera position {np.round(c_.center, 1).tolist()}")
+            c_ = None
+        if c_ is not None and usual is not None and np.linalg.norm(c_.center - usual) > 0.6:
+            i_ = dict(i_, reason=f"camera at {np.round(c_.center, 2).tolist()}, "
+                                 f"{np.linalg.norm(c_.center - usual):.2f} m from its usual mount")
+            c_ = None
+        if c_ is not None and ref_top is not None and "floor print" not in label:
+            agree = print_agreement(c_, im, *ref_top)
+            if agree < 0.5:
+                i_ = dict(i_, reason=f"floor print disagrees with {ref[0].camera} (agreement {agree:.2f})")
+                c_ = None
+        reasons.append(f"{label}: {i_.get('reason') or 'ok'}")
+        if c_ is not None:
+            cal, info, img = c_, dict(i_, image=label), im
+            break
+        info = i_
+    info["tries"] = reasons
+    return cal, info, img
 
 
 def cmd_calibrate_auto(a, s):
@@ -309,7 +379,7 @@ def cmd_calibrate_auto(a, s):
     the export folder too (for the worker, the job's outbox)."""
     import cv2
     from .api import BrettZone
-    from .camera import auto_calibrate, calibrate_from_marks, floor_corners, is_high_camera, plausible_camera
+    from .camera import floor_corners, is_high_camera
     from .media import median_image, sample_frames
     bz = BrettZone(s)
     rec = _record(bz, a.tournament, a.game)
@@ -321,13 +391,12 @@ def cmd_calibrate_auto(a, s):
     off = float(rec.fight_start_offset or 0)
     dur = (rec.stop_unix - rec.start_unix) if (rec.stop_unix and rec.start_unix) else (rec.timer_s or 120)
     report = {}
-    for r in rec.recordings:
-        if r.role != "fixed":
-            continue
+    ref = None          # the first high camera that fits (Overhead first): the low cameras' floor print
+    order = sorted((r for r in rec.recordings if r.role == "fixed"),
+                   key=lambda r: (not is_high_camera(r.camera), "Overhead" not in r.camera))
+    for r in order:
         src = _local(a.local_dir, a.tournament, a.game, r.camera) or (r.url_720 or r.url_original)
-        # try a robot-free median of the whole fight first, then the single frame. A high camera then
-        # gets both again with the floor colour fitted for uneven light (camera.floor_region): tried
-        # last, so that views that fit already fit as before
+        # a robot-free median of the whole fight first, then the single frame
         tries = []
         try:
             med = median_image(src, off, off + dur)
@@ -337,33 +406,11 @@ def cmd_calibrate_auto(a, s):
             print(r.camera, f"median image failed ({e})")
         (t, frame), = sample_frames(src, [off + a.at])
         tries.append((f"t={a.at:g}s", frame))
-        cal, info, img = None, {}, frame
-        reasons = []
         mp = REPO_CALIB_DIR / "marks" / key / f"{r.camera}.json"
         marks = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else None
-        usual = usual_camera_center(r.camera, key)
-        if marks is None:
-            tries = [(lb, im, False) for lb, im in tries] + [(lb + " (uneven light)", im, True)
-                                                             for lb, im in tries if is_high_camera(r.camera)]
-        for label, im, *uneven in tries:
-            if marks is not None:
-                c_, i_ = calibrate_from_marks(im, r.camera, rec.cage, floor_m, marks)
-                label += " (repo marks)"
-            else:
-                c_, i_ = auto_calibrate(im, r.camera, rec.cage, floor_m, uneven_light=uneven[0])
-            if c_ is not None and not plausible_camera(c_, floor_m):
-                i_ = dict(i_, reason=f"implausible camera position {np.round(c_.center, 1).tolist()}")
-                c_ = None
-            if c_ is not None and usual is not None and np.linalg.norm(c_.center - usual) > 0.6:
-                i_ = dict(i_, reason=f"camera at {np.round(c_.center, 2).tolist()}, "
-                                     f"{np.linalg.norm(c_.center - usual):.2f} m from its usual mount")
-                c_ = None
-            reasons.append(f"{label}: {i_.get('reason') or 'ok'}")
-            if c_ is not None:
-                cal, info, img = c_, dict(i_, image=label), im
-                break
-            info = i_
-        info["tries"] = reasons
+        cal, info, img = calibrate_camera(tries, r.camera, rec.cage, floor_m, marks, key, ref)
+        if cal is not None and ref is None and is_high_camera(r.camera):
+            ref = (cal, img)
         vis = img.copy()
         if cal is not None:
             cal.save(s.calib_dir / key / f"{r.camera}.yaml")
