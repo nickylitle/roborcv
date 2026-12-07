@@ -1023,6 +1023,13 @@ def _witness_job(src: "CameraSource", wc: int, t0: float, t1: float, scale: floa
     return wit
 
 
+def window_jobs(cams: list[str], times: list[float], n_proc: int) -> list[tuple[str, list[float]]]:
+    """The 4K hit windows as (camera, hit times) jobs: each camera's hits dealt round to as many jobs as
+    there are processes per camera, so every process is busy (one job per camera left most of them idle)."""
+    k = max(1, min(len(times), n_proc // max(1, len(cams))))
+    return [(cam, times[i::k]) for cam in cams for i in range(k)]
+
+
 def _fine_job(src: "CameraSource", coarse: TrackResult, times: list[float], wc: int, window: float,
               grab: bool = False, starts: dict | None = None, anchor: tuple | None = None) -> dict:
     """All 4K hit windows of one camera, in one process (the container and background are reused)."""
@@ -1380,14 +1387,15 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                         st[s_] = xy[np.flatnonzero(ok)[np.argmin(np.abs(ref.t[ok] - t0))], s_]
                 starts[c["t"]] = st
             anchor = floor_track(ref, cal, z_nom)       # every other camera's windows are checked against it too
-            jobs = [(next(x for x in sources if x.recording.camera == cam), out.tracks[cam],
-                     [c["t"] for c in cands], wc, s.hit_window_s, contact, starts,
-                     None if out.tracks[cam] is ref else anchor) for cam in cams]
-            for cam, res in zip(cams, run_parallel(_fine_job, jobs)):
+            split = window_jobs(cams, [c["t"] for c in cands], pool_size(len(cams) * len(cands)))
+            jobs = [(next(x for x in sources if x.recording.camera == cam), out.tracks[cam], ts, wc,
+                     s.hit_window_s, contact, starts, None if out.tracks[cam] is ref else anchor) for cam, ts in split]
+            for (cam, ts), res in zip(split, run_parallel(_fine_job, jobs)):
                 if isinstance(res, Exception):
-                    out.notes.append(f"{cam}: 4K windows failed ({res}); used the proxy")
+                    out.notes.append(f"{cam}: 4K windows at {', '.join(f'{t:.2f}' for t in ts)} s failed ({res}); "
+                                     f"used the proxy")
                 else:
-                    fine_res[cam] = res
+                    fine_res.setdefault(cam, {}).update(res)
         lifted = (launches(list(out.witnesses.values()), out.heights) if out.witnesses else []) + out.lifts
         ready = []
         for c in cands:

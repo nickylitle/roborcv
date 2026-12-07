@@ -325,6 +325,18 @@ def test_hit_window_takes_its_labels_from_the_whole_fight_track():
     assert follow_coarse(fine, coarse, cal_f, cal_c, 0.045, 0.42) == 0
 
 
+def test_hit_windows_are_spread_over_every_process():
+    """Two cameras and six processes: each camera's hits go to three jobs, every hit once per camera."""
+    from roborcv.pipeline import window_jobs
+    times = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+    jobs = window_jobs(["A", "B"], times, 6)
+    assert len(jobs) == 6
+    for cam in ("A", "B"):
+        assert sorted(t for c, ts in jobs if c == cam for t in ts) == times
+    assert window_jobs(["A", "B"], [1.0], 6) == [("A", [1.0]), ("B", [1.0])]
+    assert window_jobs(["A", "B", "C"], times, 2) == [("A", times), ("B", times), ("C", times)]
+
+
 def test_hit_window_swap_at_a_close_pass_follows_the_anchor():
     """The window's tracker swaps the robots as they pass close without ever merging, and the camera's own
     whole-fight track has lost them by then: the anchor's track alone must put the labels back, also on the
