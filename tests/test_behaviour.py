@@ -1,7 +1,8 @@
 """Driving metrics on small synthetic tracks with known answers (no video, no calibration)."""
 import numpy as np
 
-from roborcv.behaviour import drive_metrics, hit_metrics, hit_summary, kinematics, summary_text
+from roborcv.behaviour import (drive_metrics, heading_from_contacts, hit_metrics, hit_summary, kinematics,
+                               summary_text)
 
 FLOOR = (4.8768, 4.8768)
 T = np.arange(0, 20, 1 / 60)
@@ -189,3 +190,27 @@ def test_attack_angle_counts_only_the_hits_the_robot_drove_in():
     hit = lambda ini, off: dict(initiator=ini, off_front_deg=off, pinned=np.nan, speed_in=np.nan)
     s = hit_summary([hit(1.0, 20.0), hit(1.0, 30.0), hit(0.0, 90.0), hit(np.nan, 120.0)])
     assert s["n_bearing"] == 2 and s["off_front_p50"] == 25.0 and s["front_hit_share"] == 1.0
+
+
+def test_contact_box_yaw_fills_the_heading_through_a_merge(tmp_path):
+    rng = np.random.default_rng(0)
+    t = np.arange(0, 3, 1 / 60)
+    true = 0.2 + 0.3 * t
+    heading = np.full((len(t), 2), np.nan)
+    heading[:, 0] = np.where((t > 1) & (t < 2), np.nan, true)              # merged from 1 to 2 s
+    tc = np.arange(0.8, 2.2, 1 / 30)
+    yaw = np.zeros((len(tc), 2))
+    yaw[:, 0] = 0.2 + 0.3 * tc + np.pi / 2 + np.pi * rng.integers(0, 2, len(tc))   # the box's width axis
+    yaw[:, 1] = rng.uniform(-np.pi, np.pi, len(tc))
+    np.savez(tmp_path / "w.npz", **{"contact@0.800.t": tc, "contact@0.800.yaw": yaw,
+                                     "contact@0.800.ok": np.ones((len(tc), 2), bool)})
+    n = heading_from_contacts(t, heading, np.load(tmp_path / "w.npz"))
+    gap = (t > 1) & (t < 2)
+    assert n == gap.sum() and np.allclose(heading[gap, 0], true[gap], atol=0.02)
+    assert np.isnan(heading[:, 1]).all()                                    # no heading to learn the offset from
+
+    heading[:, 1] = true                                                     # yaw that never agrees fills nothing
+    heading[gap, 1] = np.nan
+    before = heading[:, 1].copy()
+    heading_from_contacts(t, heading, np.load(tmp_path / "w.npz"))
+    assert np.array_equal(np.isnan(heading[:, 1]), np.isnan(before))

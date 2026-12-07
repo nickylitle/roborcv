@@ -269,6 +269,50 @@ def fill_from_contacts(t, xy, clean, windows, max_step_s: float = 0.1) -> int:
     return n
 
 
+def heading_from_contacts(t, heading, windows, max_step_s: float = 0.1, agree_deg: float = 20.0,
+                          min_frames: int = 5, memory_s: float = 1.0) -> int:
+    """Fill blank headings (F, 2; floor frame, front known) through contacts from the contact resolver's
+    box yaw ("contact@<t>.yaw"). A box yaw is an axis, not a front, and may lie along the robot's length
+    or its width, so per robot and fight the offset between yaw and heading (mod 180 deg) is measured on
+    frames that have both, and used only when at least min_frames exist and 70% of them agree within
+    agree_deg. Each filled frame takes the half turn nearest the robot's heading at most memory_s
+    before it (a robot does not turn round in a frame). Fills in place; returns robot-frames filled."""
+    t = np.asarray(t, float)
+    keys = sorted({f.rsplit(".", 1)[0] for f in windows.files if f.startswith("contact@")})
+    if not keys:
+        return 0
+    tc = np.concatenate([windows[f"{k}.t"] for k in keys])
+    yaw = np.concatenate([windows[f"{k}.yaw"] for k in keys])
+    ok = np.concatenate([windows[f"{k}.ok"] for k in keys]) & np.isfinite(yaw)
+    o = np.argsort(tc)
+    tc, yaw, ok = tc[o], yaw[o], ok[o]
+    j = np.clip(np.searchsorted(t, tc), 1, len(t) - 1)
+    j = np.where(np.abs(t[j - 1] - tc) < np.abs(t[j] - tc), j - 1, j)           # nearest track frame
+    near = np.abs(t[j] - tc) < 0.02
+    n = 0
+    for s in range(2):
+        both = ok[:, s] & near & np.isfinite(heading[j, s])
+        if both.sum() < min_frames:
+            continue
+        d = yaw[both, s] - heading[j[both], s]
+        off = np.angle(np.exp(2j * d).mean()) / 2
+        if np.mean(np.abs(np.angle(np.exp(2j * (d - off)))) / 2 < np.radians(agree_deg)) < 0.7:
+            continue
+        good = np.flatnonzero(ok[:, s])
+        for i in np.flatnonzero(~np.isfinite(heading[:, s]) & (t >= tc[good[0]]) & (t <= tc[good[-1]])):
+            k = good[np.argmin(np.abs(tc[good] - t[i]))]
+            if abs(tc[k] - t[i]) > max_step_s:
+                continue
+            prev = np.flatnonzero(np.isfinite(heading[:i, s]) & (t[:i] >= t[i] - memory_s))
+            if not len(prev):
+                continue
+            ax = yaw[k, s] - off
+            ref = heading[prev[-1], s]
+            heading[i, s] = ax + np.pi * np.round((ref - ax) / np.pi)        # the half turn nearest the last heading
+            n += 1
+    return n
+
+
 def last_driven(t, vel, slot: int, t1: float, min_speed: float = 0.3, min_s: float = 0.3) -> float:
     """The last time robot `slot` was driving (floor speed above min_speed for min_s in a row) up to t1.
     A robot knocked out sits still for the 10 s count and often longer before it; measured past this
@@ -336,6 +380,7 @@ def fight_behaviour(export_dir, calib_root=None) -> dict | None:
     front = tr.meta.get("heading_front_rad")
     conf = tr.theta_conf if tr.theta_conf is not None else np.ones(clean.shape)
     heading = np.where(clean & np.isfinite(front) & (conf > 0.05), tr.theta, np.nan)   # as overlay.py reads it
+    n_head = heading_from_contacts(tr.t, heading, np.load(win[0])) if win else 0
     # a fight won by knockout, TKO or tap-out is measured only up to the loser's last drive: after that
     # one robot is dead, and both robots' numbers would describe that, not their driving
     t_end = dur
@@ -358,7 +403,7 @@ def fight_behaviour(export_dir, calib_root=None) -> dict | None:
         a = arch.get(s) or {}
         r.update(slot=s, robot=f[f"slot{s}"], opponent=f[f"slot{1 - s}"], family=a.get("family", ""),
                  kind=a.get("kind", ""), won=(None if f.get("winner_slot") is None else int(f["winner_slot"] == s)),
-                 measured_to_s=round(float(t_end), 1), contact_filled=int(n_filled),
+                 measured_to_s=round(float(t_end), 1), contact_filled=int(n_filled), heading_filled=int(n_head),
                  front_from=(fi[s].get("front_from", "") if fi[s].get("ok") else "unknown") if s < len(fi) else "",
                  front_share=float(fi[s].get("front", np.nan)) if s < len(fi) else np.nan,
                  front_peak=float(fi[s].get("peak", np.nan)) if s < len(fi) else np.nan,

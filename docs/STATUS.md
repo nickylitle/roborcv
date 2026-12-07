@@ -455,6 +455,13 @@ Pinevictus 10 over 14), horizontals at 20 to 65 deg, and Grim Ripper's three all
 this is a direction, not a number yet. `hit_summary` (off_front_p50, front_hit_share in driving.csv) and
 the printed summary now count only hits the robot drove in. Pooled that way, winners driving in have
 the opponent a median 11 deg off the front (47 hits), losers 31 deg (25 hits): winners land squarer.
+Attack angles exist for 76 of 133 initiated hits. Fronts are found for 33 of 42 robot-fights (rerunning
+`forward_heading` on the exports changes nothing; `roborcv_data/stats/front_diag.py` says why per robot:
+Maximizer and KaZaA Lite drive both ends alike). The rest is a blank heading in the half second before
+touch, when the robots are already one blob. `heading_from_contacts` fills it from the contact
+resolver's box yaw (the yaw-to-front offset, often 90 deg because a box's long side is a wide robot's
+width, is learned per robot and fight) but gains only 4: 25 of the 37 still missing have no contact
+window at all, because the resolver works only some contacts. Resolving every contact would fill them.
 
 ### 12. New events by automatic calibration (8 Dec)
 
