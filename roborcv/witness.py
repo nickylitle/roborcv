@@ -9,6 +9,7 @@ whether the high cameras have the two robots the right way round.
 """
 from __future__ import annotations
 
+import zlib
 from dataclasses import dataclass, field
 
 import cv2
@@ -16,7 +17,7 @@ import numpy as np
 
 from .camera import Calibration, backproject, rodrigues
 from .events import Evidence
-from .track import SIG_BINS, TrackResult, color_signature, hist_dist
+from .track import SIG_BINS, PixelLab, TrackResult, color_signature, hist_dist
 
 LOW_ANGLE_DEG = 65.0    # view angle from vertical at the floor centre beyond which a camera is low
 FG_DIFF = 30            # colour difference from the background (0-255) that marks a robot pixel
@@ -217,24 +218,64 @@ def scan_lag(samples: list, cal: Calibration, bgs: list, fused, robot_r: float, 
     return (lag, q) if q >= 1.25 and abs(lag) < max_lag_s - 0.15 else (float("nan"), q)
 
 
-def watch(frames, cal: Calibration, bgs: list, fused, robot_r: float, robot_h: float, camera: str,
-          lag_s: float, offset_s: float) -> Witness:
-    """Measure both robots in every frame of a low camera. frames yields (file time, BGR frame);
-    bgs are (file time, background) blocks; fused is (t, xy, ok) from fused_floor."""
-    t_f, xy_f, ok_f = fused
+def foregrounds(frames, cal: Calibration, bgs: list):
+    """(file time, robot pixels, light gain, frame) for each (file time, BGR frame) of a low camera,
+    each against its nearest block background: all of a frame that watch reads, and none of it needs a
+    high camera."""
     H, W = bgs[0][1].shape[:2]
-    rays = pixel_rays(cal, H, W)
     floor = np.flatnonzero(cal.floor_mask(H, W, 0.0))[::7]     # a sample of floor pixels for light levels
-    T, seen, zt, zb, sig, wall = [], [], [], [], [], []
-    half = np.asarray(cal.floor_m, float) / 2
     bi = 0
     for tf, fr in frames:
-        ta = tf - offset_s - lag_s
         while bi + 1 < len(bgs) and abs(bgs[bi + 1][0] - tf) <= abs(bgs[bi][0] - tf):
             bi += 1
         fg, g = _foreground(fr, bgs[bi][1], floor)
+        yield tf, fg, g, fr
+
+
+def keep_foreground(tf: float, fg: np.ndarray, g: np.ndarray, fr: np.ndarray) -> tuple:
+    """One item of foregrounds() kept small, so the low camera's first pass can hand it to watch and its
+    video is decoded once: the mask bit-packed and compressed (about 3 kB), the frame's colours only where
+    the mask is set (watch reads colours only at robot pixels, which are foreground)."""
+    return tf, fg.shape, zlib.compress(np.packbits(fg).tobytes(), 1), g, fr[fg]
+
+
+class _KeptColours:
+    """A kept frame's colours at its foreground pixels, read like the frame: image[ys, xs] -> (n, 3)."""
+
+    def __init__(self, fg: np.ndarray, colours: np.ndarray):
+        self.shape, self._fg, self._c, self._at = fg.shape + (3,), fg, colours, None
+
+    def __getitem__(self, idx) -> np.ndarray:
+        if self._at is None:
+            self._at = np.flatnonzero(self._fg)
+        q = np.asarray(idx[0]) * self.shape[1] + np.asarray(idx[1])
+        i = np.minimum(np.searchsorted(self._at, q), max(len(self._at) - 1, 0))
+        if not len(self._at) or not np.array_equal(self._at[i], q):
+            raise ValueError("colour asked for off the kept foreground")
+        return self._c[i]
+
+
+def kept_foregrounds(kept: list):
+    """keep_foreground's items back as foregrounds() gives them (the frame as _KeptColours)."""
+    for tf, shape, packed, g, colours in kept:
+        fg = np.unpackbits(np.frombuffer(zlib.decompress(packed), np.uint8), count=shape[0] * shape[1])
+        fg = fg.reshape(shape).astype(bool)
+        yield tf, fg, g, _KeptColours(fg, colours)
+
+
+def watch(items, cal: Calibration, bgs: list, fused, robot_r: float, robot_h: float, camera: str,
+          lag_s: float, offset_s: float) -> Witness:
+    """Measure both robots in every frame of a low camera. items yields (file time, robot pixels, light
+    gain, frame) as foregrounds() or kept_foregrounds() give them; bgs are (file time, background) blocks;
+    fused is (t, xy, ok) from fused_floor."""
+    t_f, xy_f, ok_f = fused
+    H, W = bgs[0][1].shape[:2]
+    rays = pixel_rays(cal, H, W)
+    T, seen, zt, zb, sig, wall = [], [], [], [], [], []
+    half = np.asarray(cal.floor_m, float) / 2
+    for tf, fg, g, fr in items:
+        ta = tf - offset_s - lag_s
         normal = bool(np.all(np.abs(g - 1.0) < 0.12))
-        lab = None                      # the frame's colours, worked out only when a robot is measured
         k = int(np.clip(np.searchsorted(t_f, ta), 1, len(t_f) - 1))
         k = k - 1 if abs(t_f[k - 1] - ta) < abs(t_f[k] - ta) else k
         ok, sg, res = np.zeros(2, bool), np.zeros((2, SIG_BINS), np.float32), [None, None]
@@ -255,8 +296,7 @@ def watch(frames, cal: Calibration, bgs: list, fused, robot_r: float, robot_h: f
             z_top[s], z_bot[s] = r_[0], r_[1]
             ok[s] = True
             if normal:
-                lab = cv2.cvtColor(fr, cv2.COLOR_BGR2LAB) if lab is None else lab
-                sg[s] = color_signature(lab, np.c_[r_[2], r_[3]])
+                sg[s] = color_signature(PixelLab(fr), np.c_[r_[2], r_[3]])
         T.append(ta)
         wall.append(np.min(half - np.abs(xy_f[k]), 1) if abs(t_f[k] - ta) <= 1 / 30 else np.full(2, np.nan))
         seen.append(ok)

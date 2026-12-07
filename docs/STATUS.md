@@ -426,6 +426,21 @@ pass, then the witness pass), about 30 s of their stage; the audio analysis (10 
 windows; the high-camera tracking (about 165 s, the critical path) is per-frame Python and OpenCV on
 640x360 frames, with full-frame Lab and HSV conversions where only robot pixels are read.
 
+Then, also identical to the bit (W-11 against main, summary, report and all 967 arrays):
+- Low cameras are decoded once. The first pass keeps each frame's foreground (bit-packed, about 3 kB) and
+  the frame's colours where it is set (about 10 kB); the witness pass reads those (about 100 MB a camera,
+  dropped once the witnesses are in). Low-camera stage 58 s to 16 s. The first pass does the foreground work
+  instead, so with 4 processes (two first passes queued in one) the tracking stage grows a few seconds;
+  with the worker's 6 processes they run beside the high cameras.
+- The weapon tones and speed timelines run on a thread beside the 4K windows (audio stage 11 s to 1 s).
+- Lab only at the pixels read (robot blobs), not the whole frame: OpenCV's 8-bit Lab depends on each
+  pixel's value alone (checked on all 16.7 million colours at every place in a row). HSV stays whole-frame:
+  the smoke count reads every floor pixel.
+W-11, two runs each, 4 processes at below-normal priority beside three worker fights: main 427 and 454 s
+(180/200, 58/59, 141/135, 22/29, 3/4, 11/15, 1/1 s); new 396 and 417 s (186/231, 16/16, 141/119, 32/31, 5/4,
+1/1, 2/2 s). About 34 s a fight on average; tracking and contacts move by 20 to 50 s between runs with the
+worker's load, so read only the low-camera and audio stages as measured savings.
+
 ### 9. Configuration matching (owner's request, 7 Dec; future, not started)
 
 Robots change setup between fights: which weapon, a wedge or forks on the front, and what the wedge is made

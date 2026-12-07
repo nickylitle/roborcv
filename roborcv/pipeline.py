@@ -27,7 +27,8 @@ from .identity import contact_segments, label_runs, reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
 from .track import run_tracker as _run_tracker  # noqa: F401
 from .track import SIG_BINS, RobotTracker, TrackResult, foreground, heading_tracks, median_background, run_tracker
-from .witness import bottom_heights, fused_floor, identity_votes, is_low, launch_evidence, launches, standing_heights
+from .witness import (bottom_heights, foregrounds, fused_floor, identity_votes, is_low, keep_foreground, launch_evidence,
+                      launches, standing_heights)
 
 log = logging.getLogger("roborcv")
 
@@ -598,7 +599,7 @@ class ContactGrab:
         self.shape = (0, 0)
 
     def __call__(self, t: float, o: dict, frame: np.ndarray) -> None:
-        from .track import lab_hist
+        from .track import PixelLab, lab_hist
         self.shape = frame.shape[:2]
         uv = np.where(o["missing"][:, None], np.nan, o["uv"])
         seen = np.isfinite(uv).all(1)
@@ -610,7 +611,7 @@ class ContactGrab:
         fg = o["fg"]
         close = sep < 3.0 * r or o["merged"].any()
         if seen.all() and not close:
-            lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+            lab = PixelLab(frame)
             pix = [_disc_pixels(fg, uv[s], 0.9 * r) for s in range(2)]
             if min(len(p) for p in pix) > 20:
                 self.clean.append((t, uv.copy(), [lab_hist(lab, p) for p in pix]))
@@ -1084,13 +1085,17 @@ def _witness_prep(src: "CameraSource", wc: int, t0: float, t1: float, scale: flo
     cal, _ = check_bump(cal, bgs)
     floor = cal.floor_mask(h, w, -0.10)
     warp = (lambda t, f: stab.warp(t, f)) if stab is not None else (lambda t, f: f)
-    tm, mo, prev = [], [], None
-    for tf, fr in iter_frames(src.path, f0, f1, scale=scale):
-        g = cv2.cvtColor(warp(tf, fr), cv2.COLOR_BGR2GRAY)
+    tm, mo, prev, kept = [], [], None, []
+    # the one decode of this camera: the witness pass later reads the kept foregrounds, not the video
+    for tf, fg, gain, fr in foregrounds(((tf, warp(tf, fr)) for tf, fr in iter_frames(src.path, f0, f1, scale=scale)),
+                                        cal, bgs):
+        g = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY)
         mo.append(float((cv2.absdiff(g, prev)[floor] > 12).mean()) if prev is not None else np.nan)
         tm.append(tf - src.offset_s)
         prev = g
-    return dict(cal=cal, stab=stab, stab_notes=stab_notes, bgs=bgs, f0=f0, f1=f1, t=np.array(tm), motion=np.array(mo))
+        kept.append(keep_foreground(tf, fg, gain, fr))
+    return dict(cal=cal, stab=stab, stab_notes=stab_notes, bgs=bgs, f0=f0, f1=f1, t=np.array(tm), motion=np.array(mo),
+                kept=kept)
 
 
 def _stage1_job(kind: str, args: tuple):
@@ -1105,9 +1110,8 @@ def _witness_job(src: "CameraSource", prep: dict, wc: int, scale: float, anchor_
     the floor motion both cameras see, then measure both robots in every frame."""
     from types import SimpleNamespace
     from .crosscal import video_lag
-    from .witness import scan_lag, watch
+    from .witness import kept_foregrounds, scan_lag, watch
     cal, stab, bgs, f0, f1 = prep["cal"], prep["stab"], prep["bgs"], prep["f0"], prep["f1"]
-    warp = (lambda t, f: stab.warp(t, f)) if stab is not None else (lambda t, f: f)
     cam = src.recording.camera
     lag, _ = video_lag(SimpleNamespace(t=anchor_t, motion=anchor_motion),
                        SimpleNamespace(t=prep["t"], motion=prep["motion"]))
@@ -1121,13 +1125,24 @@ def _witness_job(src: "CameraSource", prep: dict, wc: int, scale: float, anchor_
         lag, _ = scan_lag(samples, cal, bgs, fused, ROBOT_RADIUS_M[wc], robot_h, src.offset_s)
         note = (f"video runs {lag:+.2f} s against the anchor (from where the robots are found; the floor "
                 f"motion does not line up)") if np.isfinite(lag) else             "video sync with the high cameras not measurable, clocks taken as given"
-    wit = watch(((tf, warp(tf, fr)) for tf, fr in iter_frames(src.path, f0, f1, scale=scale)), cal, bgs, fused,
+    wit = watch(kept_foregrounds(prep["kept"]), cal, bgs, fused,
                 ROBOT_RADIUS_M[wc], robot_h, cam,
                 lag if np.isfinite(lag) else 0.0, src.offset_s)
     wit.notes += [f"{cam}: {n}" for n in prep["stab_notes"]]
     wit.notes.append(f"{cam}: low camera, witness only; {note}; each robot measured in "
                      f"{wit.seen[:, 0].mean():.0%} / {wit.seen[:, 1].mean():.0%} of frames")
     return wit
+
+
+def _weapon_analysis(audio_job, audio_source: str, off: float, hit_ts: list[float], t_to: float):
+    """Step 4's weapon tones and weapon speed timelines (process_fight runs it on a thread): the audio, as
+    read beside the tracking (read again if that failed, as step 4 does), its tones, and the analysis."""
+    try:
+        sr, x, ta = audio_job.result()
+    except Exception:  # noqa: BLE001
+        sr, x, ta = read_audio(audio_source)
+    spec, tones = audio_mod.weapon_tones(x, sr, ta - off)
+    return (sr, x, ta), spec, tones, weapon_mod.analyse(x, sr, ta - off, hit_ts, t_to=t_to)
 
 
 def _fit_job(views, t_hit: float, gap, wc: int, floor_m, floor_sd_m: float, specs, heights, launch, bottoms,
@@ -1488,6 +1503,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                 for seg, v in identity_votes(res, list(out.votes)).items():
                     if v:
                         out.votes[seg].append(v)
+            for _, pr in ready_low:          # the kept foregrounds (about 100 MB a camera) are done with
+                pr.pop("kept", None)
             extra = witness_confirms(out, fused, z_nom)
             out.heights = standing_heights(list(out.witnesses.values()))
             if np.isfinite(out.heights).any():
@@ -1515,13 +1532,23 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             for s_, h in enumerate(hf)))
 
     # 2. hit candidates from the camera with the most clean frames
-    audio = None
+    audio, weapon_job = None, None
     if out.tracks:
         ref = reference_track(out)
         cal = ref.meta["calib"]
         xy = floor_xy(ref, cal, z_nom)
         good = ~ref.missing & ~ref.merged & np.isfinite(xy).all(2) & steady(ref, ref.t)[:, None]
         cands = [c for c in hit_candidates(ref.t, xy, good, ROBOT_RADIUS_M[wc], dv_thresh=1.0) if 0 <= c["t"] <= dur]
+        if audio_source is not None:
+            # step 4's weapon analysis needs only the audio and the hits' times (the candidates', in order):
+            # it runs on a thread beside the 4K windows and contacts, which work in other processes
+            from concurrent.futures import ThreadPoolExecutor
+            a_src = next((x for x in sources if x.path == audio_source), None)
+            hit_ts, a_off = [c["t"] for c in cands], a_src.offset_s if a_src else 0.0
+            ex_ = ThreadPoolExecutor(1)
+            weapon_job = (hit_ts, a_off, ex_.submit(_weapon_analysis, audio_job, audio_source, a_off, hit_ts,
+                                                    (dur or 180.0) + 5.0))
+            ex_.shutdown(wait=False)
         # 3. physics per candidate, from every camera (4K windows when asked, else the coarse track)
         fine_res: dict[str, dict] = {}
         if fine and cands:
@@ -1661,11 +1688,14 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
     if audio_source is not None:
         src = next((x for x in sources if x.path == audio_source), None)
         off = src.offset_s if src else 0.0
-        sr, x, ta = audio or (audio_job.result() if audio_job.exception() is None else read_audio(audio_source))
-        spec, tones = audio_mod.weapon_tones(x, sr, ta - off)
+        if weapon_job is not None and weapon_job[:2] == ([h["t"] for h in out.hits], off):   # as asked of the thread
+            (sr, x, ta), spec, tones, out.weapons = weapon_job[2].result()
+        else:
+            sr, x, ta = audio or (audio_job.result() if audio_job.exception() is None else read_audio(audio_source))
+            spec, tones = audio_mod.weapon_tones(x, sr, ta - off)
+            # weapon speed timelines, the speed each weapon loses at each hit, spin-ups
+            out.weapons = weapon_mod.analyse(x, sr, ta - off, [h["t"] for h in out.hits], t_to=(dur or 180.0) + 5.0)
         out.spectrogram, out.tones = spec, tones
-        # weapon speed timelines, the speed each weapon loses at each hit, spin-ups
-        out.weapons = weapon_mod.analyse(x, sr, ta - off, [h["t"] for h in out.hits], t_to=(dur or 180.0) + 5.0)
         weapon_mod.attach(out.weapons, out.hits)
         if out.tracks and src is not None and src.calib is not None and out.weapons.timelines:
             try:                    # whose tone is whose: evidence from loudness against distance to the mic
