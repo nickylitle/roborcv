@@ -1127,6 +1127,16 @@ def test_heading_turned_to_the_front_learned_from_driving():
     assert hf[0]["ok"] and not hf[1]["ok"]                    # the parked robot never drove: no front
     err = np.angle(np.exp(1j * (tr.theta[~slid, 0] - heading[~slid])))
     assert abs(np.median(err)) < 0.05
+    # upside down for the second half: another template, on its own zero (2.5 rad off), gets its own turn
+    flip = t >= 10
+    th2 = theta.copy()
+    th2[flip, 0] += 1.5
+    tr.theta, tr.look = th2, np.stack([flip.astype(int), np.full(F, -1)], 1)
+    hf = forward_heading(tr, 0.05)
+    assert hf[0]["ok"] and hf[0]["looks"] == 2
+    for side in (~flip, flip):
+        err = np.angle(np.exp(1j * (tr.theta[side & ~slid, 0] - heading[side & ~slid])))
+        assert abs(np.median(err)) < 0.05
 
 
 def test_contact_ends_when_one_robot_is_seen_alone_again():
@@ -1208,3 +1218,45 @@ def test_monte_carlo_velocity_fits_all_draws_at_once_as_one_at_a_time():
         f = _segment_fit(tau[d][m], P[d][m], sig[m])
         assert np.allclose(v[d], f["coef"][1], rtol=1e-8, atol=1e-10)
         assert np.isclose(var[d], f["cov_unit"][1, 1] * max(1.0, f["chi2"] / max(f["dof"], 1)), rtol=1e-8)
+
+
+def test_heading_reads_a_robot_whose_underside_looks_different():
+    """A robot that drives upside down shows a different face: one template fits only one side. With two
+    looks every frame gets a heading, each side on its own constant zero, and the side is reported."""
+    import cv2
+    from roborcv.track import PATCH_N, headings
+    rng = np.random.default_rng(5)
+    c = (PATCH_N - 1) / 2
+
+    def face(top):
+        g = np.zeros((PATCH_N, PATCH_N), np.uint8)
+        cv2.rectangle(g, (12, 16), (36, 32), 120, -1)                       # the body, same outline both ways
+        if top:
+            cv2.rectangle(g, (30, 18), (35, 30), 230, -1)                   # a bright wedge at the front
+            cv2.line(g, (14, 18), (26, 18), 40, 2)                          # a dark stripe along one side
+        else:
+            cv2.circle(g, (17, 24), 3, 240, -1), cv2.circle(g, (25, 28), 2, 30, -1)   # wheels and a hole
+            cv2.line(g, (14, 30), (34, 20), 220, 2)
+        return g
+
+    F = 400
+    true = np.cumsum(rng.normal(0, 0.15, F))
+    up = np.arange(F) >= 240                                                 # flipped for the last 160 frames
+    P = np.zeros((F, PATCH_N, PATCH_N), np.uint8)
+    for i in range(F):
+        M = cv2.getRotationMatrix2D((c, c), -np.degrees(true[i]), 1.0)
+        M[:, 2] += rng.normal(0, 1.0, 2)
+        g = cv2.warpAffine(face(not up[i]), M, (PATCH_N, PATCH_N), flags=cv2.INTER_LINEAR)
+        P[i] = np.where(g > 0, np.clip(g + rng.normal(0, 6, g.shape), 1, 255), 0).astype(np.uint8)
+    th, conf, look = headings(P, looks=2)
+    assert np.mean(look[~up] == look[0]) > 0.95 and np.mean(look[up] != look[0]) > 0.95
+    for side in (~up, up):
+        ok = side & np.isfinite(th)
+        assert ok.sum() > 0.8 * side.sum()
+        err = np.angle(np.exp(1j * (th[ok] - true[ok])))
+        err = np.angle(np.exp(1j * (err - np.angle(np.mean(np.exp(1j * err))))))
+        assert np.degrees(np.std(err)) < 4
+    th1, _ = headings(P)                    # one template reads the other side off its own zero, or not at all
+    ok = np.isfinite(th1)
+    e = np.angle(np.exp(1j * (th1[ok] - true[ok])))
+    assert np.degrees(np.sqrt(-2 * np.log(abs(np.mean(np.exp(1j * e)))))) > 20      # circular spread

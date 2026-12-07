@@ -147,6 +147,10 @@ click exists, first touch agrees with it (13.47 s and 56.05 s: 10 to 27 ms), and
 the window does worse (56.05 s: 0.19 s late), so the rule itself holds; the 70.67 s box sizes are the suspect.
 The next Larg run exports the resolver's per-frame boxes (contact@ in windows.npz) to check this and the
 closest-approach rule above offline (scratch scripts: eval_touch.py, breakpt.py).
+e4 (9af525f) exported them. Gold: 0.46 coverage, 1.13 m/s median error (e2: 0.46, 1.17), so that commit
+changed no result. The closest-approach rule would add 30.15, 40.93 and 51.92 s and move 20.25 to 20.35 s and
+36.74 to 37.10 s; where an audio click exists it agrees with first touch (13.50 s; 31.39 s both 79 ms after the
+click). No evidence yet that it is better: needs clicks or labels on the contacts it changes.
 
 d batch so far: d2 (Buzzzz-Kill v Bigheera) gives the same hits and velocity changes as b2 to the
 digit; that fight had no label swaps, so the relabelling leaves a clean fight alone.
@@ -275,6 +279,24 @@ Weapon falls with the robots together and no video hit are now hits with the wea
 (b1 has 28 hits against 19 in z1). Next: measure their velocity change through the contact
 (`contact.py`), since the video hit finder cannot see inside a contact.
 
+### 7b. Headings of small, fast or invertible robots (Torrent v Blue Cheese, nhrl_may26pro_12lb EX-f998b670)
+
+Torrent (12 lb, about 20 px wide at 720p) had a heading in 18% of Overhead frames. Two causes:
+- **One template per fight.** Its red top and grey underside look nothing alike. `headings(looks=2)` now
+  learns a second template from the frames the first fits worst and keeps it only if it is a different look
+  (it fits the first worse than a typical frame does); each frame takes the better one, `TrackResult.look`
+  says which, and `forward_heading` learns each look's own front turn. Torrent: heading in 47% of frames,
+  moving frames on a consistent heading about 240 to 700. Larg v Supernova labels: Larg's second look is
+  upside down in 96% of the crops labelled so (26% of upright ones); Larg heading on 164 of 220 labelled
+  crops (was 139), 98% within 20 deg (was 95%), upside down 25 crops at 96% within 20 (was 12 at 83%), but
+  its upright look's front turn is now 15 deg off (was 8): fewer frames to learn it from. Supernova, Blue
+  Cheese and the synthetic robots keep one look and are unchanged.
+- **Motion blur at speed.** Coverage falls from 71% below 0.3 m/s to 15% above 2 m/s: at 5 to 25 s Torrent
+  is a smear in its patches and no template can read it. Not solved; a heading from the travel direction
+  while driving fast and straight (front kept from the last read heading) would fill it, for display at
+  least. Scratch tools: dump_patches.py (track one camera, keep the heading patches), eval_heading.py,
+  gold_looks.py.
+
 ### 8. Processing time (about 16 min per 12 lb fight with `--fine --contact`)
 
 Measured 7 Dec on Larg v Supernova (c1: tracking 273 s, low cameras 258 s, 4K windows and hits 431 s).
@@ -319,6 +341,9 @@ Hit fits: the Monte Carlo now fits all draws of a camera in one batched SVD (fra
 zero weight) instead of 2,000 small fits per robot and camera. On e2's windows the whole fight's hit fits went
 from 32.8 s to 4.1 s, with the same intervals within Monte Carlo noise; synthetic validation (30 trials) gives
 dv coverage 0.88 and 0.96, as before.
+e4 (9af525f, sharing the laptop with two tracking runs and the test suite): 221, 58, 115, 26, 60, 13, 14 s;
+508 s. Hit fits read 60 s there; audio clicks take 0.7 s, so the rest is contention or process start-up: recheck
+on a quiet run.
 d4: 272, 115, 98, 9, 66, 9, 7 s; 576 s. d5: 484, 160, 59, 10, 48, 11, 17 s; 789 s. d6: 169, 72, 30, 7, 28,
 7, 0 s; 314 s. d7: 394, 0, 72, 23, 68, 20, 43 s; 620 s. d8: 223, 0, 67, 8, 17, 7, 7 s; 330 s. Tracking (high cameras) is now the bulk everywhere.
 

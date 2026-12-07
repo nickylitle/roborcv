@@ -224,6 +224,8 @@ class TrackResult:
     motion: np.ndarray | None = None    # (F,) share of the floor changing since the last frame (camera sync)
     theta_conf: np.ndarray | None = None  # (F, 2) heading confidence from headings(), 0 where there was no view
     held: np.ndarray | None = None        # (F, 2) lost, but nothing has moved where it vanished: still there
+    look: np.ndarray | None = None        # (F, 2) which of a robot's two heading templates fitted (0, 1; -1 no view):
+                                          # each has its own zero, so each gets its own turn to the front
     meta: dict = field(default_factory=dict)
 
     def save(self, path) -> None:
@@ -236,6 +238,7 @@ class TrackResult:
                             motion=(self.motion if self.motion is not None else np.full(len(self.t), np.nan)).astype(np.float32),
                             theta_conf=(self.theta_conf if self.theta_conf is not None else np.zeros((len(self.t), 2))).astype(np.float32),
                             held=(self.held if self.held is not None else np.zeros((len(self.t), 2), bool)),
+                            look=(self.look if self.look is not None else np.zeros((len(self.t), 2))).astype(np.int8),
                             # t is on the anchor camera's clock: how far this camera's own video runs behind it
                             video_lag_s=float(self.meta.get("video_lag_s", np.nan)),
                             # the turn that put each robot's heading on its front, per frame (nan: relative only)
@@ -251,7 +254,7 @@ class TrackResult:
                  z["house_uv"] if "house_uv" in z else None,
                  z["motion"].astype(float) if "motion" in z else None,
                  z["theta_conf"].astype(float) if "theta_conf" in z else None,
-                 z["held"] if "held" in z else None)
+                 z["held"] if "held" in z else None, z["look"].astype(int) if "look" in z else None)
         if "video_lag_s" in z and np.isfinite(float(z["video_lag_s"])):
             tr.meta["video_lag_s"] = float(z["video_lag_s"])
         tr.meta["heading_front_rad"] = (np.broadcast_to(z["heading_front"].astype(float), (len(tr.t), 2)).copy()
@@ -261,7 +264,7 @@ class TrackResult:
     def swap_slots(self, mask: np.ndarray) -> None:
         """Exchange slot 0 and slot 1 data on the frames in mask (identity correction)."""
         for name in ("uv", "area", "merged", "missing", "theta", "theta_conf", "elong", "footprint", "activity", "app",
-                     "held"):
+                     "held", "look"):
             a = getattr(self, name)
             if a is None:
                 continue
@@ -294,7 +297,7 @@ def _topdown(img: np.ndarray, calib: Calibration, xy: np.ndarray, z: float, half
     return cv2.remap(img, uv[..., 0] - 0.5, uv[..., 1] - 0.5, cv2.INTER_LINEAR)
 
 
-def headings(patch: np.ndarray, n_ang: int = 72, max_shift: int = 5, min_conf: float = 0.1) -> tuple[np.ndarray, np.ndarray]:
+def headings(patch: np.ndarray, n_ang: int = 72, max_shift: int = 5, min_conf: float = 0.1, looks: int = 1):
     """Full-circle heading of one robot in every frame, from its top-down look.
 
     patch (F, n, n) uint8: top-down views centred on the robot, 0 outside its blob and where there is
@@ -309,7 +312,7 @@ def headings(patch: np.ndarray, n_ang: int = 72, max_shift: int = 5, min_conf: f
     theta, conf = np.full(F, np.nan), np.zeros(F)
     idx = np.nonzero(patch.reshape(F, -1).any(1))[0]
     if len(idx) < 12:
-        return theta, conf
+        return (theta, conf, np.full(F, -1)) if looks > 1 else (theta, conf)
     m = patch[idx] > 0
     G = patch[idx].astype(np.float32)
     G = (G - (G * m).sum((1, 2), keepdims=True) / m.sum((1, 2), keepdims=True)) * m
@@ -358,18 +361,40 @@ def headings(patch: np.ndarray, n_ang: int = 72, max_shift: int = 5, min_conf: f
             sh[sl] = np.c_[lag[k % len(win)], lag[k // len(win)]]
         return th % (2 * np.pi), cf, sc, sh
 
-    # template: start from the frame that the others resemble most, then average the better half of a
-    # sample of frames, turned and slid into register, every heading counting the same
+    def learn(sub):
+        # template: start from the frame that the others resemble most, then average the better half of a
+        # sample of frames, turned and slid into register, every heading counting the same
+        few = sub[:: max(1, len(sub) // 150)]
+        T = max((sub[k] for k in np.linspace(0, len(sub) - 1, 6).astype(int)), key=lambda g: np.median(match(few, g)[2]))
+        for _ in range(3):
+            th, _, sc, sh = match(sub, T)
+            b = (th / (2 * np.pi) * 24).astype(int) % 24
+            w = (sc >= np.median(sc)) / np.bincount(b, minlength=24)[b]
+            T = sum(w[i] * turn(turn(sub[i], 0.0, -sh[i]), np.degrees(th[i])) for i in np.nonzero(w)[0])
+        return T
+
     sub = G[:: max(1, len(G) // 1000)]
-    few = sub[:: max(1, len(sub) // 150)]
-    T = max((sub[k] for k in np.linspace(0, len(sub) - 1, 6).astype(int)), key=lambda g: np.median(match(few, g)[2]))
-    for _ in range(3):
-        th, _, sc, sh = match(sub, T)
-        b = (th / (2 * np.pi) * 24).astype(int) % 24
-        w = (sc >= np.median(sc)) / np.bincount(b, minlength=24)[b]
-        T = sum(w[i] * turn(turn(sub[i], 0.0, -sh[i]), np.degrees(th[i])) for i in np.nonzero(w)[0])
-    th, conf[idx], _, _ = match(G, T)
-    theta[idx] = np.where(conf[idx] >= min_conf, th, np.nan)
+    T = learn(sub)
+    th, cf, sc, _ = match(G, T)
+    side = np.zeros(len(G), int)
+    if looks > 1 and len(sub) >= 24:
+        # a robot that drives upside down shows its underside, which the top's template does not fit: a
+        # second template from the half of the frames the first fits worst, each frame taking the better
+        s1 = match(sub, T)[2]
+        T2 = learn(sub[s1 < np.median(s1)])
+        # kept only when it is a different look: if it fits the first template better than a typical frame
+        # does, it is the same top seen blurred or lit differently, and on Larg v Supernova's labels using it
+        # anyway added more wrong headings than right ones
+        if match(T2[None] / (np.linalg.norm(T2) + 1e-9), T)[2][0] < np.median(sc):
+            th2, cf2, sc2, _ = match(G, T2)
+            side = (sc2 > sc).astype(int)
+            th, cf = np.where(side == 1, th2, th), np.where(side == 1, cf2, cf)
+    conf[idx] = cf
+    theta[idx] = np.where(cf >= min_conf, th, np.nan)
+    if looks > 1:
+        look = np.full(F, -1)
+        look[idx] = side
+        return theta, conf, look
     return theta, conf
 
 
@@ -1256,7 +1281,7 @@ def run_tracker(frames: Iterable[tuple[float, np.ndarray]], tracker: RobotTracke
             a[i] = o[key]
         return a
 
-    theta, conf = heading_tracks(rows)
+    theta, conf, look = heading_tracks(rows)
     return TrackResult(
         camera=camera, t=np.array([r[0] for r in rows], float),
         uv=col("uv", (2, 2)), area=col("area", (2,), float, 0.0), merged=col("merged", (2,), bool, False),
@@ -1266,16 +1291,19 @@ def run_tracker(frames: Iterable[tuple[float, np.ndarray]], tracker: RobotTracke
         fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=W, height=H,
         motion=col("motion", (), float, np.nan),
         app=col("app", (2, SIG_BINS), np.float32, 0.0), house_uv=col("house_uv", (2,)),
-        held=col("held", (2,), bool, False))
+        held=col("held", (2,), bool, False), look=look)
 
 
-def heading_tracks(rows: list) -> tuple[np.ndarray, np.ndarray]:
-    """Both robots' headings (F, 2), unwrapped through the frames without one, and their confidence,
-    from the patches in the tracker's per-frame outputs (which are dropped: no pixels are kept)."""
+def heading_tracks(rows: list) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Both robots' headings (F, 2), unwrapped through the frames without one, their confidence, and
+    which of the two looks fitted (headings(looks=2)), from the patches in the tracker's per-frame
+    outputs (which are dropped: no pixels are kept)."""
     P = np.stack([o.pop("patch") for _, o in rows]) if rows else np.zeros((0, 2, PATCH_N, PATCH_N), np.uint8)
-    th, cf = zip(*(headings(P[:, s]) for s in range(2)))
+    if not len(P):
+        return np.zeros((0, 2)), np.zeros((0, 2)), np.zeros((0, 2), int)
+    th, cf, lk = zip(*(headings(P[:, s], looks=2) for s in range(2)))
     th = np.stack(th, 1)
     for s in range(2):
         ok = np.isfinite(th[:, s])
         th[ok, s] = np.unwrap(th[ok, s])
-    return th, np.stack(cf, 1)
+    return th, np.stack(cf, 1), np.stack(lk, 1)

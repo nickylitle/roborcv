@@ -371,7 +371,7 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
             a[i] = o[key]
         return a
 
-    theta, conf = heading_tracks(rows)
+    theta, conf, look = heading_tracks(rows)
     res = TrackResult(camera=src.recording.camera, t=np.array([r[0] for r in rows]), uv=col("uv", (2, 2)),
                       area=col("area", (2,), float, 0.0), merged=col("merged", (2,), bool, False),
                       missing=col("missing", (2,), bool, False), theta=theta, theta_conf=conf,
@@ -379,7 +379,7 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
                       fire_px=col("fire_px", (), float, 0.0), smoke_px=col("smoke_px", (), float, 0.0),
                       fire_xy=col("fire_xy", (2,)), n_other=col("n_other", (), float, 0.0), width=w, height=h,
                       app=col("app", (2, SIG_BINS), np.float32, 0.0), house_uv=col("house_uv", (2,)),
-                      motion=col("motion", (), float, np.nan), held=col("held", (2,), bool, False))
+                      motion=col("motion", (), float, np.nan), held=col("held", (2,), bool, False), look=look)
     from . import media
     res.meta = dict(scale=scale, calib=cal_s, bgs=bgs, bump=bump, decoder=media.DECODER["used"], stab=stab,
                     stab_notes=stab_notes, own_bgs=own,
@@ -819,10 +819,11 @@ def forward_heading(tr: TrackResult, z: float, min_speed: float = 0.8, span_s: f
     travel-minus-heading angle over the fight, not its mean: a robot knocked sideways, sliding or crabbing on
     a damaged drive spreads that angle widely (Larg v Supernova: the mean put Larg's front 14 degrees off,
     the peak 5, against 139 hand-labelled frames). The half second after a jump in velocity (a hit) is left
-    out. One turn holds for the whole fight: against the labels, both robots' template offsets held within
-    a few degrees through Larg's four flips (a left-right symmetric robot looks the same upside down) and
-    Supernova's 40 s upside down. Without a clear peak (chance would give one as high in under 1% of fights)
-    or a clear front, the heading stays relative: turns and spin rates only, no front.
+    out. One turn per look template holds for the whole fight: against the labels, both robots' template
+    offsets held within a few degrees through Larg's four flips (a left-right symmetric robot looks the same
+    upside down) and Supernova's 40 s upside down; a robot whose underside looks different gets a second
+    template (headings(looks=2)) and that its own turn. Without a clear peak (chance would give one as high
+    in under 1% of fights) or a clear front, the heading stays relative: turns and spin rates only, no front.
     Sets tr.meta["heading_front_rad"] (F, 2): the turn applied, nan where the front is unknown."""
     F = len(tr.t)
     turn_f = np.full((F, 2), np.nan)
@@ -852,29 +853,42 @@ def forward_heading(tr: TrackResult, z: float, min_speed: float = 0.8, span_s: f
         straight = np.linalg.norm(xy[i, s] - 0.5 * (xy[a, s] + xy[b, s]), axis=1) < 0.25 * chord + 0.02
         use = (clean[a, s] & clean[b, s] & clean[i, s] & np.isfinite(tr.theta[i, s]) & (t[b] - t[a] < 3 * k * dt)
                & (sp[i] > min_speed) & straight & ~slide[i])
-        idx = i[use]
-        n = len(idx)
-        out[s]["n"] = n
-        if n < 30:
-            continue
-        d = np.arctan2(v[idx, 1], v[idx, 0]) - tr.theta[idx, s]
-        dens = np.exp(8.0 * np.cos(2 * (d[:, None] - grid[None]))).sum(0)
-        phi, peak = float(grid[int(np.argmax(dens))]), float(dens.max() / dens.mean())
-        out[s]["peak"] = peak
-        if peak < 1 + 7 / np.sqrt(n):              # no clearer than chance: the axis is not known
-            continue
-        o = xy[idx, 1 - s] - xy[idx, s]
-        dist = np.linalg.norm(o, axis=1)
-        attack = np.isfinite(dist) & (dist < 1.5) & ((v[idx] * o).sum(1) > 0.7 * sp[idx] * dist)
-        basis = attack if attack.sum() >= 10 else np.ones(n, bool)
-        frac = float((np.cos(d[basis] - phi) > 0).mean())
-        out[s].update(front=max(frac, 1 - frac), front_from="driving at the other robot" if attack.sum() >= 10 else "driving")
-        if max(frac, 1 - frac) < FRONT_SURE:        # drove both ways about equally: the axis, not the front
-            continue
-        turn = phi + (0.0 if frac >= 0.5 else np.pi)
-        turn_f[:, s] = turn
-        tr.theta[:, s] += turn
-        out[s].update(ok=True, turn_deg=float(np.degrees(turn) % 360))
+        # each look template (top, underside) has its own zero, so each gets its own turn to the front
+        lk = tr.look[:, s] if tr.look is not None else np.zeros(F, int)
+        per = []
+        for look in (0, 1):
+            r = dict(ok=False, n=0)
+            per.append(r)
+            idx = i[use & (lk[i] == look)]
+            n = r["n"] = len(idx)
+            if n < 30:
+                continue
+            d = np.arctan2(v[idx, 1], v[idx, 0]) - tr.theta[idx, s]
+            dens = np.exp(8.0 * np.cos(2 * (d[:, None] - grid[None]))).sum(0)
+            phi, peak = float(grid[int(np.argmax(dens))]), float(dens.max() / dens.mean())
+            r["peak"] = peak
+            if peak < 1 + 7 / np.sqrt(n):              # no clearer than chance: the axis is not known
+                continue
+            o = xy[idx, 1 - s] - xy[idx, s]
+            dist = np.linalg.norm(o, axis=1)
+            attack = np.isfinite(dist) & (dist < 1.5) & ((v[idx] * o).sum(1) > 0.7 * sp[idx] * dist)
+            basis = attack if attack.sum() >= 10 else np.ones(n, bool)
+            frac = float((np.cos(d[basis] - phi) > 0).mean())
+            r.update(front=max(frac, 1 - frac), front_from="driving at the other robot" if attack.sum() >= 10 else "driving")
+            if max(frac, 1 - frac) < FRONT_SURE:        # drove both ways about equally: the axis, not the front
+                continue
+            turn = phi + (0.0 if frac >= 0.5 else np.pi)
+            turn_f[lk == look, s] = turn
+            tr.theta[lk == look, s] += turn
+            r.update(ok=True, turn_deg=float(np.degrees(turn) % 360))
+        # a look left on its own zero cannot be mixed with the other: its headings are dropped, unless
+        # neither look found its front, when the look seen more stays relative
+        keep = [r["ok"] for r in per] if any(r["ok"] for r in per) else \
+            [look == int(np.argmax(np.bincount(np.maximum(lk, 0), minlength=2))) for look in (0, 1)]
+        for look in (0, 1):
+            if not keep[look]:
+                tr.theta[lk == look, s] = np.nan
+        out[s] = dict(max(per, key=lambda r: (r["ok"], r["n"])), looks=sum(r["ok"] for r in per))
     return out
 
 
