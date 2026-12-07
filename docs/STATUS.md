@@ -417,6 +417,12 @@ result decides it.
     tone count): 60 tones owned at p > 0.9, 188 given a weapon. The
     validation stays in `roborcv_data/stats/discover_tone_owners.py`, which now imports the package.
   - Open: parallel tempering for the chains; per-tone shape (spin-up time, harmonics) as extra evidence.
+  - The local stats now read the joint fit, not the old rule (8 Dec): `roborcv_data/stats/owner_tables.py`
+    builds the per-robot weapon table and the per-fight owners from the `weapon_owners` table, and
+    `refresh.py` runs it in place of `weapon_owners.py`. Five refits are queued through the batch
+    (`r1l-owners`, `r4-owners`, `s-owners`, `sl-owners`, `zz-owners`). At 446 fights: 47 tones owned at
+    p > 0.9, 271 given a weapon, 102 robots. Speeds per family are still too thin and octave-confused
+    to design from (a hammer reads 25,900 rpm-equivalent).
 
 ### 5. Weapon tones split by an octave
 
@@ -801,7 +807,8 @@ own keys and are not covered). Two changes did it:
 Still not calibrated: apr26, may26, may26pro (the floor's far edge sits on the image's top border, so
 two edges or fewer) and dec26pro. That is 122 decided fights. Also committed from the same runs:
 Cage 1 Ceiling at dec26pro (usual mount, rms 1.42) and at oct25 (rms 1.99, fitted before the 1.5 px
-limit; eye check good, so kept).
+limit; eye check good, so kept). Queued 8 Dec ahead of the 2024 batch: 188 of these Cage 2 fights (`q2*`,
+`q2b*`; the mar26 main event's id is `nhrl_mar26_3lb_`) and 43 jun26 and oct26 Cage 5 fights (`q3*`).
 
 ### 13. Data from 2024 to mid 2025 (8 Dec)
 
