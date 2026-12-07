@@ -296,8 +296,10 @@ result decides it.
   because extra folds make chance matches).
   Only rpm tones the rpm job calls "this robot's weapon" are used now: 7 robots' results say
   "attribution uncertain" (Anubis, Bigheera, KaZaA Lite, Larg, Supernova, Tomahawk, Torrent), and the
-  first pass's Anubis and Torrent owners came from those. With that: 10 of 32 tones owned (Banguela,
-  Grim Ripper x4, Gored, Infrared, MegatRON x2, Grandeur). KaZaA Lite's uncertain tone is its
+  first pass's Anubis and Torrent owners came from those. After all 17 new rpm jobs (23 robots with a
+  confident tone, 14 uncertain): 12 of 32 tones owned, among them Maximizer's (energy lost per hit median
+  6% over 12 hits, 4 hits over 30%; spin-up to 90% median 2.2 s). Speeds per robot:
+  `roborcv_data/stats/weapon_speeds.py`. KaZaA Lite's uncertain tone is its
   opponents' (scattered between fights), which supports the flamethrower rule.
 - Harmonic folds make chance matches common: with x1, x2, /2, x3/2 and x2/3 at +-6%, a random tone
   matches about 40% of the time. Keep the folds to octaves and the tolerance tight.
