@@ -149,6 +149,42 @@ def pooled_samples(con: sqlite3.Connection, name: str, robot: str | None = None,
     return [samples_from_blob(r[0]) for r in con.execute(sql, args)]
 
 
+def read_owner_probs(path: str | Path) -> dict:
+    """Owner probabilities of weapon tones from a CSV with columns fight_id, weapon, robot, p (one row
+    per tone and candidate robot; robot as in fights.slot0_clean). Returns {(fight_id, weapon): {robot: p}}."""
+    import csv
+    out: dict = {}
+    with open(path, newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            out.setdefault((r["fight_id"], r["weapon"]), {})[r["robot"]] = float(r["p"])
+    return out
+
+
+def pooled_weapon(con: sqlite3.Connection, owner_p: dict, min_p: float = 0.9,
+                  weight_class: int | None = None) -> dict:
+    """Weapon numbers per robot from the tones it owns with probability at least min_p (owner_p as from
+    read_owner_probs). Energy lost per hit leaves out unresolved drops (upper limits). Returns
+    {robot: dict(ke_lost_fraction=[(p50, owner p)], spinup_t90_s=[(p50, owner p)])}."""
+    wc = {r[0]: r[1] for r in con.execute("SELECT fight_id, weight_class FROM fights")}
+    out: dict = {}
+
+    def add(fid, label, key, value):
+        if value is None or (weight_class and wc.get(fid) != int(weight_class)):
+            return
+        for robot, p in owner_p.get((fid, label), {}).items():
+            if p >= min_p:
+                d = out.setdefault(robot, dict(ke_lost_fraction=[], spinup_t90_s=[]))
+                d[key].append((float(value), float(p)))
+
+    for fid, name, p50, notes in con.execute(
+            "SELECT fight_id, name, p50, notes FROM quantities WHERE name LIKE 'weapon_%.ke_lost_fraction'"):
+        if "unresolved" not in (notes or ""):
+            add(fid, name.split(".")[0][len("weapon_"):], "ke_lost_fraction", p50)
+    for fid, label, t90 in con.execute("SELECT fight_id, label, t90_p50 FROM spinups"):
+        add(fid, label, "spinup_t90_s", t90)
+    return out
+
+
 def event_rates(con: sqlite3.Connection, kind: str, min_p: float = 0.5, weight_class: int | None = None):
     """Per robot: fights with a qualifying event / fights processed."""
     sql = "SELECT fight_id, slot0_clean, slot1_clean FROM fights"
