@@ -311,6 +311,33 @@ and a camera's own corner never is. Fix: allow one unseen corner when the rest p
 (a known 2.44 m square), relying on the focal, lens and height priors. Check the fit on the overlay,
 then commit `calibrations/nhrl_dec25_cage2/*.yaml` and the marks.
 
+**No-mark route (8 Dec, branch of agent a0c2a84).** `calibrate-auto` now fits a low camera from the
+floor print when a high camera of the same fight fitted first (`camera.calibrate_from_print`): the
+print seen top-down through the Overhead is matched (SIFT) to the low view, the pose fitted to the
+matches and refined by turning the low view top-down and matching again, then the floor edges added
+(the innermost strong edge, so the skirt's top or outer face is not taken). The four quarter turns are
+scored by how well the print agrees (`print_agreement`), because the corner logos repeat. A low
+camera's ordinary edge fit must also agree with the print (0.5 or more), which rejects fits on the
+skirt's outer face (jun26 and oct26 Cage 2 SW) and a quarter-turned one (sep26pro Cage 8 Blue).
+Checked by eye and committed: Cage 2 NE and SW at jun26 and oct26, NE at nov26pro, Blue at feb26;
+Cage 1 Blue, NE, Red at dec26pro; Blue, Red, SW at apr26; Blue, SW at oct25; Cage 8 Blue, Red, SW.
+**The checked apr26 Cage 1 NE was wrong** and is replaced: its outline sits on the floor edges, but
+seen top-down its print is about 0.5 m off and turned against the Overhead's (agreement 0.19; the new
+fit 0.75, camera 0.19 m higher). An outline check cannot see this for a low camera: check the print
+too (`print_agreement`, or the top-down picture through both calibrations). The marked low Cage 1
+fits of other events score 0.0 to 0.6 against their Overhead on a different fight's frames, where the
+cameras may have turned; worth checking on their own fights.
+Still open:
+- **Floor-level cameras (Blue/Red at about 0.14 m).** The print matches, but `plausible_camera` wants
+  0.15 m or more, so most are rejected; where one passes (jun26 Cage 2 Blue) the near floor edges are
+  20 to 40 px off. They need their own height floor and a better near-field model before they help.
+- **dec25 Cage 2 and 6 low cameras** (the reference fights): the print gives too few matches.
+- Near-field residual: the low corner cameras' near edges can sit 10 to 20 px inside the floor at the
+  image corners (jun26 SW, oct25 SW). Far field is within a few pixels.
+- Accepted edge fits with no high camera to check them can still be wrong: may26 Cage 2 SW and
+  may26pro Cage 2 NE (both outside the floor on one side), nov26pro Cage 2 SW (left edge on the
+  skirt's outer face; agreement passed). Not committed.
+
 ### 4. Whose weapon is each tone
 
 Each fight's weapon tones are labelled A and B; the owner is not resolved, so speed lost per hit and
@@ -754,6 +781,27 @@ dropped. The first pass is unchanged, so every fit that worked is the same fit. 
 [2.32, -0.02, 2.38], rms 0.37 px, overlap 0.99. Neither is in `calibrations/` yet: check the overlays
 first. The second pass is not for low cameras: it accepted a wrong sep26pro SW fit (left edge on the
 skirt's outer face). The low oct25 and Cage 8 cameras still fail.
+
+**3 lb Cage 2 Overheads at the 2026 events (8 Dec).** Committed after an eye
+check: jun26, oct26, feb26, mar26 (`nhrl_mar26_3lb__cage2`), nov26pro. That makes 199 decided Cage 2
+fights processable (jun26 41, oct26 40, feb26 44, mar26 44, nov26pro 30; the xp side events have their
+own keys and are not covered). Two changes did it:
+- **Pooled mount gate.** A high camera with fewer than two checked fits of its own uses the same camera
+  of the other cages of its size (`cli.mount_calibrations`): the 3 lb Cage 2, 5 and 6 Overheads sit on
+  the same mount. This rejected the wrong jun26 t=1s fit ([-0.01, -0.77, 1.11]) that the old code
+  accepted, and the uneven-light pass then gives the right one ([1.01, -0.01, 1.10], rms 0.97 px).
+  Same at jun26 Cage 5: the old median fit ([1.14, 0.68, 0.94], corners misnamed) is rejected and the
+  t=1s fit ([1.22, -0.06, 1.27]) is right; committed.
+- **Usual-mount pass** (`camera.calibrate_from_mount`), last for a high camera: each checked fit of the
+  mount is turned onto this view and re-fitted to its edges, with the focal prior centred on that
+  fit's focal length. For views whose floor colour runs into the glass. oct26 [1.00, 0.02, 1.07]
+  rms 1.17 px; nov26pro [0.99, 0.00, 1.07] rms 1.02 px. Fits above 1.5 px are refused: dec26pro gave
+  2.29 px with its far edge 45 px inside the floor. With three edges the position along the side
+  edges rests on the focal prior (dec25: up to 0.17 m on the floor against the marked fit).
+Still not calibrated: apr26, may26, may26pro (the floor's far edge sits on the image's top border, so
+two edges or fewer) and dec26pro. That is 122 decided fights. Also committed from the same runs:
+Cage 1 Ceiling at dec26pro (usual mount, rms 1.42) and at oct25 (rms 1.99, fitted before the 1.5 px
+limit; eye check good, so kept).
 
 ### 13. Data from 2024 to mid 2025 (8 Dec)
 

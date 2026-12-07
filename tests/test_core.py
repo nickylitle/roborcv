@@ -1496,6 +1496,118 @@ def test_auto_calibration_copes_with_uneven_light_a_logo_under_the_seed_and_a_ho
     assert np.abs(cal.to_image(X) - true.to_image(X)).max() < 3.0
 
 
+def _look_at(C, target, f_over_w=0.414, W=640, H=360, floor_m=(2.4384, 2.4384), camera="Cage-2-SW-High"):
+    from roborcv.camera import Calibration, rotation_to_rvec
+    C = np.asarray(C, float)
+    fwd = (np.asarray(target, float) - C) / np.linalg.norm(np.asarray(target, float) - C)
+    right = np.cross(fwd, [0.0, 0.0, 1.0])
+    right /= np.linalg.norm(right)
+    R = np.array([right, np.cross(fwd, right), fwd])
+    th = np.r_[f_over_w * W, -0.045, 0.015, rotation_to_rvec(R), -R @ C]
+    return Calibration(camera, "2", W, H, th, np.eye(9) * 1e-6, floor_m, 1.0, 10)
+
+
+def _render_print(cal, top, skirt_top=220):
+    """A camera's view of a cage floor whose print is `top` (a floor_image-style top-down picture). Past
+    the floor: the skirt's dark inner face (4 cm), its top (11 cm; light by default, a stronger edge
+    than the floor's own), then dark glass."""
+    from roborcv.camera import rodrigues
+    H, W = cal.height, cal.width
+    n = top.shape[0]
+    L, Wf = cal.floor_m
+    ys, xs = np.mgrid[0:H, 0:W]
+    P = backproject(cal.theta, np.c_[xs.ravel() + 0.5, ys.ravel() + 0.5], 0.0, cal.cx, cal.cy)
+    ahead = P @ rodrigues(cal.theta[3:6])[2] + cal.theta[8] > 0
+    out_by = np.maximum(np.abs(P[:, 0]) - L / 2, np.abs(P[:, 1]) - Wf / 2)
+    img = np.full((H * W, 3), 30, np.uint8)
+    img[ahead & (out_by > 0) & (out_by < 0.04)] = 15
+    img[ahead & (out_by >= 0.04) & (out_by < 0.15)] = skirt_top
+    on = ahead & (out_by <= 0)
+    j = np.clip(((P[on, 0] + L / 2) / L * n).astype(int), 0, n - 1)
+    i = np.clip(((Wf / 2 - P[on, 1]) / Wf * n).astype(int), 0, n - 1)
+    img[on] = top[i, j]
+    return cv2.GaussianBlur(img.reshape(H, W, 3), (0, 0), 0.8)
+
+
+def _synthetic_print(n=800, seed=3):
+    """Grey floor with pink and cyan corner zones and scattered logos (coloured shapes and white text)."""
+    rng = np.random.default_rng(seed)
+    top = np.full((n, n, 3), (140, 135, 130), np.uint8)
+    cv2.fillPoly(top, [np.array([[0, n], [0, n - 220], [220, n]], np.int32)], (180, 60, 255))     # pink, c0
+    cv2.fillPoly(top, [np.array([[n, 0], [n - 220, 0], [n, 220]], np.int32)], (220, 200, 60))     # cyan, c2
+    for _ in range(40):
+        c = tuple(int(v) for v in rng.integers(40, n - 40, 2))
+        col = tuple(int(v) for v in rng.integers(0, 255, 3))
+        if rng.random() < 0.5:
+            cv2.ellipse(top, c, tuple(int(v) for v in rng.integers(8, 40, 2)), float(rng.uniform(0, 180)), 0, 360, col, -1)
+        else:
+            cv2.putText(top, "NHRL"[: int(rng.integers(2, 5))], c, cv2.FONT_HERSHEY_SIMPLEX, float(rng.uniform(1, 2.5)),
+                        (240, 240, 240), int(rng.integers(3, 7)))
+    return top
+
+
+def test_low_camera_calibrates_from_the_floor_print_through_the_overhead():
+    # a low corner camera's floor edges can land on the skirt's top (nhrl_jun26 Cage 2 SW-High: camera put
+    # 0.45 m off); the floor print, seen by both it and the Overhead, says where it really is
+    from roborcv.camera import calibrate_from_print, floor_image, print_agreement, rotate_world
+    top = _synthetic_print()
+    over = _look_at([1.1, 0.0, 1.15], [-0.4, 0.0, 0.0], W=1280, H=720, camera="Cage-2-Overhead-High")
+    low = _look_at([1.30, -1.32, 0.5], [-0.3, 0.4, 0.0], W=1280, H=720)
+    ref_img, img = _render_print(over, top), _render_print(low, top)
+    cal, info = calibrate_from_print(img, low.camera, over, ref_img)
+    assert cal is not None, info
+    assert np.linalg.norm(cal.center - low.center) < 0.08, (cal.center, low.center)
+    X = np.c_[np.random.default_rng(0).uniform(-1.2, 1.0, (50, 2)), np.zeros(50)]
+    assert np.median(np.linalg.norm(cal.to_image(X) - low.to_image(X), axis=1)) < 2.0
+    ref_top = floor_image(over, ref_img)
+    assert print_agreement(rotate_world(low, 1), img, *ref_top) < print_agreement(low, img, *ref_top) - 0.3
+
+
+def test_inner_floor_edge_is_found_past_a_stronger_skirt_top():
+    from roborcv.camera import _inner_edge_points
+    low = _look_at([1.30, -1.32, 0.5], [-0.3, 0.4, 0.0])
+    img = _render_print(low, np.full((800, 800, 3), 140, np.uint8))
+    pts = _inner_edge_points(img, low, search_px=30)
+    for p in pts[:2]:            # the two edges by the camera's corner, where the skirt is drawn wide enough
+        assert len(p) >= 8
+        P = low.to_floor(p)
+        out_by = np.maximum(np.abs(P[:, 0]), np.abs(P[:, 1])) - 1.2192
+        assert np.median(np.abs(out_by)) < 0.02, np.median(out_by)
+
+
+def test_a_view_whose_floor_runs_into_the_glass_is_fitted_from_its_usual_mount(tmp_path):
+    # nhrl_oct26 Cage 2 Overhead: the floor colour runs into the glass on one side, so the floor region
+    # finds two edges; checked fits of the same mount, turned and re-fitted to the edges, find it.
+    # Cage 5's Overhead has one checked fit of its own, so it borrows the other 3 lb cages' Overheads
+    from roborcv.camera import calibrate_from_mount
+    from roborcv.cli import mount_calibrations, usual_camera_center
+    import shutil
+    from roborcv.cli import REPO_CALIB_DIR
+    small = (2.4384, 2.4384)
+    root = tmp_path / "calibrations"        # a fixed set, so later checked fits do not change the test
+    for key, cam in (("nhrl_dec25_cage2", "Cage-2"), ("nhrl_dec25_cage6", "Cage-6"), ("nhrl_jun26_cage6", "Cage-6"),
+                     ("nhrl_oct26_cage5", "Cage-5"), ("nhrl_oct26_cage6", "Cage-6"), ("nhrl_dec25_cage2", "Cage-2")):
+        (root / key).mkdir(parents=True, exist_ok=True)
+        for f in (REPO_CALIB_DIR / key).glob(f"{cam}-*.yaml"):
+            shutil.copy(f, root / key / f.name)
+    starts = mount_calibrations("Cage-5-Overhead-High", "nhrl_jun26_cage5", root=root, floor_m=small)
+    assert {"nhrl_dec25_cage2", "nhrl_dec25_cage6", "nhrl_oct26_cage5"} <= {k for k, _ in starts}
+    usual = usual_camera_center("Cage-5-Overhead-High", "nhrl_jun26_cage5", root=root, floor_m=small)
+    assert np.linalg.norm(usual - [1.1, 0.0, 1.17]) < 0.15
+    assert usual_camera_center("Cage-5-Overhead-High", "nhrl_jun26_cage5", root=root) is None   # pooled only with the cage's size
+    assert mount_calibrations("Cage-5-Blue-High", root=root, floor_m=small) == []  # low cameras are not pooled
+    starts = [s for s in starts if s[0] in ("nhrl_dec25_cage2", "nhrl_dec25_cage6", "nhrl_jun26_cage6",
+                                            "nhrl_oct26_cage5", "nhrl_oct26_cage6")]    # keeps the test short
+    true = _look_at([0.98, 0.03, 1.06], [-0.5, 0.0, 0.0], f_over_w=0.42, W=1280, H=720, camera="Cage-5-Overhead-High")
+    # a dark skirt: this pass snaps to the strongest edge near the start, so a light skirt top pulls it
+    img = _render_print(true, np.full((800, 800, 3), (140, 135, 130), np.uint8), skirt_top=15)
+    cal, info = calibrate_from_mount(img, true.camera, starts)
+    assert cal is not None, info
+    # three edges leave the position along the two side edges to the focal prior: about 0.1 m
+    assert np.linalg.norm(cal.center - true.center) < 0.15
+    far = np.array([[-1.2192, -1.2192, 0], [-1.2192, 1.2192, 0]])   # where the seen edges meet
+    assert np.abs(cal.to_image(far) - true.to_image(far)).max() < 4.0
+
 def test_background_median_matches_numpy():
     """The 8-bit sorted median gives the same backgrounds as numpy's median and nanmedian in floats,
     with ties at 255, odd and even counts, and pixels excluded in every frame (plain median there)."""
