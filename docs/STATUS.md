@@ -151,6 +151,12 @@ e4 (9af525f) exported them. Gold: 0.46 coverage, 1.13 m/s median error (e2: 0.46
 changed no result. The closest-approach rule would add 30.15, 40.93 and 51.92 s and move 20.25 to 20.35 s and
 36.74 to 37.10 s; where an audio click exists it agrees with first touch (13.50 s; 31.39 s both 79 ms after the
 click). No evidence yet that it is better: needs clicks or labels on the contacts it changes.
+The 70.79 s miss is not the boxes' size: the robots really touch at 70.70 s and stay touching until
+70.87 s, with the weapon exchange inside. The hit's "after" segment starts at first touch, so it fits
+frames still in contact. Across e4's contacts the robots stay touching 0.13 to 0.24 s after first touch in
+7 of 11 (17 sure in-contact frames inside the "after" segment at 20.25 s, 14 at 36.74 s). Proposed (core,
+for the owner): impact time stays at first touch, but the "after" fit starts when the boxes are apart again,
+so the velocity change covers the whole exchange.
 
 d batch so far: d2 (Buzzzz-Kill v Bigheera) gives the same hits and velocity changes as b2 to the
 digit; that fight had no label swaps, so the relabelling leaves a clean fight alone.
