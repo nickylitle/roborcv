@@ -146,6 +146,7 @@ def cmd_process(a, s):
         f.unlink()                                  # a re-run replaces this fight's earlier tracks
     for cam, tr in res.tracks.items():
         tr.save(s.tracks_dir / f"{a.tournament}__{a.game}__{cam}.npz")
+    save_windows(s.tracks_dir / f"{a.tournament}__{a.game}__windows.npz", res)
     for cam, w in res.witnesses.items():          # low cameras: heights per frame (no video kept)
         np.savez_compressed(s.tracks_dir / f"{a.tournament}__{a.game}__{cam}_witness.npz", t=w.t, seen=w.seen,
                             z_top=w.z_top, z_bot=w.z_bot, lag_s=w.lag_s)
@@ -200,6 +201,24 @@ def cmd_clip(a, s):
             total += dst.stat().st_size
             print(f"{name}  {dst.stat().st_size / 1e6:.1f} MB")
     print(f"done: {total / 1e6:.0f} MB in {out}")
+
+
+def save_windows(path: Path, res) -> None:
+    """What each hit was fitted from, for checking it later without the video: the contact gap and every
+    camera's window of both robots (frame times, pixel centroids, usable frames, the image size). Keys are
+    "<t>.gap" and "<t>.<camera>.t / .uv / .good / .wh", t the hit time to the millisecond."""
+    arrs = {}
+    for h in res.hits:
+        if "views" not in h:
+            continue
+        k = f"{h['t']:.3f}"
+        arrs[f"{k}.gap"] = np.asarray(h["result"].gap, float)
+        for a, b in zip(*h["views"]):          # each camera's two robots
+            c = f"{k}.{a.camera}"
+            arrs[f"{c}.t"], arrs[f"{c}.uv"] = a.t, np.stack([a.uv, b.uv], 1)
+            arrs[f"{c}.good"], arrs[f"{c}.wh"] = np.stack([a.good, b.good], 1), np.array([a.calib.width, a.calib.height])
+    if arrs:
+        np.savez_compressed(path, **arrs)
 
 
 def export_fight(s, tournament: str, game: str, out: Path, res=None) -> None:

@@ -1440,7 +1440,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                 flags.append(f"robot names uncertain here: {100 * p_id:.0f}% chance they are swapped")
             elif not np.isfinite(p_id):
                 flags.append("robot names not checked by colour here")
-            out.hits.append(dict(t=c["t"], coarse_dv=c["dv"], result=hr, contact_s=contact_s, identity_p=p_id))
+            out.hits.append(dict(t=c["t"], coarse_dv=c["dv"], result=hr, contact_s=contact_s, identity_p=p_id,
+                                 views=views))
         out.notes.append("hit physics from 4K windows (true timestamps)" if fine else
                          "hit physics from 720p proxies (constant-rate timestamps); run with --fine for 4K windows")
 
