@@ -266,6 +266,23 @@ Evidence so far: Buzzzz-Kill's tone across 4 other fights is 101 Hz [99, 103] (6
 per turn), but its fight with Bigheera has tones at 131 and 170 Hz. Neither matches, so Bigheera's
 result decides it.
 
+7 to 8 Dec (owner asked to match tones):
+- **Loudness, retried with a joint fit** (each tone's level against both robots' -20 log10(distance to the
+  microphone) at once, 1 s block bootstrap): decisive in some fights, wrong in others. Against the r3 rpm
+  tones: right for Synthesis 30 v Banguela (304 Hz is Banguela's), wrong for Anubis v Red Panda 451 Hz
+  and Pinevictus v Silent Spring 200 Hz; several fights give strongly negative weights, which is not
+  physical (the phone's gain control, and noisy robots near the mic). Doppler is not visible in the tone
+  tracks. It is now computed in every fight as **evidence only** (`weapon.loudness_evidence`, a note per
+  weapon, `weapons[].loudness` in summary.json), never as the owner. `roborcv_data/stats/tone_owners.py`
+  scores it on fights where only one robot has a spinner (its tone is known) once enough have run.
+- **Matching to rpm tones** (the plan above) is in `roborcv_data/stats/weapon_owners.py`: a fight tone
+  is owned when exactly one robot's rpm tone matches (x1, x2, /2, 5% beyond its interval). First pass: 4
+  of 29 tones owned (Banguela 304 Hz, Anubis 400 and 202 Hz, Torrent 228 Hz). Many fight tones match
+  neither robot (Larg's rpm tone is 77 Hz, its fight with Supernova has 146 and 203 Hz). rpm jobs for
+  Grim Ripper (12lb), Maximizer, Robo-Cat, Infrared and Grandeur were queued 8 Dec (`m-rpm-*`).
+- Harmonic folds make chance matches common: with x1, x2, /2, x3/2 and x2/3 at +-6%, a random tone
+  matches about 40% of the time. Keep the folds to octaves and the tolerance tight.
+
 ### 5. Weapon tones split by an octave
 
 Anubis v Red Panda: tone A at 399.8 Hz and B at 201.4 Hz are never heard together. Synthesis 30 v
