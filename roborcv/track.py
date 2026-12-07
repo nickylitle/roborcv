@@ -29,21 +29,25 @@ def median_background(frames: list[np.ndarray], exclude: list[np.ndarray] | None
     """Per-pixel median over frames, ignoring pixels flagged in the matching exclude masks."""
     H, W = frames[0].shape[:2]
     C = 1 if frames[0].ndim == 2 else frames[0].shape[2]
+    n = len(frames)
     out = np.zeros((H, W, C), np.uint8)
     for r0 in range(0, H, chunk_rows):
         r1 = min(H, r0 + chunk_rows)
-        stack = np.stack([f[r0:r1].reshape(r1 - r0, W, C) for f in frames]).astype(np.float32)
+        # each pixel's values side by side, sorted as 8-bit (a radix sort): the same medians as
+        # np.median / np.nanmedian in floats, several times faster
+        stack = np.stack([f[r0:r1].reshape(r1 - r0, W, C) for f in frames], -1)
+        plain = np.sort(stack, axis=-1, kind="stable")
+        med = (plain[..., (n - 1) // 2].astype(np.float32) + plain[..., n // 2]) / 2
         if exclude is not None:
-            m = np.stack([e[r0:r1] for e in exclude])[..., None]
-            stack = np.where(m, np.nan, stack)
-            med = np.nanmedian(stack, axis=0)
-            # pixels excluded in every frame fall back to the plain median
-            bad = ~np.isfinite(med)
-            if bad.any():
-                plain = np.median(np.stack([f[r0:r1].reshape(r1 - r0, W, C) for f in frames]), axis=0)
-                med[bad] = plain[bad]
-        else:
-            med = np.median(stack, axis=0)
+            m = np.stack([e[r0:r1] for e in exclude], -1)[:, :, None, :]
+            # an excluded value is put at 255, so it sorts after every kept value (a kept 255 ties with
+            # it, the same number): the k kept values come first and their median sits in the middle
+            s = np.sort(np.where(m, np.uint8(255), stack), axis=-1, kind="stable")
+            k = np.broadcast_to((~m).sum(-1), s.shape[:-1])[..., None]
+            lo = np.take_along_axis(s, np.maximum(k - 1, 0) // 2, -1)[..., 0]
+            hi = np.take_along_axis(s, k // 2, -1)[..., 0]
+            # pixels excluded in every frame keep the plain median
+            med = np.where(k[..., 0] > 0, (lo.astype(np.float32) + hi) / 2, med)
         out[r0:r1] = np.clip(med + 0.5, 0, 255).astype(np.uint8)
     return out if C > 1 else out[..., 0]
 
@@ -71,7 +75,7 @@ def foreground(frame: np.ndarray, bg: np.ndarray, mask: np.ndarray | None, k_sig
     reach (a knocked camera turned back into its reference view is only aligned to a pixel or two)."""
     if blur_sigma > 0:
         frame = cv2.GaussianBlur(frame, (0, 0), blur_sigma)
-        bg = cv2.GaussianBlur(bg, (0, 0), blur_sigma)
+        bg = _blurred(bg, blur_sigma)
     if tol_px > 0:
         k = np.ones((2 * tol_px + 1, 2 * tol_px + 1), np.uint8)
         d = cv2.max(cv2.subtract(frame, cv2.dilate(bg, k)), cv2.subtract(cv2.erode(bg, k), frame))
@@ -99,6 +103,20 @@ def foreground(frame: np.ndarray, bg: np.ndarray, mask: np.ndarray | None, k_sig
     fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
     return fg.astype(bool), thr
+
+
+_BLURRED: dict = {}
+
+
+def _blurred(bg: np.ndarray, sigma: float) -> np.ndarray:
+    """bg blurred, worked out once per background (a 4K hit window blurs the same one every frame).
+    Kept with the background, so its id cannot be reused while kept."""
+    hit = _BLURRED.get((id(bg), sigma))
+    if hit is None or hit[0] is not bg:
+        if len(_BLURRED) >= 4:
+            _BLURRED.clear()
+        hit = _BLURRED[(id(bg), sigma)] = (bg, cv2.GaussianBlur(bg, (0, 0), sigma))
+    return hit[1]
 
 
 _FLOOR_SAMPLES: dict = {}
@@ -567,7 +585,8 @@ class RobotTracker:
         self.prev_raw = raw
         lit = frame                     # as the arena lights left it: a flame makes its own light
         frame = self._match_lighting(frame)
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+        # the light needed no correction (most frames): the frame is the one already turned grey above
+        gray = raw if frame is lit else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
         mo = self._motion(gray)
         self._hold_pins(mo, dt)
         fg, thr = foreground(frame, self.bg, self.mask, blur_sigma=self.blur, tol_px=self.fg_tol)
@@ -874,7 +893,8 @@ class RobotTracker:
             hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
             # fire from the frame as lit, not light-matched: a gain that undoes purple stage light turns
             # bright white floor lettering orange (a 3 lb "fire" for 3 s while the lights were purple)
-            fire = cv2.inRange(cv2.cvtColor(lit, cv2.COLOR_BGR2HSV), FIRE_HSV_LO, FIRE_HSV_HI).astype(bool) & fg
+            fire = cv2.inRange(hsv if frame is lit else cv2.cvtColor(lit, cv2.COLOR_BGR2HSV), FIRE_HSV_LO,
+                               FIRE_HSV_HI).astype(bool) & fg
             for x, y, w, h in house_boxes:      # the 3 lb house bot's big red button is not a fire
                 fire[max(y - 4, 0):y + h + 4, max(x - 4, 0):x + w + 4] = False
             ys, xs = np.nonzero(fire) if fire.any() else (np.empty(0, int), np.empty(0, int))   # mostly no fire
@@ -915,7 +935,10 @@ class RobotTracker:
         m = self.mask
         idx, tiles = self._light_samples(m)
         fr, bg = frame.reshape(-1, 3), self.bg.reshape(-1, 3)
-        fs, bs = fr[idx].astype(np.float32) + 1.0, bg[idx].astype(np.float32) + 1.0
+        lb = getattr(self, "_lit_bg", None)        # the background's samples change per block only
+        if lb is None or lb[0] is not self.bg or lb[1] is not idx:
+            lb = self._lit_bg = (self.bg, idx, bg[idx].astype(np.float32) + 1.0)
+        fs, bs = fr[idx].astype(np.float32) + 1.0, lb[2]
         glob = np.median(bs / fs, axis=0)
         resid = float(np.median(np.abs(fs * glob - bs)))
         if resid < 2.5 and np.all(np.abs(glob - 1.0) < 0.06):

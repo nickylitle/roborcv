@@ -101,24 +101,40 @@ def _video_info(src: str | os.PathLike) -> VideoInfo:
                          a is not None, a.rate if a else None)
 
 
+_KEPT: dict = {}      # (source, hardware) -> a container left open for the next window of the same file
+
+
+def close_kept() -> None:
+    """Close the containers iter_frames(keep=True) left open."""
+    while _KEPT:
+        _KEPT.popitem()[1].close()
+
+
 def iter_frames(src: str | os.PathLike, t_start: float | None = None, t_end: float | None = None,
                 scale: float = 1.0, step: int = 1, roi: tuple[int, int, int, int] | None = None,
-                keyframes_only: bool = False) -> Iterator[tuple[float, np.ndarray]]:
+                keyframes_only: bool = False, keep: bool = False) -> Iterator[tuple[float, np.ndarray]]:
     """Yield (timestamp_s, BGR frame) with the container's own timestamps (not frame index / fps).
 
     roi = (x, y, w, h) in full-resolution pixels, applied before scaling. keyframes_only decodes just
     the keyframes (every 0.5 s in BrettZone proxies): enough for background models, ~30x faster.
+    keep: leave the container open for the next call on the same source, which seeks in it (opening a
+    remote 4K file costs about a second a hit window; the frames are the same). close_kept() ends it.
     """
     import cv2
     hw = _hw_device() is not None and not keyframes_only
-    c = _open(src, hw=hw)
+    key = (str(src), hw)
+    c = _KEPT.pop(key, None) if keep and not keyframes_only else None
+    reused = c is not None
+    c = c if reused else _open(src, hw=hw)
+    keep_open = False
     try:
         v = c.streams.video[0]
-        v.thread_type = "AUTO"
+        if not reused:                      # set once, before the decoder opens
+            v.thread_type = "AUTO"
         if keyframes_only:
             v.codec_context.skip_frame = "NONKEY"
-        if t_start is not None and t_start > 0:
-            c.seek(int(t_start / v.time_base), stream=v, backward=True, any_frame=False)
+        if (t_start is not None and t_start > 0) or reused:
+            c.seek(int(max(t_start or 0.0, 0.0) / v.time_base), stream=v, backward=True, any_frame=False)
         k = 0
         frames = c.decode(v)
         if hw:
@@ -130,7 +146,7 @@ def iter_frames(src: str | os.PathLike, t_start: float | None = None, t_end: flo
             except Exception:  # noqa: BLE001
                 c.close()
                 _HW["device"] = None
-                yield from iter_frames(src, t_start, t_end, scale, step, roi, keyframes_only)
+                yield from iter_frames(src, t_start, t_end, scale, step, roi, keyframes_only, keep)
                 return
             DECODER["used"] = _HW["device"] if v.codec_context.is_hwaccel else "software"
             frames = itertools.chain([first], frames)
@@ -152,8 +168,15 @@ def iter_frames(src: str | os.PathLike, t_start: float | None = None, t_end: flo
             if scale != 1.0:
                 img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
             yield t, img
+        keep_open = keep and not keyframes_only
+    except GeneratorExit:                   # the caller stopped reading: the container is still good
+        keep_open = keep and not keyframes_only
+        raise
     finally:
-        c.close()
+        if keep_open:
+            _KEPT[key] = c
+        else:
+            c.close()
 
 
 def sample_frames(src: str | os.PathLike, times: list[float], scale: float = 1.0) -> list[tuple[float, np.ndarray]]:

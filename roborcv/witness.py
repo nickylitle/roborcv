@@ -234,7 +234,7 @@ def watch(frames, cal: Calibration, bgs: list, fused, robot_r: float, robot_h: f
             bi += 1
         fg, g = _foreground(fr, bgs[bi][1], floor)
         normal = bool(np.all(np.abs(g - 1.0) < 0.12))
-        lab = cv2.cvtColor(fr, cv2.COLOR_BGR2LAB) if normal else None
+        lab = None                      # the frame's colours, worked out only when a robot is measured
         k = int(np.clip(np.searchsorted(t_f, ta), 1, len(t_f) - 1))
         k = k - 1 if abs(t_f[k - 1] - ta) < abs(t_f[k] - ta) else k
         ok, sg, res = np.zeros(2, bool), np.zeros((2, SIG_BINS), np.float32), [None, None]
@@ -254,7 +254,8 @@ def watch(frames, cal: Calibration, bgs: list, fused, robot_r: float, robot_h: f
                 continue
             z_top[s], z_bot[s] = r_[0], r_[1]
             ok[s] = True
-            if lab is not None:
+            if normal:
+                lab = cv2.cvtColor(fr, cv2.COLOR_BGR2LAB) if lab is None else lab
                 sg[s] = color_signature(lab, np.c_[r_[2], r_[3]])
         T.append(ta)
         wall.append(np.min(half - np.abs(xy_f[k]), 1) if abs(t_f[k] - ta) <= 1 / 30 else np.full(2, np.nan))
