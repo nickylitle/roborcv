@@ -239,14 +239,22 @@ matches e7's 720p overhead track to 0.0 cm, repeated proxy frames included), so 
   | within 2.15 sd (target 0.90) | 0.64 | 0.65 | 0.68 | 0.69 |
   | robot-hits measured | 568 | 576 | 577 | 574 |
 
+  With the stray-frame check's extrapolation allowance (above), the last column reads 320 pairs, gap 0.74 /
+  3.32 m/s, within 2.15 sd 0.68, 573 robot-hits.
+
   Gold (e7's windows refitted, overhead and ceiling, 1000 draws): median vector error 1.40 to 1.28 m/s, p90
   2.55 either way, coverage 0.41 either way; the overhead's own fits p90 4.49 to 2.65 m/s.
 - **Left:** pairs within 2.15 sd at 0.69 means each camera's sd is about 1.4 times too small (the correlated
   centroid errors above). 53.34 s stays wrong (8.6 m/s): Larg is in the air over Supernova and its blob is
   counted as Supernova's for 10 frames; neither check can see that. Synthetic validation (30 trials) is
   unchanged to the digit: dv cover90 0.88 and 0.96, median error 1.9 and 2.0% (no stray frame is dropped
-  on clean tracks, and the synthetic fights have no 4K windows). Not yet run end to end on a real fight:
-  the numbers above are offline refits of stored windows.
+  on clean tracks, and the synthetic fights have no 4K windows); the same after the changes below.
+- **End to end, Larg v Supernova against main** (a38c8c9, same data and seed; main gives e7's numbers to the
+  digit): gold 23 robot-hits, inside the 90% interval 0.39 both, median vector error 1.10 main and 1.14
+  branch. No robot-hit moves by more than 0.3 m/s (16.64 s Larg 0.6 to 0.8; 31.39 s Larg 0.7 to 0.4; 30.18 s
+  Supernova 2.6 to 2.3). On this fight the fixes mostly change which views are used, not the result: its
+  big errors (53.34 s, 13.53 s Larg, 56.09 s Larg) sit in the contact resolver and the airborne overlap.
+  The gain is in the camera pairs over many fights (table above).
 
 Next: the contacts that are not measured through (where
 the gold misses are). Then the fusion question:
