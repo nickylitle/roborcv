@@ -69,8 +69,10 @@ time, with a plausible peak (below the cage's height). Test on b1's witness trac
 
 ### 3. 3 lb cage 2 low cameras are not calibrated
 
-`nhrl_dec25` cage 2 has Cage-2-Blue-High and Cage-2-Red-High, but only the overhead is calibrated, so
-Pinevictus v Silent Spring has no heights and no launches. Other 3 lb cages have low cameras too
+Both `nhrl_dec25` 3 lb cages have low cameras, but only their overheads are calibrated, so the two 3 lb
+reference fights have no heights and no launches: cage 2 (Pinevictus v Silent Spring) has
+Cage-2-Blue-High and Cage-2-Red-High, cage 6 (Anubis v Red Panda) has Cage-6-Blue and Cage-6-Red. The
+fight notes say "skipped (no calibration or not a fixed camera)" for each. Other 3 lb cages have low cameras too
 (nhrl_sep26pro_3lb EX-f52ef6b2d90c4d37 has Cage-7-Blue-High and Cage-7-Red-High recordings). Robot-free frames are in
 `outbox/a1-frames-dec25-cage2/`.
 

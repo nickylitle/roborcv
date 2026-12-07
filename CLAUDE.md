@@ -13,15 +13,20 @@ with an uncertainty distribution. Start with `README.md` (what it does, commands
 - **Video is streamed, never stored.** A temporary local copy is deleted after use.
 - **BrettZone fair use:** keep the `X-API-Key: roborcv` header, let the cache in `roborcv_data/api_cache`
   answer repeat requests, never poll the live endpoints quickly, and respect robots.txt.
-- **Do not run `roborcv worker`.** It is the owner's job runner for his own laptop.
+- **Do not start or stop `roborcv worker`.** It is a person's job runner on their own computer
+  (`docs/WORKER.md`); queue jobs for it only when they tell you to.
 
 ## Setup
 
 ```
 git clone https://github.com/nickylitle/roborcv && cd roborcv
-pip install -e .[dev]                  # Python 3.10+; PyAV bundles FFmpeg
-python -m pytest -q                    # about 3 minutes; every test should pass
+bash scripts/setup.sh                  # Windows: powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 ```
+
+The script makes a virtual environment in `.venv` (Python 3.10+; PyAV bundles FFmpeg), installs roborcv
+there and runs the tests (about 3 minutes; every test should pass). Use the `.venv` Python for
+everything. Personal instructions from whoever runs you go in `CLAUDE.local.md` (template:
+`CLAUDE.local.md.example`), which is read after this file.
 
 A cloud sandbox usually cannot reach BrettZone's video hosts. There you can still run the tests, the
 synthetic validation and any analysis of exported results. Processing real fights needs your own

@@ -9,9 +9,9 @@ if (-not (Test-Path .venv\Scripts\python.exe)) {
         exit 1
     }
 }
-.venv\Scripts\python -m pip install --upgrade pip
-.venv\Scripts\python -m pip install -e ".[dev]"
+.\.venv\Scripts\python -m pip install --upgrade pip
+.\.venv\Scripts\python -m pip install -e ".[dev]"
 if ($LASTEXITCODE) { Write-Error "Installing roborcv failed (see above)."; exit 1 }
-.venv\Scripts\python -m pytest -q
+.\.venv\Scripts\python -m pytest -q
 if ($LASTEXITCODE) { Write-Error "Some tests failed (see above)."; exit 1 }
-Write-Host "Ready. Run roborcv as .venv\Scripts\roborcv, or activate the environment with .venv\Scripts\Activate.ps1"
+Write-Host "Ready. Run roborcv as .\.venv\Scripts\roborcv, or activate the environment with .\.venv\Scripts\Activate.ps1"
