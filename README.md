@@ -50,12 +50,16 @@ roborcv fights nhrl_oct26_12lb                                   # list an event
 roborcv process nhrl_oct26_12lb W-11 --fine --contact --export out/W-11
 roborcv overlay nhrl_oct26_12lb W-11 --start 10 --end 20         # tracks drawn on the video
 roborcv rpm Buzzzz-Kill --weight-class 12                        # one robot's weapon speed across its fights
+roborcv archetype Larg Blue_Cheese                               # weapon type from the NHRL wiki
 roborcv summary --weight 12                                      # pooled numbers across stored fights
 roborcv validate --trials 10                                     # synthetic fights with known truth
 ```
 
 - **A full fight takes about 15 minutes** on a strong laptop. `--fine` measures hits on full-resolution
   windows; `--contact` follows the robots through contacts.
+- **Archetypes** (vertical spinner, drum, eggbeater, midcutter, lifter, ...) come from the "Weapon" row
+  of each robot's page on the NHRL wiki (wiki.nhrl.io), else its weapon category; "unknown" when the
+  page says nothing. Each answer is cached, and each processed fight's notes and `summary.json` carry them.
 - **Video is streamed and never stored.** `--local-dir` uses video files you already have.
 - **Results** go to `roborcv_data/` (set `ROBORCV_DATA` to move it): SQLite results, the API cache and
   saved tracks. `--export` writes one fight's results to a folder: `summary.json`, `report.txt`, the

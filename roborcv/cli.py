@@ -44,6 +44,13 @@ def _local(local_dir: str | None, t: str, g: str, camera: str) -> str | None:
     return hits[0] if hits else None
 
 
+def cmd_archetype(a, s):
+    from .archetype import Wiki, lookup
+    wiki = Wiki(s)
+    for n in a.robots:
+        print(lookup(n.replace("_", " "), wiki, refresh=a.refresh).describe())
+
+
 def cmd_fights(a, s):
     from .api import BrettZone
     bz = BrettZone(s)
@@ -140,6 +147,9 @@ def cmd_process(a, s):
         print(f"no calibrated cameras for {key}; run `roborcv calibrate` first. Events from audio and BrettZone only.")
     res = process_fight(rec, sources, s, audio_source=audio_src,
                         specs=(specs.get(rec.clean[0]), specs.get(rec.clean[1])), fine=a.fine, contact=a.contact)
+    from .archetype import Wiki, lookup
+    wiki = Wiki(s)
+    res.notes += ["archetype " + lookup(n, wiki).describe() for n in rec.names]
     con = store.connect(s.db_path)
     store.save_fight(con, res)
     for f in s.tracks_dir.glob(f"{a.tournament}__{a.game}__*.npz"):
@@ -233,6 +243,10 @@ def export_fight(s, tournament: str, game: str, out: Path, res=None) -> None:
     cols = [d[1] for d in con.execute("PRAGMA table_info(fights)")]
     row = con.execute("SELECT * FROM fights WHERE fight_id = ?", (fid,)).fetchone()
     summary = dict(fight=dict(zip(cols, row)) if row else None, hits=[], events=[])
+    if row:                                      # what kind of weapon each robot has, from the NHRL wiki
+        from .archetype import Wiki, as_dict, lookup
+        f = dict(zip(cols, row))
+        summary["robots"] = [as_dict(lookup(f[k], Wiki(s))) for k in ("slot0", "slot1") if f.get(k)]
     samples = {}
     for hid, t, dv, cams, b0, b1, valid, flags, contact_s, identity_p, per_view in con.execute(
             "SELECT hit_id, t, coarse_dv, cameras, birge_slot0, birge_slot1, valid, flags, contact_s, identity_p, per_view "
@@ -551,6 +565,10 @@ def main(argv=None):
     p.add_argument("-v", "--verbose", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
     q = sub.add_parser("fights"); q.add_argument("tournament"); q.set_defaults(fn=cmd_fights)
+    q = sub.add_parser("archetype", help="each robot's weapon type, from the NHRL wiki")
+    q.add_argument("robots", nargs="+", help="robot names (underscores for spaces)")
+    q.add_argument("--refresh", action="store_true", help="ask the wiki again instead of the cache")
+    q.set_defaults(fn=cmd_archetype)
     q = sub.add_parser("calibrate"); q.add_argument("tournament"); q.add_argument("game"); q.add_argument("camera")
     q.add_argument("--local-dir"); q.add_argument("--points", help="JSON with corners/edges instead of clicking")
     q.add_argument("--height-prior", nargs=2, type=float, metavar=("MEAN_M", "SD_M"))
