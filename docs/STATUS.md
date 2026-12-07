@@ -408,6 +408,24 @@ on a quiet run.
 d4: 272, 115, 98, 9, 66, 9, 7 s; 576 s. d5: 484, 160, 59, 10, 48, 11, 17 s; 789 s. d6: 169, 72, 30, 7, 28,
 7, 0 s; 314 s. d7: 394, 0, 72, 23, 68, 20, 43 s; 620 s. d8: 223, 0, 67, 8, 17, 7, 7 s; 330 s. Tracking (high cameras) is now the bulk everywhere.
 
+7 Dec, profiled on W-11 (Larg v Supernova, 4 processes, beside the worker). The "hit fits" stage was mostly
+the main process reading the whole audio track from its URL (20 to 45 s, network), and "events" was the
+weapon-tone family search taking a median of every tone track again for every candidate (530,000 medians).
+Changed, every output the same to the bit (summary, report, all 967 exported arrays, against two runs of the
+old code), tests and `validate --trials 10` unchanged:
+- The audio track is read on a thread while the cameras track. The tone search takes each track's median once.
+- Backgrounds: per-pixel medians by an 8-bit sort (nanmedian on a knocked camera's backgrounds took 25 s
+  of a low camera's 105 s first pass).
+- 4K windows: the blurred background is made once per window (it was blurred again every frame), and each
+  process keeps its 4K file open and seeks for the next window (about 1 s a window).
+- Tracker: the grey and HSV images are not worked out twice when the light needed no correction; low
+  cameras convert a frame to Lab only when a robot is measured in it.
+W-11 with the old code: 170, 51, 142, 24, 52, 11, 9 s; 469 s wall. New: 164, 47, 110, 22, 3, 10, 1 s; 366 s
+(beside three worker fights against one). Left, bigger changes: low cameras are decoded in full twice (first
+pass, then the witness pass), about 30 s of their stage; the audio analysis (10 s) could run beside the 4K
+windows; the high-camera tracking (about 165 s, the critical path) is per-frame Python and OpenCV on
+640x360 frames, with full-frame Lab and HSV conversions where only robot pixels are read.
+
 ### 9. Configuration matching (owner's request, 7 Dec; future, not started)
 
 Robots change setup between fights: which weapon, a wedge or forks on the front, and what the wedge is made
