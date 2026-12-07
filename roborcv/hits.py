@@ -117,17 +117,39 @@ def _wls(tau: np.ndarray, y: np.ndarray, w: np.ndarray, order: int):
 
 
 ACCEL_SD = 8.0     # m/s2: away from contact only the floor pushes a robot, and tyres grip at about 1 g
+# The acceleration is not constant over a segment: driving, wheel scrub and spin change it, and each camera's
+# blob centroid wanders slowly with the robot's look. Both bend the path smoothly, so the quadratic absorbs
+# them and its residuals stay small while the velocity extrapolated to the impact is off. They are modelled
+# as the acceleration drifting as a random walk away from the impact, intensity q (m/s^2.5, per axis), before
+# and after the hit. Measured by restricted likelihood on 2,900 free-motion segments of the n batch's 4K
+# windows (overhead and ceiling, about 95 fights): 12 before, 23 after (overhead alone 12 and 16.5, ceiling
+# 16.5 and 31; the ceiling's own wander adds to it). Two cameras' velocity changes then agree within 2.15
+# combined sd for 0.93 of 320 pairs (0.68 without).
+ACCEL_DRIFT = (12.0, 23.0)
+
+
+def _drift_cov(a: np.ndarray) -> np.ndarray:
+    """Covariance (m2) of a position's departure from the segment's quadratic when the acceleration drifts
+    as a random walk of unit intensity (1 m/s^2.5) away from the impact, at |tau| = a (..., n): the
+    twice-integrated Wiener process, s^3 t^2 / 12 - s^4 t / 24 + s^5 / 120 for s <= t."""
+    s = np.minimum(a[..., :, None], a[..., None, :])
+    t = np.maximum(a[..., :, None], a[..., None, :])
+    return s ** 3 * t ** 2 / 12 - s ** 4 * t / 24 + s ** 5 / 120
 
 
 def _segment_fit(tau: np.ndarray, P: np.ndarray, sig: np.ndarray, max_order: int = 2,
-                 cam: np.ndarray | None = None, accel_sd: float | None = ACCEL_SD):
+                 cam: np.ndarray | None = None, accel_sd: float | None = ACCEL_SD, drift: float = 0.0):
     """Polynomial fit of one motion segment. With `cam` labels, every camera gets its own
     intercept (each camera sees a slightly different point on the robot), while velocity and
     acceleration are shared. Returned coef[1] is always the velocity at tau = 0.
 
     accel_sd: a normal prior (per axis) on the acceleration. The velocity at the impact is an
     extrapolation into the contact, and a free acceleration fitted to a few noisy frames makes it
-    wild; outside contact a robot cannot accelerate much faster than its tyres grip."""
+    wild; outside contact a robot cannot accelerate much faster than its tyres grip.
+
+    drift: ACCEL_DRIFT's q for this segment. var_v, the velocity's variance per axis, then adds what a
+    drifting acceleration does to the velocity at tau = 0 (frames far from the impact count for less than
+    the fit gives them), and the white noise's chi-squared scaling leaves out the scatter the drift explains."""
     n = len(tau)
     if n < 2:
         return None
@@ -166,15 +188,23 @@ def _segment_fit(tau: np.ndarray, P: np.ndarray, sig: np.ndarray, max_order: int
     coef_out = np.vstack([coef[:1].mean(0, keepdims=True), coef[v_idx:v_idx + 1], coef[v_idx + 1:]])
     cov_unit = np.zeros((coef_out.shape[0], coef_out.shape[0]))
     cov_unit[1, 1] = cov_full[v_idx, v_idx]
-    return dict(coef=coef_out, cov_unit=cov_unit, chi2=chi2, dof=dof, order=order, n=n)
+    var_v = cov_unit[1, 1] * max(1.0, chi2 / max(dof, 1))
+    if drift:
+        m = ((Vt.T * Si) @ U.T)[v_idx, :n] * sw[:, 0]       # the velocity's weight on each frame
+        K = drift ** 2 * _drift_cov(np.abs(tau))
+        Hd = (Aw @ ((Vt.T * Si) @ U.T))[:n, :n]
+        e = 2 * float(np.trace(K * sw * sw.T) - np.sum(Hd * (K * sw * sw.T).T))   # chi2 the drift explains
+        var_v = cov_unit[1, 1] * max(1.0, (chi2 - e) / max(dof, 1)) + float(m @ K @ m)
+    return dict(coef=coef_out, cov_unit=cov_unit, chi2=chi2, dof=dof, order=order, n=n, var_v=var_v)
 
 
 def _velocity_draws(tau: np.ndarray, P: np.ndarray, sig: np.ndarray, use: np.ndarray,
-                    accel_sd: float | None = ACCEL_SD) -> tuple[np.ndarray, np.ndarray]:
+                    accel_sd: float | None = ACCEL_SD, drift: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
     """_segment_fit (one camera) for many Monte Carlo draws at once: tau (D, n), P (D, n, 2), sig (n,),
     use (D, n) the frames each draw fits, at least 2. Frames left out get zero weight, which changes
     nothing in a least-squares fit. Returns each draw's velocity at tau = 0 (D, 2) and its variance per
-    axis (D,), scaled up by the fit's reduced chi-squared when that is above 1."""
+    axis (D,), scaled up by the fit's reduced chi-squared when that is above 1, plus the acceleration drift's
+    share (as _segment_fit's var_v)."""
     D = len(tau)
     v, var = np.full((D, 2), np.nan), np.full(D, np.nan)
     n = use.sum(1)
@@ -200,6 +230,16 @@ def _velocity_draws(tau: np.ndarray, P: np.ndarray, sig: np.ndarray, use: np.nda
         dof = np.maximum(2 * (n[g] + n_prior - (order + 1)), 1)
         v[g] = coef[:, 1]
         var[g] = (Vt[:, :, 1] ** 2 * Si ** 2).sum(1) * np.maximum(1.0, chi2 / dof)
+        if drift:
+            nf = tau.shape[1]
+            Mv = (Vt.transpose(0, 2, 1) @ (Si[..., None] * U.transpose(0, 2, 1)))[:, 1, :nf]   # (G, n)
+            m = Mv * sw[..., 0]                    # the velocity's weight on each frame
+            K = drift ** 2 * _drift_cov(np.abs(np.where(u, tau[g], 0.0)))      # frames left out may have no time
+            Kw = K * (sw * sw.transpose(0, 2, 1))
+            H = (A @ (Vt.transpose(0, 2, 1) @ (Si[..., None] * U.transpose(0, 2, 1))))[:, :nf, :nf]
+            e = 2 * (np.trace(Kw, axis1=1, axis2=2) - np.einsum("gij,gji->g", H, Kw))     # chi2 the drift explains
+            var[g] = ((Vt[:, :, 1] ** 2 * Si ** 2).sum(1) * np.maximum(1.0, (chi2 - e) / dof)
+                      + np.einsum("gi,gij,gj->g", m, K, m))
     return v, var
 
 
@@ -543,12 +583,11 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             pre = runs[v.camera][0] & (v.t >= min(t_hit - t_pre, lo - min_side_s))
             post = runs[v.camera][1] & (v.t <= min(lim, max(t_hit + t_post, hi + min_side_s)))
             sig = v.px_sd * mpp                  # px_sd: one number, or one per frame
-            fp = _segment_fit(v.t[pre] - t_hit, P[pre], sig[pre])
-            fq = _segment_fit(v.t[post] - t_hit, P[post], sig[post])
+            fp = _segment_fit(v.t[pre] - t_hit, P[pre], sig[pre], drift=ACCEL_DRIFT[0])
+            fq = _segment_fit(v.t[post] - t_hit, P[post], sig[post], drift=ACCEL_DRIFT[1])
             if fp and fq and min(fp["n"], fq["n"]) >= 3:      # two frames fit any line: their scatter is unknown
-                cov_b = lambda f: f["cov_unit"][1, 1] * max(1.0, f["chi2"] / max(f["dof"], 1))
                 dv = fq["coef"][1] - fp["coef"][1]
-                cov = np.eye(2) * (cov_b(fp) + cov_b(fq))
+                cov = np.eye(2) * (fp["var_v"] + fq["var_v"])
                 per_view[v.camera] = dict(dv=dv, cov=cov, n_pre=fp["n"], n_post=fq["n"])
             seg_pts.append((v, P, mpp, pre, post))
         keep = consistent_views(per_view, prefer)
@@ -600,8 +639,8 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             # frames too close in time to give a velocity: the draw is left out
             ok = (pre.sum(1) >= 2) & (post.sum(1) >= 2) & (span(pre) >= MIN_SPAN_S) & (span(post) >= MIN_SPAN_S)
             if ok.any():
-                for m, dst in ((pre, a_pre), (post, a_post)):
-                    vd, var = _velocity_draws(td[ok] - th[ok], Pd[ok], sig, m[ok])
+                for m, dst, q in ((pre, a_pre, ACCEL_DRIFT[0]), (post, a_post, ACCEL_DRIFT[1])):
+                    vd, var = _velocity_draws(td[ok] - th[ok], Pd[ok], sig, m[ok], drift=q)
                     dst[ok] = vd + rng.normal(0.0, 1.0, vd.shape) * np.sqrt(var)[:, None]
             # a draw past any physical speed is a fit that blew up (two frames almost at the same time, one
             # stray position), not a possibility: it is left out and filled from the camera's sound draws

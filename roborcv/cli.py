@@ -6,7 +6,7 @@
   roborcv summary [--robot NAME] [--weight N]   distributions and failure rates from the database
                   [--owners CSV]                and weapon numbers per robot from tone owners
   roborcv owners [--sweeps N] [--chains K]      whose weapon is each tone, fitted over all stored fights
-  roborcv validate --trials N                   synthetic ground-truth coverage test
+  roborcv validate --trials N [--real-noise]    synthetic ground-truth coverage test
 
 Video is streamed from BrettZone and never kept, unless --local-dir points at files you already have.
 """
@@ -633,7 +633,7 @@ def cmd_owners(a, s):
 
 def cmd_validate(a, s):
     from . import validate
-    trials = [validate.run_trial(100 + i) for i in range(a.trials)]
+    trials = [validate.run_trial(100 + i, real_noise=a.real_noise) for i in range(a.trials)]
     for k, v in validate.coverage_report(trials).items():
         print(f"{k:28s} n={v['n']:3d} cover90={v['coverage90']:.2f} median|err|={v['median_rel_err'] * 100:.1f}% "
               f"median width={v['median_rel_width'] * 100:.1f}%")
@@ -702,7 +702,9 @@ def main(argv=None):
     q.add_argument("--seed", type=int, default=0)
     q.add_argument("--rpm-dir", help="folder searched for rpm_<Robot>.json (default: ../outbox of the data folder)")
     q.set_defaults(fn=cmd_owners)
-    q = sub.add_parser("validate"); q.add_argument("--trials", type=int, default=30); q.set_defaults(fn=cmd_validate)
+    q = sub.add_parser("validate"); q.add_argument("--trials", type=int, default=30)
+    q.add_argument("--real-noise", action="store_true", help="drifting acceleration and wandering centroids, as measured")
+    q.set_defaults(fn=cmd_validate)
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO if a.verbose else logging.WARNING, format="%(levelname)s %(message)s")
     s = config.Settings(data_dir=Path(a.data)) if a.data else config.Settings()

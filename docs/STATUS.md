@@ -256,6 +256,79 @@ matches e7's 720p overhead track to 0.0 cm, repeated proxy frames included), so 
   big errors (53.34 s, 13.53 s Larg, 56.09 s Larg) sit in the contact resolver and the airborne overlap.
   The gain is in the camera pairs over many fights (table above).
 
+**Interval widths: an acceleration-drift term in the hit fit's errors (8 Dec).** Measured offline on the n
+batch's stored 4K windows (overhead and ceiling, about 95 fights, the merged fixes above in place; scratch
+tools `extract.py`, `analyse.py`, `diffs.py`, `reml_q.py`, `pairs.py`, `goldx.py`, `nulltest.py`).
+- **What the errors look like.** Residuals about each free-motion segment's quadratic are small: 1.1 px
+  median on the overhead (5.2 mm), 0.7 px on the ceiling (4.6 mm), growing with speed (0.7 to 1.6 px from
+  under 0.5 m/s to 3 to 5 m/s), not with the distance to the other robot. The overhead against the ceiling on
+  the same robot at the same moment (the motion cancels; robust variogram of the difference) wanders 2.5 mm
+  over 33 ms, 6.3 mm over 0.13 s and 9.8 mm over 0.27 s per camera and axis, and its mean square is five
+  times the robust value: smooth bends with a heavy tail, not a stationary jitter. Pair agreement: the core is
+  right (0.38 of pairs within 1 sd, 0.39 expected) and the tail is not (0.80 within 3 sd, 0.99 expected). Pairs
+  disagree more after the hit (each side on its own: before 0.75, after 0.60 within 2.15 sd), on bigger
+  velocity changes (0.90 under 0.7 m/s, 0.51 over 2.5 m/s), on faster robots, and where the residuals are
+  larger even though the chi2 scaling already widens those. Looking at the worst pairs: smooth motion whose
+  acceleration changes over the 0.25 s segment (strong braking and turning after hits), which each camera,
+  sampling different frames, extrapolates to the impact differently; a few single stray frames under the 15 cm
+  spike floor; a few messy segments.
+- **Tried and dropped.** Correlated white noise (exponential, the AR(1) idea) in a sandwich covariance, with
+  the scale from the residuals: pairs within 2.15 sd 0.75 at 35 ms, 0.69 at 150 ms, 0.65 with a per-view
+  restricted-likelihood correlation, and about 170 fewer resolved robot-hits each. A per-segment drift estimate
+  (restricted likelihood with an EM-fitted population prior): over-covers (pairs 0.95 and 0.98), because one
+  segment says too little about its own drift.
+- **Fix (`hits.ACCEL_DRIFT`, `_drift_cov`).** The acceleration drifts as a random walk away from the impact,
+  intensity q per axis; positions then depart from the quadratic as a twice-integrated Wiener process, which
+  weighs most on frames far from the impact and on extrapolations across a long contact. `_segment_fit` and
+  `_velocity_draws` add its share to the velocity's variance (`var_v`) and take the scatter it explains out of
+  the white noise's chi2 scaling. The point estimate does not change. q by restricted likelihood over 2,900
+  segments (white sd profiled per segment): 12 m/s^2.5 before the hit, 23 after (overhead alone 12 and 16.5,
+  ceiling 16.5 and 31, so part is the ceiling's own wander). Per side, pair agreement then reads 0.93 and 0.93.
+- **Effect** (offline refits; synthetic 30 trials, `roborcv validate --trials 30 [--real-noise]`):
+
+  | | white noise only (main) | with drift |
+  |---|---|---|
+  | n batch camera pairs within 2.15 sd (320 pairs; target 0.90) | 0.68 | 0.93 |
+  | the same, real hits only (195) | 0.62 | 0.89 |
+  | n batch robot-hits fitted / resolved (of 1,714) | 823 / 573 | 823 / 248 |
+  | gold (e7 windows): reference inside the 90% interval | 0.41 | 0.82 |
+  | gold: median vector error, robot-hits measured | 1.29 m/s, 22 | 1.26 m/s, 22 |
+  | synthetic, smooth motion and independent noise: dv cover90 (slot 0, 1) | 0.88, 0.96 | 1.00, 0.96 |
+  | the same: median error, median width | 1.9%, 12% | 1.5 to 1.9%, 28% |
+  | synthetic, `--real-noise`: dv cover90 (slot 0, 1) | 0.66, 0.60 | 0.90, 0.77 |
+  | the same: median error, median width | 5.6%, 17% | 6.3%, 33% |
+
+  The pairs sit a little above 0.90 as they should: the drift of the robot's own motion is shared by both
+  cameras, so it widens each camera's interval (it is an error against the truth) without making them disagree.
+  Synthetic fights with smooth motion now over-cover (1.00): they lack the drift every real robot has. With
+  `--real-noise` (`synth.drift_path` with q 12 and 16.5, the overhead's values, and `synth.centroid_wander`,
+  2.4% of the robot's length through two 0.1 s filters, which reproduces the measured wander) the old fit covers
+  0.66 and 0.60, the failure seen on real fights, and the new one 0.90 and 0.77 (the 0.77 is 7 misses of 30.
+  Of the 9 misses over both slots (slot 0 of seed 119 is a tenth, with no fit), 5 lie within 0.1 m/s of the interval's edge. One is seed 119's 15 ms
+  contact, where slot 1 reads 0.6 m/s against a true 3.4: a tracking failure through the contact, not noise).
+- **The gold reference's own limits.** The same fit run on the hand-checked positions themselves differs from
+  the straight-line reference by 1.39 m/s median (p90 4.15) on these 21 robot-hits: as much as the measured
+  error (1.26). A straight line over 0.3 s reads the mean velocity of that stretch, not the velocity at the
+  impact, and robots brake or turn hard right after hits. So 0.82 against 0.90 is within what this reference
+  can tell; against the fit on the hand-checked positions with both errors counted, 0.95 of robot-hits agree
+  within 2.15 combined sd. A better reference needs velocities labelled at the impact, not 0.3 s lines.
+- **The cost: fewer robot-hits resolved** (573 to 248; none lost to the fit, 823 fitted either way). The ones
+  that became "consistent with no change" had velocity changes of 0.85 m/s median (p90 2.2), around the
+  0.7 m/s no-hit level. They still carry their p95 as an upper limit. Two no-hit checks with a fake contact (true
+  change zero): on the 4K windows' approach runs cut in the middle (short segments, near extrapolation) the old
+  fit was already honest (0.92 within 2.15 sd; with drift 0.93), and on the 640x360 whole-fight tracks old 0.88,
+  new 0.96 (155 robot-moments; the coarse tracks' white noise is larger and already wide). So the widening
+  bites where it should: long extrapolations across contacts and hard motion after hits.
+- **Left, and a proposal for the owner.** (1) The intervals are now honest but wide (median relative width 0.88
+  to 1.68 on the paired robot-hits). Narrowing them honestly needs a better point estimate, which is a change to
+  the fit itself, not to its errors: fit each segment by generalised least squares with this same drift
+  covariance (frames near the impact count for more, the quadratic extrapolation less), or one smoother of the
+  acceleration through the whole window. Offline, that is the next experiment; it changes every velocity, so it
+  waits for the owner's go-ahead. (2) Some overhead 4K windows still hold repeated 30 fps frames with 60 fps
+  times (1,755 of 33,454 segment frames): step speeds alternate between 0 and twice the speed. The tracker's
+  repeat check misses them; drop frames whose centroid repeats the last to 0.3 px. (3) Rerun Larg v Supernova
+  end to end with the drift term (not done here: the worker was running three jobs).
+
 Next: the contacts that are not measured through (where
 the gold misses are). Then the fusion question:
 `hits.consistent_views` keeps the more informative camera and drops the other, which is overconfident
