@@ -208,6 +208,9 @@ matches e7's 720p overhead track to 0.0 cm, repeated proxy frames included), so 
   fit without it) and drops the worst while it misses by more than 15 cm and 5 robust sd of the rest, at most
   a third of the frames (`diagnostics["spikes"]` lists them). Leave-one-out misses on e7 run 0.7 cm median,
   4.5 cm p90. A robust scale from all the misses failed: the stray frame inflates every other frame's miss.
+  A segment's last frame is predicted by extrapolation, so its miss is divided by sqrt(1 + leverage),
+  leverage capped at 4: without that a fair last frame of the 56.09 s contact view went (23 cm off at
+  leverage 4.4) and Larg's velocity change read 9.7 m/s against main's 6.8.
 - **Cause 2, the windows' clocks.** The whole-fight sync is measured on the 720p proxies, whose frame times
   wander 0 to 40 ms from the 4K originals' through a fight (e7 overhead, per hit). The ceiling's 4K windows
   therefore run about a frame off the overhead's: e7 median 18 ms; over 380 hits of 95 n-batch fights, p10 to
@@ -215,7 +218,13 @@ matches e7's 720p overhead track to 0.0 cm, repeated proxy frames included), so 
   speed (constant offset per robot removed; interpolation weights so noise ripples do not pick the lag; the
   best lag must beat every lag 25 ms away by chi2 25, else none: 1 false lag in 100 straight-driving trials).
   One hit's lag scatters (per-hit lags made agreement worse), so `pipeline.sync_windows` moves each camera's
-  windows, contact frames included, by the median over the fight.
+  hit views by the median over the fight. Not the contact-resolver frames: moving those too changed 8 of
+  e7's 24 robot-hits by 0.6 to 8 m/s, as many worse as better (53.34 s 8.8 to 0.5 m/s error, but 16.64 s
+  Larg 0.6 to 4.1, 79.28 s Supernova 0.8 to 2.8, and 56.51 s measured the 56.09 s impact a second time).
+  `contact.py` pairs the cameras' frames by time (`_groups`, within half a 60 fps frame), and a one-frame
+  change in the pairing moved its first touch and parting by up to 0.25 s. Next for contacts: a resolver
+  whose touch and parting do not hang on which frames pair up, and a check that two hits do not take the
+  same first touch.
 - **Cause 3, a window following something else for a stretch** (n038 116.90 s: the overhead window lost Black
   Rose by the wall, took debris, then Kazaa Lite; overhead 11 m/s against ceiling 0.2). `pipeline.off_track`
   drops window frames more than 0.3 m (plus 0.05 s times the robot's speed, for the proxies' wandering

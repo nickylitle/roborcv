@@ -416,12 +416,13 @@ def _spikes(t: np.ndarray, P: np.ndarray, use: np.ndarray, t0: float, floor_m: f
     misses by more than floor_m and 5 robust sd of the other frames' scatter about that fit, and the
     rest are checked again. On Larg v Supernova's 4K windows the misses run 0.7 cm median and 4.5 cm at
     p90. At most a third of the frames go. A frame at the end of a segment is predicted by extrapolating
-    the others, so its miss is allowed to grow with that prediction's own error (sqrt(1 + leverage)):
-    without that, a fair last frame of a scattered segment went (Larg v Supernova 56.09 s, contact view:
-    23 cm off at leverage 4.4, and dropping it moved Larg's velocity change from 6.8 to 9.7 m/s). The
-    leverage is the plain polynomial's, which leaves out the fit's acceleration prior and so overstates
-    a long extrapolation: it is capped at 4 (the same hit's Supernova frame 71 cm off after a 70 ms hole,
-    leverage 20, still goes)."""
+    the others, so the scatter test grows with that prediction's own error (sqrt(1 + leverage)): without
+    that, a fair last frame of a scattered segment went (Larg v Supernova 56.09 s, contact view: 23 cm off
+    at leverage 4.4, and dropping it moved Larg's velocity change from 6.8 to 9.7 m/s). The floor does not
+    grow: a frame that far off is wrong wherever it sits (the n-batch's camera pairs lost a third of their
+    gain when it grew too). The leverage is the plain polynomial's, which leaves out the fit's acceleration
+    prior and so overstates a long extrapolation: it is capped at 4 (the same hit's Supernova frame 71 cm
+    off after a 70 ms hole, leverage 20, still goes)."""
     i = np.flatnonzero(use)
     bad = np.zeros(len(t), bool)
     n_max = len(i) // 3
@@ -436,11 +437,12 @@ def _spikes(t: np.ndarray, P: np.ndarray, use: np.ndarray, t0: float, floor_m: f
 
     while len(i) >= 6 and bad.sum() < n_max:
         pr = [path(np.delete(i, j), [x]) for j, x in enumerate(i)]
-        r = np.array([np.linalg.norm(P[x] - q[0][0]) / np.sqrt(1 + min(q[1][0], 4.0)) for x, q in zip(i, pr)])
-        j = int(np.argmax(r))
+        miss = np.array([np.linalg.norm(P[x] - q[0][0]) for x, q in zip(i, pr)])
+        grow = np.sqrt(1 + np.minimum([q[1][0] for q in pr], 4.0))
+        j = int(np.argmax(miss / grow))
         k = np.delete(i, j)
         scatter = 1.4826 * float(np.median(np.linalg.norm(P[k] - path(k, k)[0], axis=1)))
-        if r[j] <= max(floor_m, 5 * scatter):
+        if miss[j] <= max(floor_m, 5 * scatter * grow[j]):
             break
         bad[i[j]] = True
         i = np.delete(i, j)
