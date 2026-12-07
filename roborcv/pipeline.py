@@ -347,6 +347,11 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
                                      seen=(lambda t: stab.seen(t, h, w)) if stab is not None else None,
                                      stretch=stab.stretch if stab is not None else None, own=own)
     tr.prefight_s = max(0.0, src.offset_s - max(0.0, f0))
+    # whole-fight colour pass, on the keyframes already read for the backgrounds (those a knocked camera
+    # saw in full), each against its own block's background
+    centres = np.array([c for c, _ in bgs])
+    n_looks = tr.learn_looks((f, bgs[int(np.argmin(np.abs(centres - t)))][1]) for i, (t, f) in enumerate(samples)
+                             if unseen is None or unseen[i] is None)
 
     def frames():
         for t, fr in iter_frames(src.path, max(0.0, f0), f1):
@@ -384,7 +389,8 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
     res.meta = dict(scale=scale, calib=cal_s, bgs=bgs, bump=bump, decoder=media.DECODER["used"], stab=stab,
                     stab_notes=stab_notes, own_bgs=own,
                     knocks=[c - src.offset_s for c in stab.cuts] if stab is not None else [],
-                    colour_refs=[int(n) for n in tr.ref_n])
+                    colour_refs=[int(n) for n in tr.ref_n], looks_views=n_looks, look_sigs=tr.ref_sigs,
+                    max_area_m2=tr.max_area_m2)
     return res
 
 
@@ -556,6 +562,7 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     if not np.isfinite(start).all():
         return None
     tr = RobotTracker(cal_f, bg, start, ROBOT_AREA_M2[weight_class], centroid_z=z, blur_sigma=1.5 / scale)
+    tr.max_area_m2 = coarse.meta.get("max_area_m2", tr.max_area_m2)
     frames = ((t - src.offset_s, stab.warp(t, f) if stab is not None else f)
               for t, f in iter_frames(url, t_hit - window + src.offset_s, t_hit + window + src.offset_s, scale=scale))
     grab = ContactGrab(tr) if grab else None       # the contact resolver's view of the window (--contact)
@@ -1423,7 +1430,10 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                          f"{rep.get('segments', 0)}; colour separation {rep.get('appearance_separation', float('nan')):.2f}"
                          + (" (weak: robots look alike)" if rep.get('weak') else ""))
         n_ref = tr.meta.get("colour_refs", [LEARN_N, LEARN_N])
-        if min(n_ref) < LEARN_N:
+        if tr.meta.get("look_sigs") is not None:
+            out.notes.append(f"{src.recording.camera}: the robots met before their colours were learned; colours "
+                             f"taken from {tr.meta['looks_views']} views across the whole fight with the robots apart")
+        elif min(n_ref) < LEARN_N:
             out.notes.append(f"{src.recording.camera}: the robots' colours were not learned before first contact "
                              f"({n_ref[0]} and {n_ref[1]} of {LEARN_N} frames): the live tracking followed position "
                              f"only, and the whole-fight colour check set the names")

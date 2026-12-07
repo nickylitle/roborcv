@@ -4,9 +4,10 @@ The online tracker can swap the two robots while they touch (their blobs merge a
 just changed both velocities). Identity can only change across contacts, so each track is cut
 into clean segments between contacts, and every segment is labelled by comparing its colour
 signature with references taken in the first seconds, when the starting corners make identity
-certain. Confidently labelled segments are added to the references, because robots change
-appearance during a fight (damage, flips, fire). A cross-camera vote then fixes cameras that
-still disagree with the majority.
+certain (or, where the tracker had to take its reference looks from the whole fight because the
+robots met at once, with those: RobotTracker.learn_looks). Confidently labelled segments are
+added to the references, because robots change appearance during a fight (damage, flips, fire).
+A cross-camera vote then fixes cameras that still disagree with the majority.
 """
 from __future__ import annotations
 
@@ -168,10 +169,14 @@ def reidentify(tr: TrackResult, ref_window: tuple[float, float] = (0.3, 3.0), p_
     segs = [(i0, i1) for i0, i1, _ in atoms]
     kinds = [k for _, _, k in atoms]
     valid = tr.app.sum(-1) > 0.5                                     # (F, 2) frames with a signature
-    win = (tr.t >= ref_window[0]) & (tr.t <= ref_window[1]) & valid.all(1)
-    if win.sum() < 3:
-        return dict(ok=False, reason="no clean frames in the reference window")
-    refs = [[_mean_sig(tr.app[win, s])] for s in range(2)]
+    if tr.meta.get("look_sigs") is not None:
+        # the robots met at once: the whole-fight reference looks the live tracking used
+        refs = [[np.asarray(h, float)] for h in tr.meta["look_sigs"]]
+    else:
+        win = (tr.t >= ref_window[0]) & (tr.t <= ref_window[1]) & valid.all(1)
+        if win.sum() < 3:
+            return dict(ok=False, reason="no clean frames in the reference window")
+        refs = [[_mean_sig(tr.app[win, s])] for s in range(2)]
     separation = hist_dist(refs[0][0], refs[1][0])
 
     def run(refs):

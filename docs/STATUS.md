@@ -437,6 +437,28 @@ camera is dropped (19% agreement) and Overhead loses Grandeur near both contacts
 and colour learning for robots that meet at once are what limit these fights. Pooled with
 `roborcv_data/stats/ufights.py`.
 
+u6b looked at again (7 Dec, whole-fight colour pass; branch, not yet on main). What stopped it was size
+more than colour: Grandeur is an open frame whose blob reads 0.4 to 0.6 m2 on the Overhead (a typical 12 lb
+is 0.10, the house-bot limit 0.24), so no track was ever allowed to take it, and its colours could not be
+learned either. Now `RobotTracker.learn_looks` runs before tracking on the keyframes already read for the
+backgrounds: views from anywhere in the fight with two robot-sized blobs apart are sorted into two robots.
+If robots of the usual size are seen apart too rarely, blobs of any size count and the tracker's size
+limits follow the bigger robot. When the robots touch before the first clean frames have taught both
+looks, the whole-fight looks become the reference looks (named by the clean frames before contact, off the
+coloured corner zones), and `reidentify` uses the same.
+- u6b Overhead, one run with the looks always on: Grandeur's blob followed in 95% of the fight (before:
+  never), both robots seen alone in 26% of the fight (3%), hits found 8 (5), no "no clean frame of robot 0"
+  contacts (2). Still 0 velocity changes: one camera only, and the 4K windows have too few clean frames.
+  In that run the names came out swapped for the whole fight: on its corner zone Grim Ripper's blob looked
+  like Grandeur's look. The votes now wait until a robot is off its corner; this is checked on the fight's
+  keyframes and a synthetic fight, **not yet on a full rerun of u6b**.
+- The looks always on (not only when the robots meet at once) was tried on Larg v Supernova: Overhead
+  identity swaps 2 of 67 segments (8 of 77 before), but Ceiling 30 of 72 (20 of 88) with 17% of detections
+  disputed (4%), and 24 velocity changes (27). So it is a fallback only, and ordinary fights track as
+  before. Not understood yet: probably Ceiling views of one robot plus debris once Larg is dead.
+- Cage-1-Ceiling-High at nhrl_nov26pro is still dropped in u6b (8% agreement, median 7.8 px): its
+  calibration does not fit ("recalibrate this camera"), which colours cannot fix.
+
 ### 11. Driving behaviour per robot (7 to 8 Dec; first version)
 
 `roborcv/behaviour.py` and `scripts/driving_stats.py` turn every processed fight's best high-camera track
