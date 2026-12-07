@@ -238,6 +238,24 @@ def test_flight_fit_finds_the_launch_speed_from_noisy_heights():
     assert fl0 is None
 
 
+def test_flight_fit_from_the_rise_alone():
+    """A robot thrown up at 4.5 m/s and lost from view before its top (Larg v Supernova 13.5 s: seen at
+    0.7 to 0.8 m, then gone). The heights on the way up and the time since the impact give v0 without a
+    peak; the click's time narrows it. Three readings 5 to 13 cm up right after a contact (20.1 s) are
+    not a throw."""
+    from roborcv.hits import flight_fit, flight_z
+    rng = np.random.default_rng(3)
+    t = np.r_[np.arange(-0.5, -0.02, 1 / 60), np.arange(0.12, 0.2, 1 / 60)]
+    z = flight_z(t, 4.5, 0.0) + rng.normal(0, 0.03, t.size)
+    for t_imp, width in ((None, 1.6), ((0.0, 0.005), 0.4)):
+        fl = flight_fit(t, z, (-0.08, 0.06), 2000, rng, t_impact=t_imp)
+        p5, p50, p95 = np.percentile(fl["v0"], [5, 50, 95])
+        assert p5 <= 4.5 <= p95 and p95 - p5 < width, (t_imp, p5, p50, p95)
+    t2 = np.r_[np.arange(-0.5, -0.02, 1 / 60), [0.07, 0.08, 0.1]]
+    z2 = np.r_[rng.normal(0, 0.03, t2.size - 3), [0.05, 0.09, 0.13]]
+    assert flight_fit(t2, z2, (-0.08, 0.06), 2000, rng) is None
+
+
 def test_launched_robot_is_measured_in_3d():
     """Robot B is thrown up at 2 m/s and sideways by the hit. Seen from a camera 1.3 m up, it looks pushed
     away from the camera while in the air; with its flight fitted, the hit fit must give the true 3-D

@@ -1392,17 +1392,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             for a_, b_, sl_, peak_, _ in lifted:      # lift right after the hit, seen by two low cameras
                 if c["t"] - 0.3 <= a_ <= c["t"] + 0.8:
                     launch[sl_] = np.nanmax([launch[sl_], peak_])
-            # a robot thrown into the air: its launch speed from the arc its height readings trace. The arc
-            # also finds throws the lift detector missed, when it is clear: a high one seen by two cameras
-            flights = [None, None]
-            for sl_ in range(2):
-                if out.witnesses:
-                    t_, z_, c_ = bottom_heights(list(out.witnesses.values()), sl_, gap[0] - 0.5, gap[1] + 1.5)
-                    fl_ = flight_fit(t_, z_, gap, s.n_draws, rng, cam=c_)
-                    if fl_ is not None and (np.isfinite(launch[sl_]) or (fl_["peak"] >= FLIGHT_SURE_M and fl_["n_air"] >= 5
-                                                                         and fl_["n_cams"] >= 2)):
-                        flights[sl_] = fl_
-            ready.append((c, views, gap, touch, contact_s, launch, flights))
+            ready.append((c, views, gap, touch, contact_s, launch))
         # the impact inside each contact from its click in the audio. All hits are needed first: together
         # they set how far the audio runs off the video
         clicks = [None] * len(ready)
@@ -1419,8 +1409,19 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             except Exception as e:  # noqa: BLE001     # the hits are still fitted, without audio times
                 clicks = [None] * len(ready)
                 out.notes.append(f"impact times from audio failed ({e}); hits fitted without them")
-        for (c, views, gap, touch, contact_s, launch, flights), click in zip(ready, clicks):
+        for (c, views, gap, touch, contact_s, launch), click in zip(ready, clicks):
             timed = click is not None and click.confident
+            # a robot thrown into the air: its launch speed from the arc its height readings trace, started
+            # at the click when there is one. The arc also finds throws the lift detector missed, when it is
+            # clear: a high one seen by two cameras
+            flights = [None, None]
+            for sl_ in range(2):
+                if out.witnesses:
+                    t_, z_, c_ = bottom_heights(list(out.witnesses.values()), sl_, gap[0] - 0.5, gap[1] + 1.5)
+                    fl_ = flight_fit(t_, z_, gap, s.n_draws, rng, cam=c_, t_impact=(click.t, click.sd) if timed else None)
+                    if fl_ is not None and (np.isfinite(launch[sl_]) or (fl_["peak"] >= FLIGHT_SURE_M and fl_["n_air"] >= 5
+                                                                         and fl_["n_cams"] >= 2)):
+                        flights[sl_] = fl_
             hr = fit_hit(views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs=specs,
                          heights=out.heights, launch=launch, flights=flights,
                          n_draws=s.n_draws, rng=rng, prefer=out.anchor,
