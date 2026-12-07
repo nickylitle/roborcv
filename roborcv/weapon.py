@@ -51,19 +51,13 @@ def _whitened(x: np.ndarray, rate: int, t0: float):
     return f[keep], t + t0, L.astype(np.float32)
 
 
-def _harmonics(f0: np.ndarray) -> np.ndarray:
-    """Number of harmonics of each candidate below F_TOP: the same band for every candidate, so that
-    half the true fundamental (twice the harmonics, half of them missing) scores lower."""
-    return (F_TOP / f0).astype(int)
-
-
 def _salience(L: np.ndarray, df: float, f0: np.ndarray) -> np.ndarray:
     """S[f0, t] = sum over harmonics h of (level at h f0 - level halfway to the harmonic below),
     divided by sqrt(number of harmonics). The halfway term cancels the noise and marks down a
     candidate at twice the true fundamental (whose halfway points are the odd harmonics); the square
     root marks down one at half the true fundamental (half of its harmonics are missing)."""
     Lm = ndimage.maximum_filter1d(L, size=3, axis=0)
-    nh = _harmonics(f0)
+    nh = (F_TOP / f0).astype(int)                                # the same band for every candidate
     S = np.zeros((len(f0), L.shape[1]), np.float32)
     top = L.shape[0] - 1
     for h in range(1, int(nh.max()) + 1):
@@ -601,7 +595,8 @@ def analyse(x: np.ndarray, rate: int, t0: float, hit_times=(), t_from: float | N
     time of sample 0."""
     tls = timelines(x, rate, t0, t_from=t_from, t_to=t_to)
     hits = [dict(t=float(th), weapons=[hit_drop(tl, float(th)) for tl in tls]) for th in hit_times]
-    falls = [dict(d, hit_t=None) for tl in tls for d in impacts(tl)]
+    falls = [dict(d, hit_t=None) for tl in tls for d in impacts(tl)       # a wobble of the track is not a fall
+             if "speed_ratio" not in d or d["speed_ratio"].pct(95) < 1.0]
     seen = {(d["weapon"], d["t_drop"]): d for d in falls}
     for h in hits:                                                 # two hits close together can share one drop
         for d in h["weapons"]:
