@@ -51,6 +51,7 @@ roborcv process nhrl_oct26_12lb W-11 --fine --contact --export out/W-11
 roborcv overlay nhrl_oct26_12lb W-11 --start 10 --end 20         # tracks drawn on the video
 roborcv rpm Buzzzz-Kill --weight-class 12                        # one robot's weapon speed across its fights
 roborcv archetype Larg Blue_Cheese                               # weapon type from the NHRL wiki
+roborcv owners                                                   # whose weapon is each tone, over all fights
 roborcv summary --weight 12                                      # pooled numbers across stored fights
 roborcv validate --trials 10                                     # synthetic fights with known truth
 ```
@@ -60,6 +61,11 @@ roborcv validate --trials 10                                     # synthetic fig
 - **Archetypes** (vertical spinner, drum, eggbeater, midcutter, lifter, ...) come from the "Weapon" row
   of each robot's page on the NHRL wiki (wiki.nhrl.io), else its weapon category; "unknown" when the
   page says nothing. Each answer is cached, and each processed fight's notes and `summary.json` carry them.
+- **Whose weapon is each tone:** `roborcv owners` fits every stored fight at once (each robot's tone is
+  about the same in all its fights) and writes owner probabilities to the `weapon_owners` table. Then
+  `summary` gives energy lost per hit and spin-up times per robot, from tones it owns at p >= 0.9.
+  Run it again after new fights are processed; a reprocessed fight's owners are cleared until then.
+  It takes about 8 minutes on one core for 580 tones.
 - **Video is streamed and never stored.** `--local-dir` uses video files you already have.
 - **Results** go to `roborcv_data/` (set `ROBORCV_DATA` to move it): SQLite results, the API cache and
   saved tracks. `--export` writes one fight's results to a folder: `summary.json`, `report.txt`, the

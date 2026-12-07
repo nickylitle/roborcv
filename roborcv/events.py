@@ -156,18 +156,19 @@ def dominant_fundamentals(tone_tracks, t_lo: float, t_hi: float, n_max: int = 2,
                           f_lo: float = 40.0, f_hi: float = 1500.0) -> list[float]:
     """Fundamental frequencies that explain the most tone-seconds (every track votes for f/h, h = 1..6)."""
     cands = []
+    tracks = []                 # (median frequency, seconds) of each track long enough, worked out once
     for tr in tone_tracks:
         m = (tr.t >= t_lo) & (tr.t <= t_hi)
         if m.sum() < 3:
             continue
         f = float(np.median(tr.f[m]))
-        w = float(tr.t[m][-1] - tr.t[m][0])
+        tracks.append((f, tr.t[m][-1] - tr.t[m][0]))
         for h in range(1, 7):
             if f_lo <= f / h <= f_hi:
-                cands.append((f / h, w, h))
+                cands.append(f / h)
     if not cands:
         return []
-    fs = np.array([c[0] for c in cands])
+    fs = np.array(cands)
     out: list[float] = []
     for _ in range(n_max):
         best, score = None, 0.0
@@ -175,13 +176,10 @@ def dominant_fundamentals(tone_tracks, t_lo: float, t_hi: float, n_max: int = 2,
             if any(abs(f0 / g - round(f0 / g)) < tol * max(1, round(f0 / g)) or abs(g / f0 - round(g / f0)) < tol * max(1, round(g / f0)) for g in out):
                 continue
             sc = 0.0
-            for tr in tone_tracks:
-                m = (tr.t >= t_lo) & (tr.t <= t_hi)
-                if m.sum() < 3:
-                    continue
-                r = float(np.median(tr.f[m])) / f0
+            for f, w in tracks:
+                r = f / f0
                 if round(r) >= 1 and abs(r - round(r)) / round(r) < tol:
-                    sc += (tr.t[m][-1] - tr.t[m][0]) / round(r) ** 0.5
+                    sc += w / round(r) ** 0.5
             if sc > score:
                 best, score = float(f0), sc
         if best is None or score < 3.0:

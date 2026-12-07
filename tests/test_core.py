@@ -981,6 +981,29 @@ def test_names_are_uncertain_after_a_long_contact_colour_cannot_check():
     assert len(store.pooled_samples(con, "dv")) == 3
 
 
+def test_weapon_numbers_pool_only_tones_whose_owner_is_known(tmp_path):
+    """A weapon tone's energy losses and spin-ups count for a robot only when the tone is its own with
+    enough probability; unresolved losses (upper limits) and other weight classes stay out."""
+    from roborcv import store
+    con = store.connect(":memory:")
+    con.execute("INSERT INTO fights (fight_id, weight_class) VALUES ('f', 12), ('g', 12), ('h', 30)")
+    for fid, lab, ke, note in (("f", "A", 0.1, "weapon A"), ("f", "A", 0.5, "weapon A; unresolved: silent"),
+                               ("f", "B", 0.2, "weapon B"), ("g", "A", 0.3, "weapon A"), ("h", "A", 0.4, "weapon A")):
+        con.execute("INSERT INTO quantities (fight_id, name, p50, notes) VALUES (?, ?, ?, ?)",
+                    (fid, f"weapon_{lab}.ke_lost_fraction", ke, note))
+    con.execute("INSERT INTO spinups (fight_id, label, t90_p50) VALUES ('f', 'A', 2.5), ('g', 'A', 3.5)")
+    csv_path = tmp_path / "owners.csv"
+    csv_path.write_text("fight_id,weapon,robot,p\nf,A,larg,0.97\nf,A,supernova,0.02\nf,B,supernova,0.6\n"
+                        "g,A,larg,0.5\ng,A,blackrose,0.5\nh,A,larg,0.99\n", encoding="utf-8")
+    owners = store.read_owner_probs(csv_path)
+    assert owners[("f", "A")] == {"larg": 0.97, "supernova": 0.02}
+    pw = store.pooled_weapon(con, owners, min_p=0.9, weight_class=12)
+    assert set(pw) == {"larg"}                      # f/B and g/A are not owned at p >= 0.9; h is 30 lb
+    assert pw["larg"]["ke_lost_fraction"] == [(0.1, 0.97)]
+    assert pw["larg"]["spinup_t90_s"] == [(2.5, 0.97)]
+    assert [v for v, _ in store.pooled_weapon(con, owners)["larg"]["ke_lost_fraction"]] == [0.1, 0.4]
+
+
 def test_witness_column_near_a_low_camera_stays_in_bounds():
     """Columns near a low camera's own plane: overflowed pixel coordinates once made each polygon fill
     take seconds, hanging a fight. Every column is either skipped or lies within reach of the image."""
@@ -1552,19 +1575,27 @@ def test_inner_floor_edge_is_found_past_a_stronger_skirt_top():
         assert np.median(np.abs(out_by)) < 0.02, np.median(out_by)
 
 
-def test_a_view_whose_floor_runs_into_the_glass_is_fitted_from_its_usual_mount():
+def test_a_view_whose_floor_runs_into_the_glass_is_fitted_from_its_usual_mount(tmp_path):
     # nhrl_oct26 Cage 2 Overhead: the floor colour runs into the glass on one side, so the floor region
     # finds two edges; checked fits of the same mount, turned and re-fitted to the edges, find it.
     # Cage 5's Overhead has one checked fit of its own, so it borrows the other 3 lb cages' Overheads
     from roborcv.camera import calibrate_from_mount
     from roborcv.cli import mount_calibrations, usual_camera_center
+    import shutil
+    from roborcv.cli import REPO_CALIB_DIR
     small = (2.4384, 2.4384)
-    starts = mount_calibrations("Cage-5-Overhead-High", "nhrl_jun26_cage5", floor_m=small)
+    root = tmp_path / "calibrations"        # a fixed set, so later checked fits do not change the test
+    for key, cam in (("nhrl_dec25_cage2", "Cage-2"), ("nhrl_dec25_cage6", "Cage-6"), ("nhrl_jun26_cage6", "Cage-6"),
+                     ("nhrl_oct26_cage5", "Cage-5"), ("nhrl_oct26_cage6", "Cage-6"), ("nhrl_dec25_cage2", "Cage-2")):
+        (root / key).mkdir(parents=True, exist_ok=True)
+        for f in (REPO_CALIB_DIR / key).glob(f"{cam}-*.yaml"):
+            shutil.copy(f, root / key / f.name)
+    starts = mount_calibrations("Cage-5-Overhead-High", "nhrl_jun26_cage5", root=root, floor_m=small)
     assert {"nhrl_dec25_cage2", "nhrl_dec25_cage6", "nhrl_oct26_cage5"} <= {k for k, _ in starts}
-    usual = usual_camera_center("Cage-5-Overhead-High", "nhrl_jun26_cage5", floor_m=small)
+    usual = usual_camera_center("Cage-5-Overhead-High", "nhrl_jun26_cage5", root=root, floor_m=small)
     assert np.linalg.norm(usual - [1.1, 0.0, 1.17]) < 0.15
-    assert usual_camera_center("Cage-5-Overhead-High", "nhrl_jun26_cage5") is None   # pooled only with the cage's size
-    assert mount_calibrations("Cage-5-Blue-High", floor_m=small) == []  # low cameras are not pooled
+    assert usual_camera_center("Cage-5-Overhead-High", "nhrl_jun26_cage5", root=root) is None   # pooled only with the cage's size
+    assert mount_calibrations("Cage-5-Blue-High", root=root, floor_m=small) == []  # low cameras are not pooled
     starts = [s for s in starts if s[0] in ("nhrl_dec25_cage2", "nhrl_dec25_cage6", "nhrl_jun26_cage6",
                                             "nhrl_oct26_cage5", "nhrl_oct26_cage6")]    # keeps the test short
     true = _look_at([0.98, 0.03, 1.06], [-0.5, 0.0, 0.0], f_over_w=0.42, W=1280, H=720, camera="Cage-5-Overhead-High")
@@ -1576,3 +1607,236 @@ def test_a_view_whose_floor_runs_into_the_glass_is_fitted_from_its_usual_mount()
     assert np.linalg.norm(cal.center - true.center) < 0.15
     far = np.array([[-1.2192, -1.2192, 0], [-1.2192, 1.2192, 0]])   # where the seen edges meet
     assert np.abs(cal.to_image(far) - true.to_image(far)).max() < 4.0
+
+def test_background_median_matches_numpy():
+    """The 8-bit sorted median gives the same backgrounds as numpy's median and nanmedian in floats,
+    with ties at 255, odd and even counts, and pixels excluded in every frame (plain median there)."""
+    import warnings
+    from roborcv.track import median_background
+    rng = np.random.default_rng(3)
+    for n, ch in ((9, 3), (10, 3), (7, 1)):
+        shape = (70, 40, ch) if ch > 1 else (70, 40)
+        frames = [np.where(rng.random(shape) < 0.2, 255, rng.integers(0, 256, shape)).astype(np.uint8) for _ in range(n)]
+        ex = [rng.random((70, 40)) < 0.4 for _ in range(n)]
+        for e in ex:
+            e[:3, :5] = True                                    # excluded in every frame
+        stack = np.stack(frames).astype(np.float32).reshape(n, 70, 40, ch)
+        want = np.median(stack, axis=0)
+        assert np.array_equal(median_background(frames).reshape(70, 40, ch), np.clip(want + 0.5, 0, 255).astype(np.uint8))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            nan = np.nanmedian(np.where(np.stack(ex)[..., None], np.nan, stack), axis=0)
+        nan = np.where(np.isfinite(nan), nan, want)
+        got = median_background(frames, exclude=ex).reshape(70, 40, ch)
+        assert np.array_equal(got, np.clip(nan + 0.5, 0, 255).astype(np.uint8))
+
+
+def test_kept_container_gives_the_same_frames(tmp_path):
+    """iter_frames(keep=True) seeks in the container it left open: the same frames as a fresh open, in
+    any order of windows."""
+    import av
+    from fractions import Fraction
+    from roborcv import media
+    video = tmp_path / "v.mp4"
+    rng = np.random.default_rng(5)
+    with av.open(str(video), "w") as c:
+        st = c.add_stream("libx264", rate=30, options={"g": "15"})
+        st.width, st.height, st.pix_fmt, st.time_base = 160, 96, "yuv420p", Fraction(1, 30)
+        for i in range(120):
+            vf = av.VideoFrame.from_ndarray(rng.integers(0, 256, (96, 160, 3), dtype=np.uint8), format="bgr24")
+            vf.pts = i
+            for pkt in st.encode(vf):
+                c.mux(pkt)
+        for pkt in st.encode():
+            c.mux(pkt)
+    wins = [(2.1, 2.6), (0.4, 0.9), (3.0, 3.5), (1.2, 1.4)]
+    fresh = [[(t, f.tobytes()) for t, f in media.iter_frames(video, a, b, scale=0.5)] for a, b in wins]
+    kept = [[(t, f.tobytes()) for t, f in media.iter_frames(video, a, b, scale=0.5, keep=True)] for a, b in wins]
+    assert len(media._KEPT) == 1
+    media.close_kept()
+    assert not media._KEPT
+    assert all(len(f) >= 5 for f in fresh) and kept == fresh
+
+
+
+
+def test_lab_at_pixels_matches_the_whole_frame():
+    """Lab worked out at the pixels asked for gives the whole frame's numbers there (every colour, at any
+    place in a row), for any number of pixels, none included."""
+    from roborcv.track import PixelLab, color_signature, lab_hist
+    rng = np.random.default_rng(4)
+    img = rng.integers(0, 256, (90, 130, 3), dtype=np.uint8)
+    full = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    lab = PixelLab(img)
+    for n in (0, 1, 7, 33, 2000):
+        ys, xs = rng.integers(0, 90, n), rng.integers(0, 130, n)
+        assert np.array_equal(lab[ys, xs], full[ys, xs])
+    pix = np.c_[rng.uniform(-3, 133, 500), rng.uniform(-3, 93, 500)]          # off the edge too: clipped
+    assert np.array_equal(color_signature(lab, pix), color_signature(full, pix))
+    assert np.array_equal(lab_hist(lab, pix.clip(0, 89)), lab_hist(full, pix.clip(0, 89)))
+    allc = np.stack(np.meshgrid(*[np.arange(0, 256, 3)] * 3, indexing="ij"), -1).reshape(-1, 1, 3).astype(np.uint8)
+    i = rng.permutation(len(allc))[:5001]
+    assert np.array_equal(cv2.cvtColor(allc[i], cv2.COLOR_BGR2LAB), cv2.cvtColor(allc, cv2.COLOR_BGR2LAB)[i])
+
+
+def test_low_camera_witness_from_kept_foregrounds():
+    """The low camera's first pass keeps each frame's foreground and its colours there; the witness pass
+    reads those instead of decoding the video again, with the same result as from the frames."""
+    from roborcv.camera import Calibration
+    from roborcv.synth import look_at_camera
+    from roborcv.witness import foregrounds, keep_foreground, kept_foregrounds, watch
+    W, H = 640, 360
+    sc = look_at_camera("low", [-2.5, -2.4, 0.55], [0.0, 0.0, 0.1], 420.0, -0.05, 0.0, W, H)
+    cal = Calibration("low", "test", W, H, sc.theta, np.eye(9) * 1e-8, (4.8768, 4.8768), 0.5, 20)
+    rng = np.random.default_rng(6)
+    bgs = [(c, np.clip(120 + rng.normal(0, 4, (H, W, 3)), 0, 255).astype(np.uint8)) for c in (10.5, 11.5)]
+    path = lambda ta: np.array([[0.9 * np.sin(ta / 1.3), 0.8 * np.cos(ta / 1.9)],
+                                [-0.8 * np.cos(ta / 1.7), 0.9 * np.sin(ta / 2.3)]])
+    t_f = np.arange(0, 3, 1 / 60)
+    fused = (t_f, np.stack([path(ta) for ta in t_f]), np.ones((len(t_f), 2), bool))
+    frames = []
+    for tf in 10.0 + np.arange(0.0, 2.0, 1 / 30):
+        img = bgs[0][1].copy()
+        for p, col in zip(path(tf - 10.0), ((40, 60, 200), (200, 160, 40))):
+            c = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * 0.15 + p
+            uv = cal.to_image(np.r_[np.c_[c, np.zeros(4)], np.c_[c, np.full(4, 0.12)]])
+            cv2.fillConvexPoly(img, cv2.convexHull(np.round(uv).astype(np.int32)), col)
+        frames.append((tf, np.clip(img + rng.normal(0, 3, img.shape), 0, 255).astype(np.uint8)))
+    kept = [keep_foreground(*x) for x in foregrounds(frames, cal, bgs)]
+    a = watch(foregrounds(frames, cal, bgs), cal, bgs, fused, 0.21, 0.14, "low", 0.0, 10.0)
+    b = watch(kept_foregrounds(kept), cal, bgs, fused, 0.21, 0.14, "low", 0.0, 10.0)
+    assert a.seen.mean() > 0.5 and (a.sig.sum(2) > 0.5).any()
+    for k in ("t", "seen", "z_top", "z_bot", "sig", "wall_m"):
+        assert np.array_equal(getattr(a, k), getattr(b, k), equal_nan=True), k
+
+
+def test_weapon_analysis_on_a_thread_matches_step_4():
+    """The weapon analysis process_fight starts beside the 4K windows gives step 4's numbers."""
+    import pickle
+    from concurrent.futures import Future
+    from roborcv import audio as audio_mod, weapon as weapon_mod
+    from roborcv.pipeline import _weapon_analysis
+    sr = 16000
+    t = np.arange(0, 30.0, 1 / sr)
+    f = np.where(t < 12, 180.0, np.where(t < 13, 120.0, 175.0))          # a weapon losing speed at a hit
+    x = (0.3 * np.sin(2 * np.pi * np.cumsum(f) / sr) + 0.01 * np.random.default_rng(1).normal(size=t.size)).astype(np.float32)
+    job = Future()
+    job.set_result((sr, x, 0.0))
+    (sr_, x_, ta), spec, tones, weapons = _weapon_analysis(job, "unused", 0.5, [12.0], 25.0)
+    spec0, tones0 = audio_mod.weapon_tones(x, sr, 0.0 - 0.5)
+    weapons0 = weapon_mod.analyse(x, sr, 0.0 - 0.5, [12.0], t_to=25.0)
+    assert x_ is x and pickle.dumps((spec, tones, weapons)) == pickle.dumps((spec0, tones0, weapons0))
+
+
+def test_hit_fit_drops_a_stray_position_at_the_contact_edge():
+    """Larg v Supernova 45.15 s: the first frame after the contact had Supernova 0.83 m off its path (a blob
+    split wrongly as the robots parted), and the after-hit segment extrapolated it to the impact: 9 m/s
+    against 0.4. That frame must be left out, and a clean hit must keep every frame."""
+    from roborcv.camera import Calibration
+    from roborcv.hits import ViewTrack, fit_hit
+    rng = np.random.default_rng(7)
+    cam = synth.standard_cameras(FLOOR, 1280, 720, rng)[0]
+    cal = Calibration(cam.name, "sim", 1280, 720, cam.theta.copy(), np.eye(9) * 1e-6, FLOOR, 1.0, 20)
+    t = np.arange(-0.4, 0.4, 1 / 30)
+    v0, v1 = np.array([1.0, 0.0]), np.array([-0.5, 1.0])
+    xy = [np.where(t[:, None] < 0, np.outer(t, v0), np.outer(t, v1)) + rng.normal(0, 0.005, (len(t), 2))
+          for _ in range(2)]
+    xy[1] = -xy[1] + [0.3, 0.0]
+    first = int(np.flatnonzero(t > 0.03)[0])                      # first frame after the contact
+    good = (t < -0.01) | (t > 0.03)
+
+    def fit(stray):
+        P = [p.copy() for p in xy]
+        if stray:
+            P[0][first] += [0.6, -0.5]
+        views = [[ViewTrack(cam.name, cal, t, cal.to_image(np.c_[p, np.full(len(t), 0.03)]), good)] for p in P]
+        return fit_hit(views, 0.0, (float(t[good & (t < 0)][-1]), float(t[first])), 3, FLOOR, 0.0127,
+                       n_draws=300, rng=np.random.default_rng(1))
+
+    clean, hit = fit(False), fit(True)
+    assert "spikes" not in clean.diagnostics
+    assert hit.diagnostics["spikes"] == {f"slot0:{cam.name}": [round(float(t[first]), 3)]}
+    for r in (clean, hit):
+        dv = np.array([r.quantities["slot0.dv_x"].median, r.quantities["slot0.dv_y"].median])
+        assert np.linalg.norm(dv - (v1 - v0)) < 0.4        # 9.4 m/s off with the stray frame kept
+
+
+def test_hit_window_clock_offset_from_the_robots_changing_speed():
+    """Two cameras' 4K windows of one hit, the second camera's times 20 ms late (its whole-fight sync was
+    measured on the 720p proxies): the lag that puts it on the first camera's clock comes from the robots
+    changing speed at the hit. Robots that only drive straight on say nothing about it."""
+    from roborcv.crosscal import window_lag
+    rng = np.random.default_rng(2)
+    ta = np.arange(-0.4, 0.4, 1 / 30)
+    tb = np.arange(-0.4, 0.4, 1 / 60) + 0.004
+
+    def pos(t, hit=True):
+        if not hit:
+            return np.stack([np.outer(t, [1.0, 0.5]), np.outer(t, [-1.0, 0.2]) + [0.5, 0.0]], 1)
+        a = np.where(t[:, None] < 0, np.outer(t, [2.0, 0.0]), np.outer(t, [-1.5, 1.0]))
+        b = np.where(t[:, None] < 0, np.outer(t, [-1.0, 0.0]), np.outer(t, [2.0, -0.5])) + [0.5, 0.0]
+        return np.stack([a, b], 1)
+
+    ok_a = np.repeat((np.abs(ta) > 0.05)[:, None], 2, 1)
+    ok_b = np.repeat((np.abs(tb) > 0.05)[:, None], 2, 1)
+    Pa = pos(ta) + rng.normal(0, 0.01, (len(ta), 2, 2))
+    Pb = pos(tb - 0.02) + [0.06, -0.03] + rng.normal(0, 0.01, (len(tb), 2, 2))      # a calibration offset too
+    lag, sd = window_lag(ta, Pa, ok_a, tb, Pb, ok_b)
+    assert abs(lag + 0.02) < 0.005 and sd < 0.01
+    noise = lambda t: rng.normal(0, 0.01, (len(t), 2, 2))
+    assert window_lag(ta, pos(ta, False) + noise(ta), ok_a, tb, pos(tb - 0.02, False) + noise(tb), ok_b) is None
+    # the pipeline moves the whole camera's hit views by the median over the fight's hits (not the contact
+    # frames: see sync_windows)
+    from roborcv.camera import Calibration
+    from roborcv.hits import ViewTrack
+    from roborcv.pipeline import sync_windows
+    cams = synth.standard_cameras(FLOOR, 1280, 720, rng)[:2]
+    cal = [Calibration(c.name, "sim", 1280, 720, c.theta.copy(), np.eye(9) * 1e-6, FLOOR, 1.0, 20) for c in cams]
+    fine = {c.name: {} for c in cams}
+    for k, th in enumerate((10.0, 20.0, 30.0)):
+        for c, cl, t, P, ok in ((cams[0], cal[0], ta, Pa, ok_a), (cams[1], cal[1], tb, Pb, ok_b)):
+            vs = [ViewTrack(c.name, cl, t + th, cl.to_image(np.c_[P[:, s] * 0.5, np.full(len(t), 0.045)]), ok[:, s])
+                  for s in range(2)]
+            fine[c.name][th] = (vs, dict(t=t + th))
+    notes = sync_windows(fine, cams[0].name, 0.045)
+    assert "+20 ms" in notes[0]
+    v, win = fine[cams[1].name][20.0]
+    assert np.allclose(v[0].t, tb + 20.0 - 0.02, atol=0.004) and np.allclose(win["t"], tb + 20.0)
+    assert np.allclose(fine[cams[0].name][20.0][0][0].t, ta + 20.0)
+
+
+def test_hit_window_frames_off_the_whole_fight_track_are_not_used():
+    """n038 Kazaa Lite v Black Rose 116.90 s: the overhead window lost Black Rose by the wall and its track
+    went to debris, then to Kazaa Lite, while the whole-fight tracks kept her by the wall. Those frames must
+    go; frames on the track, of a robot driving fast (the proxies' frame times wander), must stay."""
+    from roborcv.pipeline import off_track
+    t = np.arange(-0.4, 0.4, 1 / 30)
+    true = np.stack([np.c_[-1.8 - 0.1 * t, np.full(len(t), 1.1)], np.c_[-1.2 + 4.0 * t, 0.8 - 0.5 * t]], 1)
+    ok = np.ones(len(t), bool)
+    own = (t + 0.01, true + 0.02, ok)
+    anchor = (t - 0.004, true - [0.05, 0.03], ok)
+    win = true.copy()
+    win[(t > 0.05) & (t < 0.15), 0] = [-0.3, 0.8]                 # debris
+    win[t >= 0.15, 0] = win[t >= 0.15, 1] + 0.05                   # the other robot
+    seen = np.ones((len(t), 2), bool)
+    off = off_track(t, win, seen, [own, anchor])
+    assert np.array_equal(off[:, 0], t > 0.05) and not off[:, 1].any()
+    # one reference with the robots swapped there does not overrule the other
+    swapped = (own[0], own[1][:, ::-1], ok)
+    assert not off_track(t, true, seen, [swapped, anchor]).any()
+
+
+def test_stray_frame_check_keeps_a_fair_last_frame_of_a_scattered_segment():
+    """Larg v Supernova 56.09 s, contact view, after the hit (positions as resolved, m). Larg's last frame
+    is 23 cm off the others' extrapolation, but that is an extrapolation of a scattered segment (leverage
+    4.4): it stays (dropping it moved Larg's velocity change from 6.8 to 9.7 m/s). Supernova's last frame,
+    71 cm off after a 70 ms hole, goes."""
+    from roborcv.hits import _spikes
+    t0 = 56.1228
+    larg = np.array([[56.123, 2.96, 2.30], [56.135, 3.02, 2.31], [56.169, 3.15, 2.31], [56.188, 3.17, 2.37],
+                     [56.202, 3.23, 2.35], [56.235, 3.32, 2.39], [56.256, 3.26, 2.45], [56.290, 3.30, 2.46],
+                     [56.335, 3.49, 2.39]])
+    nova = np.array([[56.123, 2.82, 1.83], [56.135, 2.82, 1.85], [56.156, 2.76, 1.90], [56.169, 2.84, 1.91],
+                     [56.188, 2.80, 1.94], [56.202, 2.88, 1.92], [56.235, 2.83, 1.98], [56.302, 3.55, 2.28]])
+    assert not _spikes(larg[:, 0], larg[:, 1:], np.ones(len(larg), bool), t0).any()
+    assert np.flatnonzero(_spikes(nova[:, 0], nova[:, 1:], np.ones(len(nova), bool), t0)).tolist() == [7]

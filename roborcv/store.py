@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS weapons (
 CREATE TABLE IF NOT EXISTS spinups (
   fight_id TEXT, label TEXT, robot TEXT, t_start REAL, t_end REAL, f_start_hz REAL, plateau_hz REAL,
   fit_rms_hz REAL, tau_p5 REAL, tau_p50 REAL, tau_p95 REAL, t90_p5 REAL, t90_p50 REAL, t90_p95 REAL);
+CREATE TABLE IF NOT EXISTS weapon_owners (
+  fight_id TEXT, label TEXT, robot TEXT, p REAL, p_background REAL, fitted_at TEXT);
 CREATE INDEX IF NOT EXISTS q_name ON quantities(name);
 CREATE INDEX IF NOT EXISTS q_robot ON quantities(robot);
 CREATE INDEX IF NOT EXISTS e_kind ON events(kind);
@@ -75,7 +77,8 @@ def save_fight(con: sqlite3.Connection, result) -> None:
     """Replace everything stored for this fight with the new result."""
     rec = result.record
     fid = rec.fight_id
-    for tbl in ("fights", "hits", "quantities", "events", "tones", "weapons", "spinups"):
+    # weapon_owners too: its tone labels belong to the old result (`roborcv owners` fits them again)
+    for tbl in ("fights", "hits", "quantities", "events", "tones", "weapons", "spinups", "weapon_owners"):
         con.execute(f"DELETE FROM {tbl} WHERE fight_id = ?", (fid,))
     dur = (rec.stop_unix - rec.start_unix) if (rec.stop_unix and rec.start_unix) else rec.timer_s
     con.execute("INSERT INTO fights VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -147,6 +150,51 @@ def pooled_samples(con: sqlite3.Connection, name: str, robot: str | None = None,
         sql += " AND f.weight_class = ?"
         args.append(int(weight_class))
     return [samples_from_blob(r[0]) for r in con.execute(sql, args)]
+
+
+def read_owner_probs(path: str | Path) -> dict:
+    """Owner probabilities of weapon tones from a CSV with columns fight_id, weapon, robot, p (one row
+    per tone and candidate robot; robot as in fights.slot0_clean). Returns {(fight_id, weapon): {robot: p}}."""
+    import csv
+    out: dict = {}
+    with open(path, newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            out.setdefault((r["fight_id"], r["weapon"]), {})[r["robot"]] = float(r["p"])
+    return out
+
+
+def owner_probs(con: sqlite3.Connection) -> dict:
+    """Owner probabilities from the last `roborcv owners` fit, {(fight_id, weapon): {robot: p}}; {} if none."""
+    out: dict = {}
+    for fid, label, robot, p in con.execute("SELECT fight_id, label, robot, p FROM weapon_owners"):
+        out.setdefault((fid, label), {})[robot] = float(p)
+    return out
+
+
+def pooled_weapon(con: sqlite3.Connection, owner_p: dict | None = None, min_p: float = 0.9,
+                  weight_class: int | None = None) -> dict:
+    """Weapon numbers per robot from the tones it owns with probability at least min_p. owner_p as from
+    read_owner_probs; by default the weapon_owners table. Energy lost per hit leaves out unresolved drops
+    (upper limits). Returns {robot: dict(ke_lost_fraction=[(p50, owner p)], spinup_t90_s=[(p50, owner p)])}."""
+    owner_p = owner_probs(con) if owner_p is None else owner_p
+    wc = {r[0]: r[1] for r in con.execute("SELECT fight_id, weight_class FROM fights")}
+    out: dict = {}
+
+    def add(fid, label, key, value):
+        if value is None or (weight_class and wc.get(fid) != int(weight_class)):
+            return
+        for robot, p in owner_p.get((fid, label), {}).items():
+            if p >= min_p:
+                d = out.setdefault(robot, dict(ke_lost_fraction=[], spinup_t90_s=[]))
+                d[key].append((float(value), float(p)))
+
+    for fid, name, p50, notes in con.execute(
+            "SELECT fight_id, name, p50, notes FROM quantities WHERE name LIKE 'weapon_%.ke_lost_fraction'"):
+        if "unresolved" not in (notes or ""):
+            add(fid, name.split(".")[0][len("weapon_"):], "ke_lost_fraction", p50)
+    for fid, label, t90 in con.execute("SELECT fight_id, label, t90_p50 FROM spinups"):
+        add(fid, label, "spinup_t90_s", t90)
+    return out
 
 
 def event_rates(con: sqlite3.Connection, kind: str, min_p: float = 0.5, weight_class: int | None = None):

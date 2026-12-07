@@ -341,11 +341,10 @@ def event_key(tournament_id: str, cage) -> str:
     return f"{base}_cage{cage}"
 
 
-def fight_behaviour(export_dir, calib_root=None, window=(0.0, np.inf)) -> dict | None:
-    """Driving metrics of one exported fight, or None when it has no summary, no high-camera track or
-    no calibration for it. window (s from the fight start) limits the driving and the hits to part of
-    the fight, e.g. (0, 30) for the opening before damage builds up.
-    Returns dict(fight, camera, robots [2 dicts], hits [rows])."""
+def load_fight(export_dir, calib_root=None) -> dict | None:
+    """The best-tracked high camera of one exported fight, on the floor. None when it has no summary, no
+    high-camera track or no calibration for it. Returns dict(summary, fight, track, cal, t, pos, vel,
+    heading (F, 2; floor frame, front known, else NaN), clean, contact_filled, heading_filled)."""
     from . import config
     from .camera import Calibration
     from .pipeline import floor_xy
@@ -383,6 +382,22 @@ def fight_behaviour(export_dir, calib_root=None, window=(0.0, np.inf)) -> dict |
     conf = tr.theta_conf if tr.theta_conf is not None else np.ones(clean.shape)
     heading = np.where(clean & np.isfinite(front) & (conf > 0.05), tr.theta, np.nan)   # as overlay.py reads it
     n_head = heading_from_contacts(tr.t, heading, np.load(win[0])) if win else 0
+    return dict(summary=S, fight=f, track=tr, cal=cal, t=tr.t, pos=pos, vel=vel, heading=heading, clean=clean,
+                contact_filled=n_filled, heading_filled=n_head)
+
+
+def fight_behaviour(export_dir, calib_root=None, window=(0.0, np.inf)) -> dict | None:
+    """Driving metrics of one exported fight, or None when it has no summary, no high-camera track or
+    no calibration for it. window (s from the fight start) limits the driving and the hits to part of
+    the fight, e.g. (0, 30) for the opening before damage builds up.
+    Returns dict(fight, camera, robots [2 dicts], hits [rows])."""
+    L = load_fight(export_dir, calib_root)
+    if L is None:
+        return None
+    S, f, tr, cal, pos, vel, heading, clean = (L[k] for k in ("summary", "fight", "track", "cal", "pos", "vel",
+                                                             "heading", "clean"))
+    n_filled, n_head = L["contact_filled"], L["heading_filled"]
+    dur = float(f.get("duration_s") or np.inf)
     # a fight won by knockout, TKO or tap-out is measured only up to the loser's last drive: after that
     # one robot is dead, and both robots' numbers would describe that, not their driving
     t_end = dur
@@ -424,10 +439,8 @@ def _archetypes(path) -> dict:
         return {r["robot"]: (r["family"], r["kind"]) for r in csv.DictReader(fh)}
 
 
-def pool(outbox, out_dir=None, robots_csv=None, calib_root=None, window=(0.0, np.inf), suffix=""):
-    """Every exported fight under outbox (the newest export of each fight), as rows for the two tables.
-    With out_dir, also writes driving{suffix}.csv and driving_hits{suffix}.csv there. window: as in
-    fight_behaviour. Returns (robot rows, hit rows)."""
+def newest_exports(outbox) -> dict:
+    """fight_id -> export folder: the newest export of each fight under outbox that has a high camera's track."""
     newest = {}
     for sp in glob.glob(os.path.join(str(outbox), "*", "summary.json")):
         try:
@@ -439,9 +452,16 @@ def pool(outbox, out_dir=None, robots_csv=None, calib_root=None, window=(0.0, np
             continue
         if f["fight_id"] not in newest or f.get("processed_at", "") > newest[f["fight_id"]][0]:
             newest[f["fight_id"]] = (f.get("processed_at", ""), d)
+    return {k: d for k, (_, d) in sorted(newest.items())}
+
+
+def pool(outbox, out_dir=None, robots_csv=None, calib_root=None, window=(0.0, np.inf), suffix=""):
+    """Every exported fight under outbox (the newest export of each fight), as rows for the two tables.
+    With out_dir, also writes driving{suffix}.csv and driving_hits{suffix}.csv there. window: as in
+    fight_behaviour. Returns (robot rows, hit rows)."""
     arch = _archetypes(robots_csv or REPO / "roborcv_data" / "stats" / "robots.csv")
     rows, hit_rows = [], []
-    for fid, (_, d) in sorted(newest.items()):
+    for fid, d in newest_exports(outbox).items():
         try:
             b = fight_behaviour(d, calib_root, window)
         except Exception as e:                      # one bad export must not stop the night's pooling

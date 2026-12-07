@@ -27,7 +27,8 @@ from .identity import contact_segments, label_runs, reidentify
 from .media import iter_frames, read_audio, sample_frames, video_info
 from .track import run_tracker as _run_tracker  # noqa: F401
 from .track import SIG_BINS, RobotTracker, TrackResult, foreground, heading_tracks, median_background, run_tracker
-from .witness import bottom_heights, fused_floor, identity_votes, is_low, launch_evidence, launches, standing_heights
+from .witness import (bottom_heights, foregrounds, fused_floor, identity_votes, is_low, keep_foreground, launch_evidence,
+                      launches, standing_heights)
 
 log = logging.getLogger("roborcv")
 
@@ -510,6 +511,33 @@ def label_flips(t: np.ndarray, P: np.ndarray, seen: np.ndarray, refs: list, min_
     return np.where(v > 0, True, np.where(v < 0, False, flip))
 
 
+def off_track(t: np.ndarray, P: np.ndarray, seen: np.ndarray, refs: list, tol_m: float = 0.3,
+              lag_s: float = 0.05, need_all: bool = True) -> np.ndarray:
+    """(n, 2) frames of a hit window whose robot is far from where the whole-fight tracks (floor_track)
+    put that robot at that moment: the window's tracker followed something else there (a piece of the
+    other robot, debris, the other robot itself), and a stretch of such frames is a velocity change that
+    never happened. A reference counts only where it sees both robots apart. The 720p proxies' frame times
+    wander up to about 40 ms from the 4K originals', so the tolerance grows with the robot's speed by
+    lag_s. need_all: flagged only when every reference that sees the robot disagrees (one reference can
+    have the robots swapped)."""
+    seen = np.asarray(seen, bool)
+    n_far = np.zeros(P.shape[:2], int)
+    n_ref = np.zeros(P.shape[:2], int)
+    for tc, Q, ok in refs:
+        if len(tc) < 3:
+            continue
+        j = np.clip(np.searchsorted(tc, t), 1, len(tc) - 1)
+        j = np.where(np.abs(tc[j - 1] - t) < np.abs(tc[j] - t), j - 1, j)
+        near = ok[j] & (np.abs(tc[j] - t) < 0.02)
+        v = np.linalg.norm(np.gradient(np.where(ok[:, None, None], Q, np.nan), tc, axis=0), axis=2)[j]
+        tol = tol_m + lag_s * np.clip(np.nan_to_num(v, nan=10.0), 0.0, 10.0)
+        d = np.linalg.norm(P - Q[j], axis=2)
+        chk = near[:, None] & seen & np.isfinite(d)
+        n_ref += chk
+        n_far += chk & (d > tol)
+    return (n_far > 0) & ((n_far == n_ref) if need_all else True)
+
+
 def follow_coarse(res: TrackResult, coarse: TrackResult, cal_f, cal_c, z: float, min_sep_m: float,
                   anchor: tuple | None = None) -> int:
     """Give a hit window's robots the labels the camera's whole-fight track has (and the anchor's, when
@@ -564,17 +592,59 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     tr = RobotTracker(cal_f, bg, start, ROBOT_AREA_M2[weight_class], centroid_z=z, blur_sigma=1.5 / scale)
     tr.max_area_m2 = coarse.meta.get("max_area_m2", tr.max_area_m2)
     frames = ((t - src.offset_s, stab.warp(t, f) if stab is not None else f)
-              for t, f in iter_frames(url, t_hit - window + src.offset_s, t_hit + window + src.offset_s, scale=scale))
+              for t, f in iter_frames(url, t_hit - window + src.offset_s, t_hit + window + src.offset_s, scale=scale,
+                                      keep=True))
     grab = ContactGrab(tr) if grab else None       # the contact resolver's view of the window (--contact)
     res = run_tracker(frames, tr, src.recording.camera, on_frame=grab)
     reidentify(res, ref_window=(res.t[0], res.t[0] + 0.15)) if len(res.t) > 10 else None
     follow_coarse(res, coarse, cal_f, cal_c, z, 2 * ROBOT_RADIUS_M[weight_class], anchor)
+    _, Pf, _ = floor_track(res, cal_f, z)
+    off = off_track(res.t, Pf, ~res.merged & ~res.missing & np.isfinite(Pf).all(2),
+                    [floor_track(coarse, cal_c, z)] + ([anchor] if anchor is not None else []))
     views = []
     for s_ in range(2):
-        g = ~res.missing[:, s_] & ~res.merged[:, s_] & np.isfinite(res.uv[:, s_]).all(1) & steady(coarse, res.t)
+        g = ~res.missing[:, s_] & ~res.merged[:, s_] & np.isfinite(res.uv[:, s_]).all(1) & steady(coarse, res.t) & ~off[:, s_]
         views.append(ViewTrack(src.recording.camera, cal_f, res.t, res.uv[:, s_], g, sync_sd_s=src.sync_sd_s,
                                px_sd=1.0, theta=res.theta[:, s_], area=res.area[:, s_]))
     return views, grab.window(cal_f, src.recording.camera, res) if grab else None
+
+
+def sync_windows(fine_res: dict, anchor: str, z: float, min_hits: int = 3) -> list[str]:
+    """Put every camera's 4K hit windows on the anchor's windows' clock. The whole-fight sync is measured on
+    the 720p proxies, and the 4K originals are a frame or so off it (crosscal.window_lag): over about 95
+    fights the ceiling's windows ran 6 ms median, 32 and 27 ms at p10 and p90, from the overhead's. Each hit
+    gives a lag; one hit's alone scatters, so the camera is moved by the median over the fight (camera pairs
+    on those fights: within 2.15 sd 0.65 to 0.67, p90 gap 4.0 to 3.8 m/s; per-hit lags did worse).
+    The contact-resolver frames are left where they are: contact.py pairs the cameras' frames by time, and a
+    one-frame change in that pairing moved its first touch and parting by up to 0.25 s on Larg v Supernova
+    (8 of 24 robot-hits changed, as many worse as better against the gold track). Moving them waits for a
+    resolver that does not depend on which frames pair up. fine_res: {camera: {hit time: (views, contact
+    window)}}."""
+    from .crosscal import window_lag
+
+    def floor(views):
+        P = np.stack([backproject(v.calib.theta, v.uv, z, v.calib.cx, v.calib.cy)[:, :2] for v in views], 1)
+        return views[0].t, P, np.stack([v.good for v in views], 1)
+
+    ok = lambda fv: isinstance(fv, tuple) and fv[0] is not None
+    ref = {t: fv for t, fv in fine_res.get(anchor, {}).items() if ok(fv)}
+    notes = []
+    for cam, wins in fine_res.items():
+        if cam == anchor or not ref:
+            continue
+        lags = [r[0] for t, fv in wins.items() if ok(fv) and t in ref
+                for r in [window_lag(*floor(ref[t][0]), *floor(fv[0]))] if r is not None]
+        if len(lags) < min_hits:
+            notes.append(f"{cam}: 4K window clock not checked against {anchor}'s ({len(lags)} hits show it)")
+            continue
+        lag = float(np.median(lags))
+        for fv in wins.values():
+            if ok(fv):
+                for v in fv[0]:
+                    v.t = v.t + lag
+        notes.append(f"{cam}: 4K windows run {-1000 * lag:+.0f} ms against {anchor}'s (median of {len(lags)} hits, "
+                     f"spread {1000 * 1.4826 * float(np.median(np.abs(np.subtract(lags, lag)))):.0f} ms); moved onto its clock")
+    return notes
 
 
 KEEP_S = 0.25         # s kept before each contact and after it: the hit fit's before and after segments
@@ -597,7 +667,7 @@ class ContactGrab:
         self.shape = (0, 0)
 
     def __call__(self, t: float, o: dict, frame: np.ndarray) -> None:
-        from .track import lab_hist
+        from .track import PixelLab, lab_hist
         self.shape = frame.shape[:2]
         uv = np.where(o["missing"][:, None], np.nan, o["uv"])
         seen = np.isfinite(uv).all(1)
@@ -609,7 +679,7 @@ class ContactGrab:
         fg = o["fg"]
         close = sep < 3.0 * r or o["merged"].any()
         if seen.all() and not close:
-            lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+            lab = PixelLab(frame)
             pix = [_disc_pixels(fg, uv[s], 0.9 * r) for s in range(2)]
             if min(len(p) for p in pix) > 20:
                 self.clean.append((t, uv.copy(), [lab_hist(lab, p) for p in pix]))
@@ -1083,13 +1153,17 @@ def _witness_prep(src: "CameraSource", wc: int, t0: float, t1: float, scale: flo
     cal, _ = check_bump(cal, bgs)
     floor = cal.floor_mask(h, w, -0.10)
     warp = (lambda t, f: stab.warp(t, f)) if stab is not None else (lambda t, f: f)
-    tm, mo, prev = [], [], None
-    for tf, fr in iter_frames(src.path, f0, f1, scale=scale):
-        g = cv2.cvtColor(warp(tf, fr), cv2.COLOR_BGR2GRAY)
+    tm, mo, prev, kept = [], [], None, []
+    # the one decode of this camera: the witness pass later reads the kept foregrounds, not the video
+    for tf, fg, gain, fr in foregrounds(((tf, warp(tf, fr)) for tf, fr in iter_frames(src.path, f0, f1, scale=scale)),
+                                        cal, bgs):
+        g = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY)
         mo.append(float((cv2.absdiff(g, prev)[floor] > 12).mean()) if prev is not None else np.nan)
         tm.append(tf - src.offset_s)
         prev = g
-    return dict(cal=cal, stab=stab, stab_notes=stab_notes, bgs=bgs, f0=f0, f1=f1, t=np.array(tm), motion=np.array(mo))
+        kept.append(keep_foreground(tf, fg, gain, fr))
+    return dict(cal=cal, stab=stab, stab_notes=stab_notes, bgs=bgs, f0=f0, f1=f1, t=np.array(tm), motion=np.array(mo),
+                kept=kept)
 
 
 def _stage1_job(kind: str, args: tuple):
@@ -1104,9 +1178,8 @@ def _witness_job(src: "CameraSource", prep: dict, wc: int, scale: float, anchor_
     the floor motion both cameras see, then measure both robots in every frame."""
     from types import SimpleNamespace
     from .crosscal import video_lag
-    from .witness import scan_lag, watch
+    from .witness import kept_foregrounds, scan_lag, watch
     cal, stab, bgs, f0, f1 = prep["cal"], prep["stab"], prep["bgs"], prep["f0"], prep["f1"]
-    warp = (lambda t, f: stab.warp(t, f)) if stab is not None else (lambda t, f: f)
     cam = src.recording.camera
     lag, _ = video_lag(SimpleNamespace(t=anchor_t, motion=anchor_motion),
                        SimpleNamespace(t=prep["t"], motion=prep["motion"]))
@@ -1120,13 +1193,24 @@ def _witness_job(src: "CameraSource", prep: dict, wc: int, scale: float, anchor_
         lag, _ = scan_lag(samples, cal, bgs, fused, ROBOT_RADIUS_M[wc], robot_h, src.offset_s)
         note = (f"video runs {lag:+.2f} s against the anchor (from where the robots are found; the floor "
                 f"motion does not line up)") if np.isfinite(lag) else             "video sync with the high cameras not measurable, clocks taken as given"
-    wit = watch(((tf, warp(tf, fr)) for tf, fr in iter_frames(src.path, f0, f1, scale=scale)), cal, bgs, fused,
+    wit = watch(kept_foregrounds(prep["kept"]), cal, bgs, fused,
                 ROBOT_RADIUS_M[wc], robot_h, cam,
                 lag if np.isfinite(lag) else 0.0, src.offset_s)
     wit.notes += [f"{cam}: {n}" for n in prep["stab_notes"]]
     wit.notes.append(f"{cam}: low camera, witness only; {note}; each robot measured in "
                      f"{wit.seen[:, 0].mean():.0%} / {wit.seen[:, 1].mean():.0%} of frames")
     return wit
+
+
+def _weapon_analysis(audio_job, audio_source: str, off: float, hit_ts: list[float], t_to: float):
+    """Step 4's weapon tones and weapon speed timelines (process_fight runs it on a thread): the audio, as
+    read beside the tracking (read again if that failed, as step 4 does), its tones, and the analysis."""
+    try:
+        sr, x, ta = audio_job.result()
+    except Exception:  # noqa: BLE001
+        sr, x, ta = read_audio(audio_source)
+    spec, tones = audio_mod.weapon_tones(x, sr, ta - off)
+    return (sr, x, ta), spec, tones, weapon_mod.analyse(x, sr, ta - off, hit_ts, t_to=t_to)
 
 
 def _fit_job(views, t_hit: float, gap, wc: int, floor_m, floor_sd_m: float, specs, heights, launch, bottoms,
@@ -1158,13 +1242,17 @@ def window_jobs(cams: list[str], times: list[float], n_proc: int) -> list[tuple[
 def _fine_job(src: "CameraSource", coarse: TrackResult, times: list[float], wc: int, window: float,
               grab: bool = False, starts: dict | None = None, anchor: tuple | None = None) -> dict:
     """All 4K hit windows of one camera, in one process (the container and background are reused)."""
+    from .media import close_kept
     out = {}
-    for t in times:
-        try:
-            out[t] = fine_views(src, src.recording.url_original, coarse, t, wc, window, grab=grab,
-                                start_fallback=(starts or {}).get(t), anchor=anchor)
-        except Exception as e:  # noqa: BLE001
-            out[t] = e
+    try:
+        for t in times:
+            try:
+                out[t] = fine_views(src, src.recording.url_original, coarse, t, wc, window, grab=grab,
+                                    start_fallback=(starts or {}).get(t), anchor=anchor)
+            except Exception as e:  # noqa: BLE001
+                out[t] = e
+    finally:
+        close_kept()
     return out
 
 
@@ -1392,6 +1480,15 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         spent[stage] = spent.get(stage, 0.0) + now - clock[0]
         clock[0] = now
 
+    # the whole audio track streams in on a thread beside the video work (about 20 s from a URL, which
+    # this process would otherwise spend after the tracking, waiting on the network)
+    audio_job = None
+    if audio_source is not None:
+        from concurrent.futures import ThreadPoolExecutor
+        ex_ = ThreadPoolExecutor(1)
+        audio_job = ex_.submit(read_audio, audio_source)
+        ex_.shutdown(wait=False)            # the thread ends by itself when the track is read
+
     # 1. coarse tracking per calibrated fixed camera, one process per camera. Low cameras (side on)
     # cannot follow the robots on their own: when a high camera is there, they witness instead (1b)
     todo, low = [], []
@@ -1474,6 +1571,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                 for seg, v in identity_votes(res, list(out.votes)).items():
                     if v:
                         out.votes[seg].append(v)
+            for _, pr in ready_low:          # the kept foregrounds (about 100 MB a camera) are done with
+                pr.pop("kept", None)
             extra = witness_confirms(out, fused, z_nom)
             out.heights = standing_heights(list(out.witnesses.values()))
             if np.isfinite(out.heights).any():
@@ -1501,13 +1600,23 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             for s_, h in enumerate(hf)))
 
     # 2. hit candidates from the camera with the most clean frames
-    audio = None
+    audio, weapon_job = None, None
     if out.tracks:
         ref = reference_track(out)
         cal = ref.meta["calib"]
         xy = floor_xy(ref, cal, z_nom)
         good = ~ref.missing & ~ref.merged & np.isfinite(xy).all(2) & steady(ref, ref.t)[:, None]
         cands = [c for c in hit_candidates(ref.t, xy, good, ROBOT_RADIUS_M[wc], dv_thresh=1.0) if 0 <= c["t"] <= dur]
+        if audio_source is not None:
+            # step 4's weapon analysis needs only the audio and the hits' times (the candidates', in order):
+            # it runs on a thread beside the 4K windows and contacts, which work in other processes
+            from concurrent.futures import ThreadPoolExecutor
+            a_src = next((x for x in sources if x.path == audio_source), None)
+            hit_ts, a_off = [c["t"] for c in cands], a_src.offset_s if a_src else 0.0
+            ex_ = ThreadPoolExecutor(1)
+            weapon_job = (hit_ts, a_off, ex_.submit(_weapon_analysis, audio_job, audio_source, a_off, hit_ts,
+                                                    (dur or 180.0) + 5.0))
+            ex_.shutdown(wait=False)
         # 3. physics per candidate, from every camera (4K windows when asked, else the coarse track)
         fine_res: dict[str, dict] = {}
         if fine and cands:
@@ -1531,6 +1640,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                                      f"used the proxy")
                 else:
                     fine_res.setdefault(cam, {}).update(res)
+            out.notes += sync_windows(fine_res, out.anchor, z_nom)
             lap("4K windows")
         lifted = (launches(list(out.witnesses.values()), out.heights) if out.witnesses else []) + out.lifts
         ready, pending = [], []
@@ -1594,7 +1704,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         if audio_source is not None and ready:
             src = next((x for x in sources if x.path == audio_source), None)
             try:
-                audio = read_audio(audio_source)
+                audio = audio_job.result()
                 clicks, ck = impact_mod.impact_times(audio[1], audio[0], audio[2] - (src.offset_s if src else 0.0),
                                                      [impact_window(r[2], r[3]) for r in ready])
                 out.notes.append(f"impact times from audio clicks: {sum(k.confident for k in clicks)} of {len(clicks)} hits; "
@@ -1647,11 +1757,14 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
     if audio_source is not None:
         src = next((x for x in sources if x.path == audio_source), None)
         off = src.offset_s if src else 0.0
-        sr, x, ta = audio or read_audio(audio_source)
-        spec, tones = audio_mod.weapon_tones(x, sr, ta - off)
+        if weapon_job is not None and weapon_job[:2] == ([h["t"] for h in out.hits], off):   # as asked of the thread
+            (sr, x, ta), spec, tones, out.weapons = weapon_job[2].result()
+        else:
+            sr, x, ta = audio or (audio_job.result() if audio_job.exception() is None else read_audio(audio_source))
+            spec, tones = audio_mod.weapon_tones(x, sr, ta - off)
+            # weapon speed timelines, the speed each weapon loses at each hit, spin-ups
+            out.weapons = weapon_mod.analyse(x, sr, ta - off, [h["t"] for h in out.hits], t_to=(dur or 180.0) + 5.0)
         out.spectrogram, out.tones = spec, tones
-        # weapon speed timelines, the speed each weapon loses at each hit, spin-ups
-        out.weapons = weapon_mod.analyse(x, sr, ta - off, [h["t"] for h in out.hits], t_to=(dur or 180.0) + 5.0)
         weapon_mod.attach(out.weapons, out.hits)
         if out.tracks and src is not None and src.calib is not None and out.weapons.timelines:
             try:                    # whose tone is whose: evidence from loudness against distance to the mic
@@ -1741,6 +1854,20 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                                      fire_slot[inside], contact[inside], floor_half_m=(floor_m[0] / 2, floor_m[1] / 2),
                                      wall_band_m=ROBOT_RADIUS_M[wc] + 0.15)
         ev += hev
+        # one drive side down, read from the robots' paths over the whole fight (driveside.py): a vision vote
+        # that also finds a side coming back, which the commentary rarely says
+        try:
+            from . import archetype, driveside
+            from .behaviour import kinematics
+            pos_, vel_ = kinematics(ref.t, xy, good & ~ref.merged, ref.held)
+            width_ = [float(np.nanmedian(ref.footprint[:, s_, 1])) if np.isfinite(ref.footprint[:, s_, 1]).any()
+                      else np.nan for s_ in range(2)]
+            fight_ = dict(duration_s=dur, weight_class=wc, winner_slot=rec.winner_slot, win_method=rec.win_method)
+            hit_t = [h["t"] for h in out.hits if h["result"].diagnostics.get("valid", True)]
+            fams = tuple(archetype.lookup(n).family for n in rec.names)
+            ev += driveside.evidence(driveside.fight_drive(fight_, ref.t, pos_, vel_, ref.merged, width_, hit_t, fams))
+        except Exception as e:  # noqa: BLE001     # never lose a fight's events to this vote
+            out.notes.append(f"drive sides not read ({type(e).__name__}: {e})")
     out.events = events.combine(ev)
     flag_launches(out)
     lap("events")

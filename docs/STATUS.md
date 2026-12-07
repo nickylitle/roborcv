@@ -192,6 +192,70 @@ Ceiling calibration puts robots 0.4 m from the overhead's (3.6% in scale) and th
 refuses it, but the cross-check refits its pose on the robot tracks (1.7 px) and the 4K windows use
 that refit, so results are not hurt. Raw files elsewhere: 0.07 to 0.17 m apart, scale within 2%.
 
+**4K windows against the 720p tracks and the gold track (7 Dec, evening).** Checked frame by frame on e7's
+`windows.npz`. Note first: `oh_gt.npz` is the 720p overhead whole-fight track with hand-checked labels (it
+matches e7's 720p overhead track to 0.0 cm, repeated proxy frames included), so it tests 4K against 720p.
+- **Positions now agree.** After the label fixes above, the overhead 4K windows sit 0.1 to 2 cm (median per
+  hit) from the 720p track at every hit; the ceiling's sit a constant 2 to 9 cm off (its calibration, which
+  does not move a velocity change), except where it still swaps (20.11, 67.54, 79.28 s; those views are
+  left out of the fit already). Fitting the gold positions instead of the window's at the same frames gives
+  about the same error against the reference (median 1.22 against 1.43 m/s): what is left is the fit and the
+  reference, not the 4K positions. No calibration or scale difference between 4K and 720p was found.
+- **Cause 1, one stray frame at the contact edge** (the hit fit blowing up, as at 30.18 s on b1's 720p track).
+  45.15 s: Supernova's first frame after the contact is 0.83 m off its path (blob split as the robots part,
+  marked good), and the after-hit quadratic takes it to the impact: 9.2 m/s against 0.4, and Overhead v
+  Ceiling 7.6 m/s apart. Fix: `hits._spikes` predicts each frame of a segment from the others (the segment
+  fit without it) and drops the worst while it misses by more than 15 cm and 5 robust sd of the rest, at most
+  a third of the frames (`diagnostics["spikes"]` lists them). Leave-one-out misses on e7 run 0.7 cm median,
+  4.5 cm p90. A robust scale from all the misses failed: the stray frame inflates every other frame's miss.
+  A segment's last frame is predicted by extrapolation, so its miss is divided by sqrt(1 + leverage),
+  leverage capped at 4: without that a fair last frame of the 56.09 s contact view went (23 cm off at
+  leverage 4.4) and Larg's velocity change read 9.7 m/s against main's 6.8.
+- **Cause 2, the windows' clocks.** The whole-fight sync is measured on the 720p proxies, whose frame times
+  wander 0 to 40 ms from the 4K originals' through a fight (e7 overhead, per hit). The ceiling's 4K windows
+  therefore run about a frame off the overhead's: e7 median 18 ms; over 380 hits of 95 n-batch fights, p10 to
+  p90 -32 to +27 ms, half over a frame. `crosscal.window_lag` measures it per hit from the robots changing
+  speed (constant offset per robot removed; interpolation weights so noise ripples do not pick the lag; the
+  best lag must beat every lag 25 ms away by chi2 25, else none: 1 false lag in 100 straight-driving trials).
+  One hit's lag scatters (per-hit lags made agreement worse), so `pipeline.sync_windows` moves each camera's
+  hit views by the median over the fight. Not the contact-resolver frames: moving those too changed 8 of
+  e7's 24 robot-hits by 0.6 to 8 m/s, as many worse as better (53.34 s 8.8 to 0.5 m/s error, but 16.64 s
+  Larg 0.6 to 4.1, 79.28 s Supernova 0.8 to 2.8, and 56.51 s measured the 56.09 s impact a second time).
+  `contact.py` pairs the cameras' frames by time (`_groups`, within half a 60 fps frame), and a one-frame
+  change in the pairing moved its first touch and parting by up to 0.25 s. Next for contacts: a resolver
+  whose touch and parting do not hang on which frames pair up, and a check that two hits do not take the
+  same first touch.
+- **Cause 3, a window following something else for a stretch** (n038 116.90 s: the overhead window lost Black
+  Rose by the wall, took debris, then Kazaa Lite; overhead 11 m/s against ceiling 0.2). `pipeline.off_track`
+  drops window frames more than 0.3 m (plus 0.05 s times the robot's speed, for the proxies' wandering
+  clocks) from where every whole-fight track that sees the robots apart puts that robot. 4% of frames go.
+- **Effect,** offline refits of the n-batch's 4K windows (overhead and ceiling, about 95 fights; scratch
+  `eval_pairs.py`), camera pairs:
+
+  | | before | + stray frames | + window clocks | + off-track frames |
+  |---|---|---|---|---|
+  | pairs | 344 | 342 | 346 | 320 |
+  | gap median / p90 (m/s) | 0.89 / 5.75 | 0.84 / 4.02 | 0.79 / 3.81 | 0.74 / 2.89 |
+  | within 2.15 sd (target 0.90) | 0.64 | 0.65 | 0.68 | 0.69 |
+  | robot-hits measured | 568 | 576 | 577 | 574 |
+
+  With the stray-frame check's extrapolation allowance (above), the last column reads 320 pairs, gap 0.74 /
+  3.32 m/s, within 2.15 sd 0.68, 573 robot-hits.
+
+  Gold (e7's windows refitted, overhead and ceiling, 1000 draws): median vector error 1.40 to 1.28 m/s, p90
+  2.55 either way, coverage 0.41 either way; the overhead's own fits p90 4.49 to 2.65 m/s.
+- **Left:** pairs within 2.15 sd at 0.69 means each camera's sd is about 1.4 times too small (the correlated
+  centroid errors above). 53.34 s stays wrong (8.6 m/s): Larg is in the air over Supernova and its blob is
+  counted as Supernova's for 10 frames; neither check can see that. Synthetic validation (30 trials) is
+  unchanged to the digit: dv cover90 0.88 and 0.96, median error 1.9 and 2.0% (no stray frame is dropped
+  on clean tracks, and the synthetic fights have no 4K windows); the same after the changes below.
+- **End to end, Larg v Supernova against main** (a38c8c9, same data and seed; main gives e7's numbers to the
+  digit): gold 23 robot-hits, inside the 90% interval 0.39 both, median vector error 1.10 main and 1.14
+  branch. No robot-hit moves by more than 0.3 m/s (16.64 s Larg 0.6 to 0.8; 31.39 s Larg 0.7 to 0.4; 30.18 s
+  Supernova 2.6 to 2.3). On this fight the fixes mostly change which views are used, not the result: its
+  big errors (53.34 s, 13.53 s Larg, 56.09 s Larg) sit in the contact resolver and the airborne overlap.
+  The gain is in the camera pairs over many fights (table above).
+
 Next: the contacts that are not measured through (where
 the gold misses are). Then the fusion question:
 `hits.consistent_views` keeps the more informative camera and drops the other, which is overconfident
@@ -330,6 +394,29 @@ result decides it.
   opponents' (scattered between fights), which supports the flamethrower rule.
 - Harmonic folds make chance matches common: with x1, x2, /2, x3/2 and x2/3 at +-6%, a random tone
   matches about 40% of the time. Keep the folds to octaves and the tolerance tight.
+- **Joint fit across all fights (7 Dec, `roborcv_data/stats/discover_tone_owners.py`, report
+  `discover_tone_owners.md`).** One Bayesian mixture over all 314 fights and 453 tones at once: each robot has
+  one tone (or none: archetype prior), heard at x1, x2 or /2, drifting between events; each fight tone is
+  robot A's, robot B's or background; rpm tones are soft priors. Collapsed Gibbs, 4 chains. Results:
+  - **The rule above is mostly chance.** With robots re-paired at random it still owns 96 of 453 tones
+    (90%: 84 to 108) against 115 on the real pairings; its rpm-tone matches drop only from 87 to 62.
+  - Joint fit: **38 tones owned at p > 0.9** (8%), 161 at p > 0.9 given the tone is a weapon. Shuffled
+    pairings: 0 and 1 to 9. Synthetic tones from the fitted model: p in [0.9, 0.99) is right 92% of the
+    time (calibrated); "given a weapon" is right 77 to 89% (the rest are background tones).
+  - Several rpm-job tones disagree with the robots' own processed fights: Caldera 12 is 107 Hz in 11 of
+    17 fights (rpm job 152), Synthesis 30 107 Hz (rpm 82), Maximizer 123 Hz (rpm 104), Gored 390 Hz (rpm
+    139, x3). Leaving the rpm priors out gives more owners (53), not fewer.
+  - Limits: chains disagree on about 5% of tones (spread > 0.5); within-event scatter of a robot's
+    plateau is about 4 to 5%, so one-fight robots are never decided. More fights per robot is what helps.
+  - **In the package (8 Dec): `roborcv owners [--sweeps N] [--chains K]`** (`roborcv/owners.py`) runs
+    the fit over every stored fight and replaces the `weapon_owners` table (fight_id, label, robot, p,
+    p_background, fitted_at). `summary` and `store.pooled_weapon` read it by default (`--owners CSV`
+    overrides); `export` puts it in summary.json as `weapon_owners`. Reprocessing a fight clears its
+    rows. Deterministic for a seed; one process; the worker may run it (`{"cmd": "owners"}`). Defaults
+    (2 chains of 800 sweeps) took 8.3 min on one core for 419 fights and 583 tones (time grows with the
+    tone count): 60 tones owned at p > 0.9, 188 given a weapon. The
+    validation stays in `roborcv_data/stats/discover_tone_owners.py`, which now imports the package.
+  - Open: parallel tempering for the chains; per-tone shape (spin-up time, harmonics) as extra evidence.
 
 ### 5. Weapon tones split by an octave
 
@@ -434,6 +521,39 @@ e4 (9af525f, sharing the laptop with two tracking runs and the test suite): 221,
 on a quiet run.
 d4: 272, 115, 98, 9, 66, 9, 7 s; 576 s. d5: 484, 160, 59, 10, 48, 11, 17 s; 789 s. d6: 169, 72, 30, 7, 28,
 7, 0 s; 314 s. d7: 394, 0, 72, 23, 68, 20, 43 s; 620 s. d8: 223, 0, 67, 8, 17, 7, 7 s; 330 s. Tracking (high cameras) is now the bulk everywhere.
+
+7 Dec, profiled on W-11 (Larg v Supernova, 4 processes, beside the worker). The "hit fits" stage was mostly
+the main process reading the whole audio track from its URL (20 to 45 s, network), and "events" was the
+weapon-tone family search taking a median of every tone track again for every candidate (530,000 medians).
+Changed, every output the same to the bit (summary, report, all 967 exported arrays, against two runs of the
+old code), tests and `validate --trials 10` unchanged:
+- The audio track is read on a thread while the cameras track. The tone search takes each track's median once.
+- Backgrounds: per-pixel medians by an 8-bit sort (nanmedian on a knocked camera's backgrounds took 25 s
+  of a low camera's 105 s first pass).
+- 4K windows: the blurred background is made once per window (it was blurred again every frame), and each
+  process keeps its 4K file open and seeks for the next window (about 1 s a window).
+- Tracker: the grey and HSV images are not worked out twice when the light needed no correction; low
+  cameras convert a frame to Lab only when a robot is measured in it.
+W-11 with the old code: 170, 51, 142, 24, 52, 11, 9 s; 469 s wall. New: 164, 47, 110, 22, 3, 10, 1 s; 366 s
+(beside three worker fights against one). Left, bigger changes: low cameras are decoded in full twice (first
+pass, then the witness pass), about 30 s of their stage; the audio analysis (10 s) could run beside the 4K
+windows; the high-camera tracking (about 165 s, the critical path) is per-frame Python and OpenCV on
+640x360 frames, with full-frame Lab and HSV conversions where only robot pixels are read.
+
+Then, also identical to the bit (W-11 against main, summary, report and all 967 arrays):
+- Low cameras are decoded once. The first pass keeps each frame's foreground (bit-packed, about 3 kB) and
+  the frame's colours where it is set (about 10 kB); the witness pass reads those (about 100 MB a camera,
+  dropped once the witnesses are in). Low-camera stage 58 s to 16 s. The first pass does the foreground work
+  instead, so with 4 processes (two first passes queued in one) the tracking stage grows a few seconds;
+  with the worker's 6 processes they run beside the high cameras.
+- The weapon tones and speed timelines run on a thread beside the 4K windows (audio stage 11 s to 1 s).
+- Lab only at the pixels read (robot blobs), not the whole frame: OpenCV's 8-bit Lab depends on each
+  pixel's value alone (checked on all 16.7 million colours at every place in a row). HSV stays whole-frame:
+  the smoke count reads every floor pixel.
+W-11, two runs each, 4 processes at below-normal priority beside three worker fights: main 427 and 454 s
+(180/200, 58/59, 141/135, 22/29, 3/4, 11/15, 1/1 s); new 396 and 417 s (186/231, 16/16, 141/119, 32/31, 5/4,
+1/1, 2/2 s). About 34 s a fight on average; tracking and contacts move by 20 to 50 s between runs with the
+worker's load, so read only the low-camera and audio stages as measured savings.
 
 ### 9. Configuration matching (owner's request, 7 Dec; future, not started)
 
@@ -568,6 +688,65 @@ not predict impulse (Spearman -0.03, n 103). Angular momentum on 109 measured hi
 weapon loses under 3% of its speed), 14% bite-like, but 14% is also what chance pairing gives, so bites are
 not confirmed as a population. If a bite is real, its hundreds of joules can only go into cutting and heat.
 
+Traits against strength (8 Dec; `discover_strength_traits.md`, local). Bradley-Terry strength refitted
+without the processed fights, 124 robots with 3+ fights left, 916 tests: nothing survives Benjamini-Hochberg
+(smallest q 0.57). Leads that replicate in both halves (suggestive): at 12 lb, robots that drive briskly in
+the first 30 s are stronger (rho +0.30 adjusted), but opening speed does not separate winner from loser
+within a fight, so it marks a well-built robot, not a tactic; horizontals and undercutters that drive in to
+start hits are stronger (rho +0.6, 18 robots), verticals show nothing. Confident nulls: run-in speed at the
+hit, time pinned, worst hit taken, robot width. Limits: 2026 strengths are noisy (held-out slope 0.41), and
+confirming rho 0.2 needs about 400 to 550 rated robots with processed fights.
+
+Design loads (8 Dec; `discover_design_loads.md`, local; 317 fights, 3,292 hits; unresolved hits censored,
+not 0). Impulse per hit p50 / p90 / p99: 3 lb 1.9 / 5.9 / 12 N s, 12 lb 6.5 / 23 / 47, 30 lb 14 / 49 / 97.
+Worst hit per robot-fight median / p90: 3 lb 4.7 / 10.5, 12 lb 15 / 38.5, 30 lb 26 / 86 N s. At 12 lb the
+risk of a failure (weapon down, drive down, immobile, finished) within 5 s of a hit doubles at about 11 N s
+[6.6, 18] (2 m/s), 10% per hit at 20 to 40 N s; it follows the size of that hit, not the hit count or damage
+so far. 30 lb shows no threshold yet (7 failures), 3 lb is not resolved. Flips cost more than launches
+(stuck within 15 s 24% against 14%). Most failures (301 of 447) have no measured hit just before them.
+
+Exchanges, hit by hit within robot-fight (8 Dec; `discover_exchanges.md`, local; 315 fights, 1,611 usable
+hits, 583 tests with Benjamini-Hochberg). Solid: hit near a wall, a robot is launched or flipped 0.38x [0.20,
+0.57] as often as in the open (q 0.07, both halves), while stop calls are not rarer. Confident nulls: being
+hit side-on rather than face-on (dv ratio 0.94 [0.79, 1.12], fronts trusted in 296 of 630 robot-fights),
+driving into the hit (worse 1.05x [0.77, 1.38]), and time back to driving at the opponent after a hard hit
+(-0.06 s [-0.67, +0.52]). Undercutters and horizontals take their hard hits face-on (0.39x side-on, q 0.014,
+partly turning in just before contact). Suggestive: facing the opponent's weapon line 1.62x worse; a lost
+exchange is followed by another 59% against 52% shuffled. Matchup cells need about 3x the fights.
+
+Failures with no hit before them (8 Dec; `discover_failures.md`, local; 420 fights, 802 tests with
+Benjamini-Hochberg). 39% of the old "first failures" are not failures (robots still at the start, pauses
+under 10 s, winners switching off after a KO, commentary weapon-down calls contradicted by the robot's own
+tone: 16 of 46). Event probability 0.5 or more filters them (5% not lasting, against 56% below). The 460
+lasting failures come at ordinary moments: no candidate cause (grinding, unseen hits, pins, contact built
+up, failures while apart) beats control moments in both halves, and the rate is steady (0.27 per minute
+at 3 lb, 0.43 at 12 lb, 0.44 at 30 lb). Long contacts cost only their time (12 lb per-minute ratio 1.03
+[0.81, 1.33]). The 11 N s doubling above is fragile: most redos put it at 15 to 20 N s, and it vanishes
+without KO and tap-out finishes. Use about 20 N s for design.
+
+### 11b. One drive side down, from motion (7 Dec; in the pipeline since 8 Dec, 15e3d69)
+
+`roborcv/driveside.py` and `scripts/drive_side.py` read from the exported floor tracks when a tank robot
+has one drive side down and when it comes back. With one side dead the robot pivots about that wheel, so
+its centroid travels on arcs of radius about half its width and never straight. The path's radius every
+0.3 s is independent of heading, front and inversion (headings are too sparse to use). A 4-state HMM
+(both, one side down turning either way, immobile) smoothed over the whole fight gives intervals with a
+probability, first lost, recovered and seconds down. Excluded: contacts, 1 s after a hit, track flicker,
+the winner's victory spins after a KO or tap-out, meltybrains and multibots. Under 20 steps of clear
+travel is not judged (154 of 630 robot-fights).
+Validation: synthetic tank (dies, recovers, inverted for part): no false calls in 30 seeds, onset within
+0.3 s median. Commentary mentions where the robot is not pinned or in contact: 25 of 42 found (chance
+control 4 of 43); comfortable KO and tap-out winners: 5 of 125 flagged. Onset is a median 9.5 s before
+the mention. Only 3 recoveries are labelled, so recovery timing rests on the synthetic test. Misses: a
+weakened side that still drives wide arcs, and drive loss while pinned.
+Pooled (315 fights, `roborcv_data/stats/discover_drive_side.md`, local): a side goes down in 19% of
+judged robot-fights (3 lb 13%, 12 lb 19%, 30 lb 24%), comes back in a third of them, and stays down to the
+end in half. Robots that lose a side win 27% against 59%. Horizontal opponents take a side twice as often
+as verticals (33% against 16%).
+Proposed integration (not done, owner's call): in pipeline step 5, run `driveside.fight_drive` on the
+reference track and add `driveside.evidence(...)` to the event evidence as a vision vote for
+`drive_down`. It would let events report recoveries, which the commentary rarely gives.
+
 ### 12. New events by automatic calibration (8 Dec)
 
 `calibrate-auto` was run on four uncalibrated events (`l-cal-*` jobs) and every overlay checked by eye.
@@ -603,7 +782,7 @@ dropped. The first pass is unchanged, so every fit that worked is the same fit. 
 first. The second pass is not for low cameras: it accepted a wrong sep26pro SW fit (left edge on the
 skirt's outer face). The low oct25 and Cage 8 cameras still fail.
 
-**3 lb Cage 2 Overheads at the 2026 events (8 Dec, branch of agent a0c2a84).** Committed after an eye
+**3 lb Cage 2 Overheads at the 2026 events (8 Dec).** Committed after an eye
 check: jun26, oct26, feb26, mar26 (`nhrl_mar26_3lb__cage2`), nov26pro. That makes 199 decided Cage 2
 fights processable (jun26 41, oct26 40, feb26 44, mar26 44, nov26pro 30; the xp side events have their
 own keys and are not covered). Two changes did it:
@@ -623,6 +802,26 @@ Still not calibrated: apr26, may26, may26pro (the floor's far edge sits on the i
 two edges or fewer) and dec26pro. That is 122 decided fights. Also committed from the same runs:
 Cage 1 Ceiling at dec26pro (usual mount, rms 1.42) and at oct25 (rms 1.99, fitted before the 1.5 px
 limit; eye check good, so kept).
+
+### 13. Data from 2024 to mid 2025 (8 Dec)
+
+The matchup and exchange analyses ran out of fights (3 to 31 hits per matchup cell). `calibrate-auto` ran
+on 41 cages from January 2024 to June 2025 (`a-cal-*` jobs): 34 Overhead fits passed an eye check of the
+overlay and are in `calibrations/` (95d1a3d). Failed: apr24 Cage 1, mar24 Cage 4, and 3 lb Cage 2 at
+mar25, may25 and june25, oct24 Cage 5, june25 Cage 6. About 1,240 decided filmed fights in the 33 passing
+cages are queued (`r1*`, `r4*` 12 and 30 lb; `s*` 3 lb). Jan to Apr 2024 cameras are 1080p only (no 4K
+windows); three fights were moved to the front of the queue (`a0-canary-*`) to check that before the rest.
+Analysis tables, scouting reports per robot (`roborcv_data/stats/scout.py`) and the undercutter design
+brief (`UNDERCUTTER_DESIGN_BRIEF.md`) rebuild from `roborcv_data/stats/refresh.py`.
+
+### 14. Public data (8 Dec)
+
+`scripts/publish_data.py OUT_DIR [--push]` writes the results as CSV (no sample arrays, no commentary text)
+plus the guides in `docs/data/` (HOW_TO_USE, COLUMNS, FINDINGS) into a clone of the public data repository
+nickylitle/roborcv-data, and with `--push` commits and pushes when anything changed. Keep
+`docs/data/COLUMNS.md` in step when a column changes, and FINDINGS.md when a finding does. A Windows
+scheduled task ("roborcv publish data") runs it every 3 hours from the worker's clone into
+`~/roborcv_work/roborcv-data`, logging to `~/roborcv_work/publish_data.log`.
 
 ## Gold set
 
