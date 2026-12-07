@@ -687,6 +687,16 @@ driving into the hit (worse 1.05x [0.77, 1.38]), and time back to driving at the
 partly turning in just before contact). Suggestive: facing the opponent's weapon line 1.62x worse; a lost
 exchange is followed by another 59% against 52% shuffled. Matchup cells need about 3x the fights.
 
+Failures with no hit before them (8 Dec; `discover_failures.md`, local; 420 fights, 802 tests with
+Benjamini-Hochberg). 39% of the old "first failures" are not failures (robots still at the start, pauses
+under 10 s, winners switching off after a KO, commentary weapon-down calls contradicted by the robot's own
+tone: 16 of 46). Event probability 0.5 or more filters them (5% not lasting, against 56% below). The 460
+lasting failures come at ordinary moments: no candidate cause (grinding, unseen hits, pins, contact built
+up, failures while apart) beats control moments in both halves, and the rate is steady (0.27 per minute
+at 3 lb, 0.43 at 12 lb, 0.44 at 30 lb). Long contacts cost only their time (12 lb per-minute ratio 1.03
+[0.81, 1.33]). The 11 N s doubling above is fragile: most redos put it at 15 to 20 N s, and it vanishes
+without KO and tap-out finishes. Use about 20 N s for design.
+
 ### 11b. One drive side down, from motion (7 Dec; in the pipeline since 8 Dec, 15e3d69)
 
 `roborcv/driveside.py` and `scripts/drive_side.py` read from the exported floor tracks when a tank robot
@@ -755,6 +765,15 @@ cages are queued (`r1*`, `r4*` 12 and 30 lb; `s*` 3 lb). Jan to Apr 2024 cameras
 windows); three fights were moved to the front of the queue (`a0-canary-*`) to check that before the rest.
 Analysis tables, scouting reports per robot (`roborcv_data/stats/scout.py`) and the undercutter design
 brief (`UNDERCUTTER_DESIGN_BRIEF.md`) rebuild from `roborcv_data/stats/refresh.py`.
+
+### 14. Public data (8 Dec)
+
+`scripts/publish_data.py OUT_DIR [--push]` writes the results as CSV (no sample arrays, no commentary text)
+plus the guides in `docs/data/` (HOW_TO_USE, COLUMNS, FINDINGS) into a clone of the public data repository
+nickylitle/roborcv-data, and with `--push` commits and pushes when anything changed. Keep
+`docs/data/COLUMNS.md` in step when a column changes, and FINDINGS.md when a finding does. A Windows
+scheduled task ("roborcv publish data") runs it every 3 hours from the worker's clone into
+`~/roborcv_work/roborcv-data`, logging to `~/roborcv_work/publish_data.log`.
 
 ## Gold set
 
