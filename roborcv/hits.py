@@ -433,7 +433,7 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             sig = v.px_sd * mpp                  # px_sd: one number, or one per frame
             fp = _segment_fit(v.t[pre] - t_hit, P[pre], sig[pre])
             fq = _segment_fit(v.t[post] - t_hit, P[post], sig[post])
-            if fp and fq:
+            if fp and fq and min(fp["n"], fq["n"]) >= 3:      # two frames fit any line: their scatter is unknown
                 cov_b = lambda f: f["cov_unit"][1, 1] * max(1.0, f["chi2"] / max(f["dof"], 1))
                 dv = fq["coef"][1] - fp["coef"][1]
                 cov = np.eye(2) * (cov_b(fp) + cov_b(fq))
