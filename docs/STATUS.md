@@ -576,6 +576,15 @@ risk of a failure (weapon down, drive down, immobile, finished) within 5 s of a 
 so far. 30 lb shows no threshold yet (7 failures), 3 lb is not resolved. Flips cost more than launches
 (stuck within 15 s 24% against 14%). Most failures (301 of 447) have no measured hit just before them.
 
+Exchanges, hit by hit within robot-fight (8 Dec; `discover_exchanges.md`, local; 315 fights, 1,611 usable
+hits, 583 tests with Benjamini-Hochberg). Solid: hit near a wall, a robot is launched or flipped 0.38x [0.20,
+0.57] as often as in the open (q 0.07, both halves), while stop calls are not rarer. Confident nulls: being
+hit side-on rather than face-on (dv ratio 0.94 [0.79, 1.12], fronts trusted in 296 of 630 robot-fights),
+driving into the hit (worse 1.05x [0.77, 1.38]), and time back to driving at the opponent after a hard hit
+(-0.06 s [-0.67, +0.52]). Undercutters and horizontals take their hard hits face-on (0.39x side-on, q 0.014,
+partly turning in just before contact). Suggestive: facing the opponent's weapon line 1.62x worse; a lost
+exchange is followed by another 59% against 52% shuffled. Matchup cells need about 3x the fights.
+
 ### 12. New events by automatic calibration (8 Dec)
 
 `calibrate-auto` was run on four uncalibrated events (`l-cal-*` jobs) and every overlay checked by eye.
