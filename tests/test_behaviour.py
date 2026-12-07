@@ -163,3 +163,23 @@ def test_a_fight_exported_with_its_own_refitted_camera_is_measured_with_it(tmp_p
     b = fight_behaviour(tmp_path)
     assert b is not None and any(p.endswith(".calib.yaml") for p in loaded)
     assert 0.2 < b["robots"][0]["speed_p50"] < 0.4                    # |d/dt sin(t/3)| is at most 1/3 m/s
+
+
+def test_merged_frames_get_the_contact_resolvers_positions():
+    """Where the track lost a robot inside a contact, the resolver's floor positions fill it; frames the
+    resolver did not see clearly, or outside its window, stay empty."""
+    from roborcv.behaviour import fill_from_contacts
+    t = np.arange(0, 2, 0.02)
+    xy = np.zeros((len(t), 2, 2)); xy[:, 1, 0] = 1.0
+    clean = np.ones((len(t), 2), bool)
+    lost = (t > 0.8) & (t < 1.2)
+    clean[lost, 0] = False; xy[lost, 0] = np.nan
+    tc = np.arange(0.7, 1.3, 1 / 60)
+    xc = np.zeros((len(tc), 2, 2)); xc[:, 0, 0] = 0.5 * tc; xc[:, 1, 0] = 1.0
+    ok = np.ones((len(tc), 2), bool)
+    w = {"contact@0.700.t": tc, "contact@0.700.xy": xc, "contact@0.700.ok": ok, "contact@0.700.span": np.r_[0.7, 1.3]}
+    class Z(dict):
+        files = property(lambda self: list(self))
+    n = fill_from_contacts(t, xy, clean, Z(w))
+    assert n == lost.sum() and clean.all()
+    assert np.allclose(xy[lost, 0, 0], 0.5 * t[lost], atol=1e-9)

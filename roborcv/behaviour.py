@@ -241,6 +241,33 @@ def hit_summary(rows) -> dict:
                 front_hit_share=mean(off < 45.0), n_wall=len(pin), pinned_share=mean(pin))
 
 
+def fill_from_contacts(t, xy, clean, windows, max_step_s: float = 0.1) -> int:
+    """Put the contact resolver's positions (windows export, "contact@<t>.t/.xy/.ok": both robots on the
+    floor through each contact, from all cameras) where the track has none: the robots merge into one blob
+    at exactly the moments that matter (the run-in to a hit). xy (F, 2, 2) and clean (F, 2) are filled in
+    place, by straight lines between the resolver's own frames no more than max_step_s apart.
+    Returns the number of robot-frames filled."""
+    t = np.asarray(t, float)
+    n = 0
+    for k in {f.rsplit(".", 1)[0] for f in windows.files if f.startswith("contact@")}:
+        tc, xc, ok = windows[f"{k}.t"], windows[f"{k}.xy"], windows[f"{k}.ok"]
+        for s in range(2):
+            j = np.flatnonzero(ok[:, s] & np.isfinite(xc[:, s]).all(1))
+            if len(j) < 2:
+                continue
+            i = np.flatnonzero(~clean[:, s] & (t >= tc[j[0]]) & (t <= tc[j[-1]]))
+            if not len(i):
+                continue
+            nxt = np.clip(np.searchsorted(tc[j], t[i]), 1, len(j) - 1)
+            close = tc[j][nxt] - tc[j][nxt - 1] <= max_step_s
+            i = i[close]
+            for a in range(2):
+                xy[i, s, a] = np.interp(t[i], tc[j], xc[j, s, a])
+            clean[i, s] = True
+            n += len(i)
+    return n
+
+
 def last_driven(t, vel, slot: int, t1: float, min_speed: float = 0.3, min_s: float = 0.3) -> float:
     """The last time robot `slot` was driving (floor speed above min_speed for min_s in a row) up to t1.
     A robot knocked out sits still for the 10 s count and often longer before it; measured past this
@@ -302,6 +329,8 @@ def fight_behaviour(export_dir, calib_root=None) -> dict | None:
     cal = Calibration.load(own[0] if own else cals / f"{tr.camera}.yaml").scaled(tr.width, tr.height)
     xy = floor_xy(tr, cal, 0.5 * (zp["low"] + zp["high"]))
     clean = ~tr.missing & ~tr.merged & np.isfinite(xy).all(2)
+    win = sorted(d.glob("*__windows.npz"))
+    n_filled = fill_from_contacts(tr.t, xy, clean, np.load(win[0])) if win else 0
     pos, vel = kinematics(tr.t, xy, clean, tr.held)
     front = tr.meta.get("heading_front_rad")
     conf = tr.theta_conf if tr.theta_conf is not None else np.ones(clean.shape)
@@ -327,7 +356,7 @@ def fight_behaviour(export_dir, calib_root=None) -> dict | None:
         a = arch.get(s) or {}
         r.update(slot=s, robot=f[f"slot{s}"], opponent=f[f"slot{1 - s}"], family=a.get("family", ""),
                  kind=a.get("kind", ""), won=(None if f.get("winner_slot") is None else int(f["winner_slot"] == s)),
-                 measured_to_s=round(float(t_end), 1),
+                 measured_to_s=round(float(t_end), 1), contact_filled=int(n_filled),
                  clean_share=float(clean[in_fight, s].mean()) if in_fight.any() else np.nan,
                  held_share=float(tr.held[in_fight, s].mean()) if tr.held is not None and in_fight.any() else 0.0,
                  **hit_summary([h for h in hits if h["slot"] == s]))
