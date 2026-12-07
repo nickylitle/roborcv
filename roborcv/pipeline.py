@@ -1456,7 +1456,11 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
         out.weapons = weapon_mod.analyse(x, sr, ta - off, [h["t"] for h in out.hits], t_to=(dur or 180.0) + 5.0)
         weapon_mod.attach(out.weapons, out.hits)
         if out.tracks:
-            heard = heard_hits(out.weapons, reference_track(out), wc, z_nom)
+            try:
+                heard = heard_hits(out.weapons, reference_track(out), wc, z_nom)
+            except Exception as e:  # noqa: BLE001
+                heard = []
+                out.notes.append(f"weapon falls inside contacts not checked ({e})")
             if heard:
                 out.hits = sorted(out.hits + heard, key=lambda h: h["t"])
                 out.notes.append(f"{len(heard)} weapon falls heard with the robots together and no video hit: "
