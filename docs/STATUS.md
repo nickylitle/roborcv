@@ -76,11 +76,27 @@ Found 6 Dec (night), from b1 and the gold set:
   30.6 s, about 9% of the overhead's frames) give bit-identical positions with timestamps a frame
   apart. Dropping them changed the fit's errors little (median 1.46 to 1.43).
 
-Next: c1's `windows.npz` has each hit's real contact gap and every camera's 4K window. Compare the 4K
-window positions with the gold track frame by frame (wrong blob? time offset? label swap that
-`follow_coarse` missed?), and rerun the hit fit offline with and without the contact-edge frames, on
-the real gaps. Then the fusion question stands: today `hits.consistent_views` keeps the more
-informative camera and drops the other, which is overconfident when there is no third camera.
+Found 7 Dec, from c1's `windows.npz` against the gold track frame by frame:
+- **The main cause is label swaps inside the 4K windows** that `follow_coarse` missed. It cut a window
+  only where the robots merged, and voted only with the same camera's whole-fight track, which is often
+  lost exactly there. Examples: at 40.86 s the ceiling window is swapped throughout and the overhead from
+  the contact on; at 31.39 s the ceiling throughout and the overhead partway; also 5.71 and 79.28 s. The
+  contact resolver's view swaps too (40.86 s: 51 of 54 robot-frames).
+- **Fix (7 Dec):** `label_flips` cuts each window at every lost frame and every close pass (robots
+  nearer than two radii), votes each frame against the camera's own whole-fight track and the anchor's,
+  gives each stretch its majority, and lets a frame with a clear vote of its own keep it. The contact
+  view gets the same check against the anchor. Offline on c1: swapped robot-frames 433 to 121 of 2,725.
+  What is left is mostly airborne frames (5.71, 20.11 s), where the floor projection makes the gold
+  comparison itself unreliable.
+- **Hit fit rerun offline on the relabelled windows** (real gaps): against the straight-line reference,
+  median vector error 1.50 to 1.36 m/s, p90 6.2 to 3.5, coverage 0.58 to 0.54. 31.39 s Larg went from
+  15.7 m/s (error 17) to 2.0 (error 3). The intervals are still too narrow: coverage about 0.5 with
+  correct labels.
+
+Next: score c2 (the rerun with the fix). Then the fit itself (contact-edge outliers, intervals too
+narrow): bring the evidence to the owner before changing `hits.py`. Then the fusion question:
+`hits.consistent_views` keeps the more informative camera and drops the other, which is overconfident
+when there is no third camera.
 
 ### 2. Launches: arcs seen only on their way up (done 6 Dec, 50718f6; check on c1)
 

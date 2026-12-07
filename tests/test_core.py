@@ -319,9 +319,27 @@ def test_hit_window_takes_its_labels_from_the_whole_fight_track():
     coarse = track(cal_c, np.arange(-0.6, 0.6, 1 / 30))
     fine = track(cal_f, np.arange(-0.4, 0.4, 1 / 60) + 0.004, swap_after=-0.04)     # swapped from the contact on
     truth = track(cal_f, fine.t)
-    assert follow_coarse(fine, coarse, cal_f, cal_c, 0.045) == 1
-    assert np.allclose(fine.uv, truth.uv)
-    assert follow_coarse(fine, coarse, cal_f, cal_c, 0.045) == 0
+    assert follow_coarse(fine, coarse, cal_f, cal_c, 0.045, 0.42) > 0
+    apart = ~fine.merged.any(1)                 # merged frames hold no position of either robot
+    assert np.allclose(fine.uv[apart], truth.uv[apart])
+    assert follow_coarse(fine, coarse, cal_f, cal_c, 0.045, 0.42) == 0
+
+
+def test_hit_window_swap_at_a_close_pass_follows_the_anchor():
+    """The window's tracker swaps the robots as they pass close without ever merging, and the camera's own
+    whole-fight track has lost them by then: the anchor's track alone must put the labels back, also on the
+    close frames where the anchor still tells them apart. A window that is right is left alone."""
+    from roborcv.pipeline import label_flips
+    t = np.arange(-0.4, 0.4, 1 / 60)
+    true = np.stack([np.c_[t, np.full(len(t), 0.1)], np.c_[-t, np.full(len(t), -0.1)]], 1)
+    seen = true.copy()
+    seen[t > 0] = seen[t > 0][:, ::-1]                       # swapped as they pass
+    both = np.ones(len(t), bool)
+    own = (t, true, t < -0.25)                               # the camera's own track lost them early
+    anchor = (t + 0.003, true, np.ones(len(t), bool))
+    flip = label_flips(t, seen, both, [own, anchor], 0.42)
+    assert np.array_equal(flip, t > 0)
+    assert not label_flips(t, true, both, [own, anchor], 0.42).any()
 
 
 def test_weapon_fall_inside_a_contact_is_kept_as_a_heard_hit():

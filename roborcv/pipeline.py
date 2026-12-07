@@ -459,36 +459,60 @@ def heard_hits(an, ref: TrackResult, weight_class: int, z: float) -> list[dict]:
     return out
 
 
-def follow_coarse(res: TrackResult, coarse: TrackResult, cal_f, cal_c, z: float, margin_m: float = 0.05) -> int:
-    """Give a hit window's robots the labels the camera's whole-fight track has. The window's own tracker
-    can swap them in a contact, and its colour check has only the window's first 0.15 s to learn from;
-    the whole-fight track was relabelled with the whole fight's colour evidence. Each stretch between
-    contacts takes the labelling that puts it on the whole-fight track's robots (frames where both
-    tracks see both robots apart vote). Returns how many stretches were swapped."""
-    if len(res.t) < 3 or len(coarse.t) < 3:
-        return 0
-    j = np.clip(np.searchsorted(coarse.t, res.t), 1, len(coarse.t) - 1)
-    j = np.where(np.abs(coarse.t[j - 1] - res.t) < np.abs(coarse.t[j] - res.t), j - 1, j)
-    apart = lambda tr, k: ~tr.merged[k].any(1) & ~tr.missing[k].any(1) & np.isfinite(tr.uv[k]).all((1, 2))
-    use = (np.abs(coarse.t[j] - res.t) < 0.02) & apart(res, slice(None)) & apart(coarse, j)
-    Pf = [backproject(cal_f.theta, res.uv[:, s_], z, cal_f.cx, cal_f.cy)[:, :2] for s_ in range(2)]
-    Pc = [backproject(cal_c.theta, coarse.uv[j, s_], z, cal_c.cx, cal_c.cy)[:, :2] for s_ in range(2)]
-    same = np.linalg.norm(Pf[0] - Pc[0], axis=1) + np.linalg.norm(Pf[1] - Pc[1], axis=1)
-    cross = np.linalg.norm(Pf[0] - Pc[1], axis=1) + np.linalg.norm(Pf[1] - Pc[0], axis=1)
-    vote = np.where(use & (cross + margin_m < same), 1, np.where(use & (same + margin_m < cross), -1, 0))
-    stretch = np.cumsum(np.r_[0, np.diff(res.merged.any(1).astype(int)) == 1])    # a new stretch per contact
-    n = 0
+def floor_track(tr: TrackResult, cal, z: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A whole-fight track's two robots on the floor (t, (F, 2, 2) positions, frames that see both apart):
+    the reference a hit window's labels are checked against."""
+    P = np.stack([backproject(cal.theta, tr.uv[:, s_], z, cal.cx, cal.cy)[:, :2] for s_ in range(2)], 1)
+    return tr.t, P, ~tr.merged.any(1) & ~tr.missing.any(1) & np.isfinite(P).all((1, 2))
+
+
+def label_flips(t: np.ndarray, P: np.ndarray, both: np.ndarray, refs: list, min_sep_m: float,
+                margin_m: float = 0.1) -> np.ndarray:
+    """The frames of a hit window whose two robots must be swapped to sit on the reference tracks' robots.
+
+    Each frame where the window sees both robots votes once per reference (floor_track) that sees them
+    apart too. The window is cut into stretches at every frame where a robot is lost or the two are closer
+    than min_sep_m, and again where they come apart: the window's tracker can swap them there. Each
+    stretch takes its majority, and a frame with a clear vote of its own keeps it (a swap the cuts missed,
+    or one inside a close pass). Frames with no vote at all (merged, lost) keep the window's labels."""
+    close = both & (np.linalg.norm(P[:, 0] - P[:, 1], axis=1) < min_sep_m)
+    state = np.where(~both, 0, np.where(close, 1, 2))       # lost, close, clear: a new stretch at each change
+    stretch = np.cumsum(np.r_[0, state[1:] != state[:-1]])
+    v = np.zeros(len(t), int)
+    for tc, Q, ok in refs:
+        if len(tc) < 2:
+            continue
+        j = np.clip(np.searchsorted(tc, t), 1, len(tc) - 1)
+        j = np.where(np.abs(tc[j - 1] - t) < np.abs(tc[j] - t), j - 1, j)
+        use = both & ok[j] & (np.abs(tc[j] - t) < 0.02)
+        same = np.linalg.norm(P - Q[j], axis=2).sum(1)
+        cross = np.linalg.norm(P - Q[j][:, ::-1], axis=2).sum(1)
+        v += np.where(use & (cross + margin_m < same), 1, np.where(use & (same + margin_m < cross), -1, 0))
+    flip = np.zeros(len(t), bool)
     for k in np.unique(stretch):
         m = stretch == k
-        if vote[m].sum() > 0:
-            res.swap_slots(m)
-            n += 1
-    return n
+        flip[m] = v[m].sum() > 0
+    return np.where(v > 0, True, np.where(v < 0, False, flip))
+
+
+def follow_coarse(res: TrackResult, coarse: TrackResult, cal_f, cal_c, z: float, min_sep_m: float,
+                  anchor: tuple | None = None) -> int:
+    """Give a hit window's robots the labels the camera's whole-fight track has (and the anchor's, when
+    given as a floor_track of another camera). The window's own tracker can swap them in a contact, and its
+    colour check has only the window's first 0.15 s to learn from; the whole-fight tracks were relabelled
+    with the whole fight's colour evidence. Returns how many frames were swapped."""
+    if len(res.t) < 3 or len(coarse.t) < 3:
+        return 0
+    _, P, both = floor_track(res, cal_f, z)
+    refs = [floor_track(coarse, cal_c, z)] + ([anchor] if anchor is not None else [])
+    flip = label_flips(res.t, P, both, refs, min_sep_m)
+    res.swap_slots(flip)
+    return int(flip.sum())
 
 
 def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, weight_class: int,
                window: float = 0.4, scale: float = 0.5, z: float = 0.045, grab: bool = False,
-               start_fallback: np.ndarray | None = None):
+               start_fallback: np.ndarray | None = None, anchor: tuple | None = None):
     """Track both robots in a short window of the full-resolution original, with its true timestamps.
 
     Background: the coarse block background nearest the hit, upsampled; frame and background are both
@@ -527,7 +551,7 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     grab = ContactGrab(tr) if grab else None       # the contact resolver's view of the window (--contact)
     res = run_tracker(frames, tr, src.recording.camera, on_frame=grab)
     reidentify(res, ref_window=(res.t[0], res.t[0] + 0.15)) if len(res.t) > 10 else None
-    follow_coarse(res, coarse, cal_f, cal_c, z)
+    follow_coarse(res, coarse, cal_f, cal_c, z, 2 * ROBOT_RADIUS_M[weight_class], anchor)
     views = []
     for s_ in range(2):
         g = ~res.missing[:, s_] & ~res.merged[:, s_] & np.isfinite(res.uv[:, s_]).all(1) & steady(coarse, res.t)
@@ -685,6 +709,15 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
         mpp = _metres_per_px(ref.calib, uv, z)
         views[s].append(ViewTrack("contact", ref.calib, t, uv, ok, sync_sd_s=0.004, readout_max_s=0.0,
                                   px_sd=sd / mpp, theta=np.asarray(r["yaw"])))
+    if tr_ref is not None:      # the resolver's colour naming can still swap partway: follow the anchor's track
+        a, b = views[0][-1], views[1][-1]
+        X = np.stack([np.asarray(R["robots"][q]["xy"], float) for q in range(2)], 1)
+        flip = label_flips(t, X, a.good & b.good, [floor_track(tr_ref, tr_ref.meta["calib"], z)],
+                           2 * ROBOT_RADIUS_M[wc])
+        for f in ("uv", "good", "theta", "px_sd"):
+            x, y = np.array(getattr(a, f)), np.array(getattr(b, f))     # copies: R keeps the resolver's naming
+            x[flip], y[flip] = y[flip], x[flip]
+            setattr(a, f, x), setattr(b, f, y)
     # the impact: the first time the two boxes touch after a time they were apart
     sizes = np.asarray(R["sizes"])
     ok = np.asarray(R["robots"][0]["ok"]) & np.asarray(R["robots"][1]["ok"])
@@ -991,13 +1024,13 @@ def _witness_job(src: "CameraSource", wc: int, t0: float, t1: float, scale: floa
 
 
 def _fine_job(src: "CameraSource", coarse: TrackResult, times: list[float], wc: int, window: float,
-              grab: bool = False, starts: dict | None = None) -> dict:
+              grab: bool = False, starts: dict | None = None, anchor: tuple | None = None) -> dict:
     """All 4K hit windows of one camera, in one process (the container and background are reused)."""
     out = {}
     for t in times:
         try:
             out[t] = fine_views(src, src.recording.url_original, coarse, t, wc, window, grab=grab,
-                                start_fallback=(starts or {}).get(t))
+                                start_fallback=(starts or {}).get(t), anchor=anchor)
         except Exception as e:  # noqa: BLE001
             out[t] = e
     return out
@@ -1346,8 +1379,10 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                     if ok.any():
                         st[s_] = xy[np.flatnonzero(ok)[np.argmin(np.abs(ref.t[ok] - t0))], s_]
                 starts[c["t"]] = st
+            anchor = floor_track(ref, cal, z_nom)       # every other camera's windows are checked against it too
             jobs = [(next(x for x in sources if x.recording.camera == cam), out.tracks[cam],
-                     [c["t"] for c in cands], wc, s.hit_window_s, contact, starts) for cam in cams]
+                     [c["t"] for c in cands], wc, s.hit_window_s, contact, starts,
+                     None if out.tracks[cam] is ref else anchor) for cam in cams]
             for cam, res in zip(cams, run_parallel(_fine_job, jobs)):
                 if isinstance(res, Exception):
                     out.notes.append(f"{cam}: 4K windows failed ({res}); used the proxy")
