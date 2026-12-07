@@ -1,0 +1,520 @@
+{"id": "0000", "robot": "Larg", "front_deg": 40, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "motion blur"}
+{"id": "0001", "robot": "Supernova", "front_deg": 230, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0002", "robot": "Larg", "front_deg": 35, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "motion blur"}
+{"id": "0003", "robot": "Supernova", "front_deg": 230, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0004", "robot": "Larg", "front_deg": 40, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "motion blur"}
+{"id": "0005", "robot": "Supernova", "front_deg": 230, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "clear view of front U-frame and drum"}
+{"id": "0006", "robot": "Larg", "front_deg": 100, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "motion blur, tilted"}
+{"id": "0007", "robot": "Supernova", "front_deg": 225, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0008", "robot": "Larg", "front_deg": 85, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "ghosted, tilted"}
+{"id": "0009", "robot": "Supernova", "front_deg": null, "axis_deg": 155, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0010", "robot": "Larg", "front_deg": 55, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "tilted, both arm and side visible"}
+{"id": "0011", "robot": "Supernova", "front_deg": 165, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0012", "robot": "Larg", "front_deg": 280, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0013", "robot": "Supernova", "front_deg": 165, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0014", "robot": "Larg", "front_deg": 320, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "unsure", "note": "blurred, Supernova on its back end"}
+{"id": "0015", "robot": "Supernova", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "yes", "airborne": "unsure", "note": "blurred; Larg just below"}
+{"id": "0016", "robot": "Larg", "front_deg": 155, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0017", "robot": "Supernova", "front_deg": 280, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "blurred"}
+{"id": "0018", "robot": "Larg", "front_deg": null, "axis_deg": 10, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "yes", "note": "only a ribbed black strip at centre, probably Larg edge-on in flight; could be debris"}
+{"id": "0019", "robot": "Supernova", "front_deg": 340, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "motion blur; dark object at right edge"}
+{"id": "0020", "robot": "Larg", "front_deg": 180, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "unsure", "note": "stretched/blurred, forks into Supernova"}
+{"id": "0021", "robot": "both", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "yes", "airborne": "unsure", "note": "Larg's forks over Supernova at the centre, blurred"}
+{"id": "0022", "robot": "Larg", "front_deg": 70, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "motion blur"}
+{"id": "0023", "robot": "Supernova", "front_deg": 350, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "Larg close at right"}
+{"id": "0024", "robot": "Larg", "front_deg": 85, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "motion blur"}
+{"id": "0025", "robot": "Supernova", "front_deg": 345, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "blurred"}
+{"id": "0026", "robot": "Larg", "front_deg": 180, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate"}
+{"id": "0027", "robot": "Supernova", "front_deg": 90, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0028", "robot": "Larg", "front_deg": 105, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "stretched toward wall, maybe tilted up"}
+{"id": "0029", "robot": "Supernova", "front_deg": 90, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0030", "robot": "Larg", "front_deg": 105, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "stretched toward wall, maybe tilted up"}
+{"id": "0031", "robot": "Supernova", "front_deg": 80, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0032", "robot": "Larg", "front_deg": 105, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "stretched toward wall, maybe tilted up"}
+{"id": "0033", "robot": "Supernova", "front_deg": 70, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0034", "robot": "Larg", "front_deg": 105, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "stretched toward wall, maybe tilted up"}
+{"id": "0035", "robot": "Supernova", "front_deg": 85, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0036", "robot": "Larg", "front_deg": 105, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "stretched toward wall, maybe tilted up"}
+{"id": "0037", "robot": "Supernova", "front_deg": 90, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0038", "robot": "Larg", "front_deg": 105, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "stretched toward wall, maybe tilted up"}
+{"id": "0039", "robot": "Supernova", "front_deg": 90, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0040", "robot": "Larg", "front_deg": 105, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "stretched toward wall, maybe tilted up"}
+{"id": "0041", "robot": "Supernova", "front_deg": 85, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0042", "robot": "Larg", "front_deg": 100, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "stretched toward wall, maybe tilted up"}
+{"id": "0043", "robot": "Supernova", "front_deg": 85, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0044", "robot": "Larg", "front_deg": 95, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "stretched toward wall, maybe tilted up"}
+{"id": "0045", "robot": "Supernova", "front_deg": 90, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0046", "robot": "Supernova", "front_deg": 60, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0047", "robot": "Supernova", "front_deg": 10, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0048", "robot": "Larg", "front_deg": 235, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "half outside camera view, blurred"}
+{"id": "0049", "robot": "Supernova", "front_deg": 340, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0050", "robot": "Larg", "front_deg": 0, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "half outside camera view, apex not visible"}
+{"id": "0051", "robot": "Supernova", "front_deg": 295, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0052", "robot": "Larg", "front_deg": 355, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "half outside camera view; Supernova at its back"}
+{"id": "0053", "robot": "Supernova", "front_deg": 340, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Larg's back end against its front"}
+{"id": "0054", "robot": "Supernova", "front_deg": 65, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "half outside camera view"}
+{"id": "0055", "robot": "Larg", "front_deg": 320, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "tilted by wall, blue strip at wide end"}
+{"id": "0056", "robot": "Supernova", "front_deg": 125, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "half outside camera view"}
+{"id": "0057", "robot": "Larg", "front_deg": 70, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0058", "robot": "Supernova", "front_deg": 140, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0059", "robot": "Larg", "front_deg": 80, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0060", "robot": "Supernova", "front_deg": 150, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "motion blur"}
+{"id": "0061", "robot": "Larg", "front_deg": 330, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0062", "robot": "Supernova", "front_deg": 340, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred near wall"}
+{"id": "0063", "robot": "Larg", "front_deg": 215, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0064", "robot": "Supernova", "front_deg": 355, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "smeared along wall"}
+{"id": "0065", "robot": "Larg", "front_deg": 270, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "motion blur"}
+{"id": "0066", "robot": "Supernova", "front_deg": 310, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "motion blur near wall"}
+{"id": "0067", "robot": "Larg", "front_deg": 0, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred against side wall"}
+{"id": "0068", "robot": "Supernova", "front_deg": 250, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0069", "robot": "Larg", "front_deg": 0, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "motion blur"}
+{"id": "0070", "robot": "Supernova", "front_deg": 145, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0071", "robot": "Larg", "front_deg": 235, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0072", "robot": "Supernova", "front_deg": 140, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "blurred; Larg near its front corner"}
+{"id": "0073", "robot": "Larg", "front_deg": 225, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "yes", "airborne": "unsure", "note": "heavy blur, Supernova at its back"}
+{"id": "0074", "robot": "Supernova", "front_deg": 345, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "yes", "airborne": "unsure", "note": "blurred; centre at its rear edge where Larg's fork meets it"}
+{"id": "0075", "robot": "Larg", "front_deg": 180, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "yes", "note": "long horizontal motion streak"}
+{"id": "0076", "robot": "Supernova", "front_deg": null, "axis_deg": 160, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0077", "robot": "Larg", "front_deg": 15, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "yes", "note": "oversized and blurred"}
+{"id": "0078", "robot": "Supernova", "front_deg": 290, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "blurred"}
+{"id": "0079", "robot": "Larg", "front_deg": null, "axis_deg": 150, "conf": "low", "upside_down": "unsure", "touching": "yes", "airborne": "yes", "note": "edge-on mid-flip next to Supernova"}
+{"id": "0080", "robot": "Supernova", "front_deg": 310, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Larg edge-on (flipping) just below"}
+{"id": "0081", "robot": "Larg", "front_deg": 70, "axis_deg": null, "conf": "medium", "upside_down": "yes", "touching": "yes", "airborne": "no", "note": "solid underside plate; Supernova at its forks"}
+{"id": "0082", "robot": "Supernova", "front_deg": 320, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "yes", "airborne": "unsure", "note": "blurred; Larg forks against it"}
+{"id": "0083", "robot": "Larg", "front_deg": 120, "axis_deg": null, "conf": "medium", "upside_down": "yes", "touching": "yes", "airborne": "no", "note": "solid underside plate; forks at Supernova"}
+{"id": "0084", "robot": "both", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "yes", "airborne": "no", "note": "centre on the contact line between Supernova and upside-down Larg (Larg front ~110)"}
+{"id": "0085", "robot": "Larg", "front_deg": 25, "axis_deg": null, "conf": "medium", "upside_down": "yes", "touching": "yes", "airborne": "no", "note": "solid underside plate; Supernova at its back"}
+{"id": "0086", "robot": "Larg", "front_deg": 25, "axis_deg": null, "conf": "medium", "upside_down": "yes", "touching": "yes", "airborne": "no", "note": "underside up; Supernova at its back; centre on its black rear body"}
+{"id": "0087", "robot": "Larg", "front_deg": 215, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "yes", "airborne": "no", "note": "sparks at Supernova below its forks"}
+{"id": "0088", "robot": "Supernova", "front_deg": 70, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "yes", "airborne": "no", "note": "sparks; Larg forks on its front frame"}
+{"id": "0089", "robot": "Supernova", "front_deg": 90, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0090", "robot": "Supernova", "front_deg": 95, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0091", "robot": "Larg", "front_deg": 290, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "underside plate; stretched, against wall"}
+{"id": "0092", "robot": "Supernova", "front_deg": 75, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0093", "robot": "Larg", "front_deg": 150, "axis_deg": null, "conf": "medium", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "solid underside plate, treads showing, tilted"}
+{"id": "0094", "robot": "Supernova", "front_deg": 25, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0095", "robot": "Larg", "front_deg": 150, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate"}
+{"id": "0096", "robot": "Supernova", "front_deg": 65, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0097", "robot": "Larg", "front_deg": 170, "axis_deg": null, "conf": "medium", "upside_down": "yes", "touching": "yes", "airborne": "unsure", "note": "underside up, lying over Supernova's corner by wall"}
+{"id": "0098", "robot": "Supernova", "front_deg": 80, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Larg overlapping its front"}
+{"id": "0099", "robot": "Larg", "front_deg": 320, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "unsure", "note": "stretched; Supernova against its side"}
+{"id": "0100", "robot": "Supernova", "front_deg": 105, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Larg overlapping its front-right corner"}
+{"id": "0101", "robot": "Larg", "front_deg": 215, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0102", "robot": "Supernova", "front_deg": 350, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0103", "robot": "Larg", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0104", "robot": "Supernova", "front_deg": 325, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0105", "robot": "Larg", "front_deg": 270, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Supernova at its back corner"}
+{"id": "0106", "robot": "Supernova", "front_deg": 350, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Larg's back end at its corner"}
+{"id": "0107", "robot": "Larg", "front_deg": 290, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "unsure", "note": "stretched, rear propped on Supernova"}
+{"id": "0108", "robot": "Larg", "front_deg": 295, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "unsure", "note": "stretched, rear propped on Supernova"}
+{"id": "0109", "robot": "Larg", "front_deg": 325, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Supernova against its side"}
+{"id": "0110", "robot": "Supernova", "front_deg": 350, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "centre between robots; Larg against its side"}
+{"id": "0111", "robot": "Larg", "front_deg": 110, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0112", "robot": "Supernova", "front_deg": 40, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0113", "robot": "Larg", "front_deg": 305, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "tilted"}
+{"id": "0114", "robot": "Supernova", "front_deg": 5, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0115", "robot": "Larg", "front_deg": 205, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0116", "robot": "Supernova", "front_deg": 30, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0117", "robot": "Larg", "front_deg": 75, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "half outside camera view, apex not visible"}
+{"id": "0118", "robot": "Supernova", "front_deg": 10, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0119", "robot": "Larg", "front_deg": 105, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0120", "robot": "Supernova", "front_deg": 345, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0121", "robot": "Larg", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "yes", "note": "blurred, shadow detached, partly out of view"}
+{"id": "0122", "robot": "Supernova", "front_deg": 5, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "blurred"}
+{"id": "0123", "robot": "Supernova", "front_deg": 5, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "top panel with circle mark"}
+{"id": "0124", "robot": "Supernova", "front_deg": 285, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0125", "robot": "Supernova", "front_deg": 270, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "motion blur along its axis"}
+{"id": "0126", "robot": "Larg", "front_deg": 75, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate"}
+{"id": "0127", "robot": "Supernova", "front_deg": 280, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0128", "robot": "Larg", "front_deg": 295, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate"}
+{"id": "0129", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0130", "robot": "Larg", "front_deg": 190, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "yes", "airborne": "no", "note": "Supernova against its back corner"}
+{"id": "0131", "robot": "Supernova", "front_deg": 225, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Larg's back corner against it"}
+{"id": "0132", "robot": "Larg", "front_deg": 105, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate"}
+{"id": "0133", "robot": "Supernova", "front_deg": 215, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0134", "robot": "Larg", "front_deg": 40, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate"}
+{"id": "0135", "robot": "Supernova", "front_deg": 275, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0136", "robot": "Larg", "front_deg": 270, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate"}
+{"id": "0137", "robot": "Supernova", "front_deg": 0, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "blurred"}
+{"id": "0138", "robot": "Larg", "front_deg": 215, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate"}
+{"id": "0139", "robot": "Supernova", "front_deg": 0, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0140", "robot": "Larg", "front_deg": 155, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "only fork tip in view, rest outside camera"}
+{"id": "0141", "robot": "Supernova", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "mostly outside camera view; Larg fork tip above"}
+{"id": "0142", "robot": "Larg", "front_deg": 105, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate"}
+{"id": "0143", "robot": "Supernova", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "mostly outside camera view; centre at its edge"}
+{"id": "0144", "robot": "Larg", "front_deg": 45, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate; Supernova near at right"}
+{"id": "0145", "robot": "Supernova", "front_deg": 180, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "half outside camera view; Larg at left edge"}
+{"id": "0146", "robot": "Larg", "front_deg": 75, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate"}
+{"id": "0147", "robot": "Supernova", "front_deg": 140, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0148", "robot": "Larg", "front_deg": 5, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "looks tipped on its side"}
+{"id": "0149", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0150", "robot": "Larg", "front_deg": 50, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0151", "robot": "Supernova", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0152", "robot": "Larg", "front_deg": 155, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "ghosted by blur"}
+{"id": "0153", "robot": "Supernova", "front_deg": 270, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0154", "robot": "Larg", "front_deg": 190, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0155", "robot": "Supernova", "front_deg": 270, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0156", "robot": "Larg", "front_deg": 60, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "ghosted by motion blur"}
+{"id": "0157", "robot": "Supernova", "front_deg": 180, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "blurred"}
+{"id": "0158", "robot": "Larg", "front_deg": 350, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0159", "robot": "Supernova", "front_deg": 105, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "dark, ends hard to tell apart"}
+{"id": "0160", "robot": "Larg", "front_deg": 330, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0161", "robot": "Supernova", "front_deg": 200, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "motion blur near wall"}
+{"id": "0162", "robot": "Larg", "front_deg": 140, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0163", "robot": "Supernova", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred, conflicting cues"}
+{"id": "0164", "robot": "Larg", "front_deg": 165, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "tilted, blurred"}
+{"id": "0165", "robot": "Supernova", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "very blurred over logo"}
+{"id": "0166", "robot": "Larg", "front_deg": 170, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0167", "robot": "Supernova", "front_deg": 25, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "motion blur"}
+{"id": "0168", "robot": "Larg", "front_deg": 325, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "blurred"}
+{"id": "0169", "robot": "Supernova", "front_deg": 20, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "Larg at top edge"}
+{"id": "0170", "robot": "Larg", "front_deg": 325, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0171", "robot": "Supernova", "front_deg": 75, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0172", "robot": "Larg", "front_deg": 260, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0173", "robot": "Supernova", "front_deg": 75, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0174", "robot": "Larg", "front_deg": 115, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0175", "robot": "Supernova", "front_deg": 70, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred, ends not distinguishable"}
+{"id": "0176", "robot": "Larg", "front_deg": 185, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0177", "robot": "Supernova", "front_deg": 135, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0178", "robot": "Larg", "front_deg": 285, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "pale debris on it, blurred"}
+{"id": "0179", "robot": "Supernova", "front_deg": 70, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred, ends hard to tell apart"}
+{"id": "0180", "robot": "Larg", "front_deg": 255, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Supernova at its forks"}
+{"id": "0181", "robot": "Larg", "front_deg": 255, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "centre where Larg's arm overlaps Supernova's corner"}
+{"id": "0182", "robot": "Larg", "front_deg": 210, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Supernova's front at its arm"}
+{"id": "0183", "robot": "both", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "yes", "airborne": "no", "note": "centre in the gap where Supernova's front frame meets Larg's arm (Larg front ~210, Supernova front ~20)"}
+{"id": "0184", "robot": "Larg", "front_deg": 160, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0185", "robot": "Supernova", "front_deg": 50, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "blurred"}
+{"id": "0186", "robot": "Larg", "front_deg": 15, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "blue at wide end"}
+{"id": "0187", "robot": "Supernova", "front_deg": 330, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0188", "robot": "Larg", "front_deg": 245, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "Supernova close behind"}
+{"id": "0189", "robot": "Supernova", "front_deg": 320, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "yes", "airborne": "no", "note": "ends hard to tell apart; Larg at its lower corner"}
+{"id": "0190", "robot": "Larg", "front_deg": 330, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0191", "robot": "Supernova", "front_deg": 270, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0192", "robot": "Larg", "front_deg": 255, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "label looks blue"}
+{"id": "0193", "robot": "Supernova", "front_deg": null, "axis_deg": 150, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0194", "robot": "Larg", "front_deg": 145, "axis_deg": null, "conf": "low", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "heavy blur"}
+{"id": "0195", "robot": "Supernova", "front_deg": 325, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "ends hard to tell apart; Larg at lower left"}
+{"id": "0196", "robot": "Larg", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "yes", "note": "centre on blur/smear of flying Larg"}
+{"id": "0197", "robot": "Supernova", "front_deg": 245, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "Larg smear just off its front"}
+{"id": "0198", "robot": "Larg", "front_deg": 295, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0199", "robot": "Supernova", "front_deg": 320, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "ends hard to tell apart"}
+{"id": "0200", "robot": "Larg", "front_deg": 255, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "yes", "note": "oversized blur with sparks at wall"}
+{"id": "0201", "robot": "Supernova", "front_deg": 300, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "sparks"}
+{"id": "0202", "robot": "Supernova", "front_deg": 310, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0203", "robot": "Supernova", "front_deg": 350, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "yes", "airborne": "no", "note": "Larg edge-on (airborne) across its front; centre near overlap"}
+{"id": "0204", "robot": "Larg", "front_deg": 295, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "tilted"}
+{"id": "0205", "robot": "Supernova", "front_deg": 55, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0206", "robot": "Larg", "front_deg": 155, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "yes", "note": "smoke/blur blob, only fork tip clear"}
+{"id": "0207", "robot": "Supernova", "front_deg": 105, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0208", "robot": "Larg", "front_deg": 55, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "ghosted; pale debris on it"}
+{"id": "0209", "robot": "Supernova", "front_deg": 130, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0210", "robot": "Larg", "front_deg": 95, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "pale/ghosted"}
+{"id": "0211", "robot": "Supernova", "front_deg": 75, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0212", "robot": "Larg", "front_deg": 210, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0213", "robot": "Supernova", "front_deg": 75, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0214", "robot": "Larg", "front_deg": 300, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "ghosted by blur"}
+{"id": "0215", "robot": "Supernova", "front_deg": 80, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred, ends hard to tell apart"}
+{"id": "0216", "robot": "Larg", "front_deg": 60, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "looks tipped on its side, blurred"}
+{"id": "0217", "robot": "Larg", "front_deg": 5, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "half outside camera view, apex not visible"}
+{"id": "0218", "robot": "Supernova", "front_deg": 300, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0219", "robot": "Larg", "front_deg": 30, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "half outside camera view, apex not visible"}
+{"id": "0220", "robot": "Supernova", "front_deg": 355, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "blurred"}
+{"id": "0221", "robot": "Larg", "front_deg": 0, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "half outside camera view, apex not visible"}
+{"id": "0222", "robot": "Supernova", "front_deg": 55, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0223", "robot": "Larg", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "only a sliver in view at camera edge"}
+{"id": "0224", "robot": "Supernova", "front_deg": 5, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "blurred"}
+{"id": "0225", "robot": "Larg", "front_deg": 140, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "half outside camera view"}
+{"id": "0226", "robot": "Supernova", "front_deg": 55, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0227", "robot": "Larg", "front_deg": 330, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0228", "robot": "Supernova", "front_deg": 45, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0229", "robot": "Larg", "front_deg": 320, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0230", "robot": "Supernova", "front_deg": 20, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0231", "robot": "Larg", "front_deg": 50, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Supernova against its back"}
+{"id": "0232", "robot": "Supernova", "front_deg": 60, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Larg's back end over its front"}
+{"id": "0233", "robot": "Larg", "front_deg": 130, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "yes", "note": "oversized (lifted toward camera)"}
+{"id": "0234", "robot": "Supernova", "front_deg": 90, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "Larg close at upper left"}
+{"id": "0235", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0236", "robot": "Supernova", "front_deg": 130, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "partly outside camera view"}
+{"id": "0237", "robot": "Larg", "front_deg": 50, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0238", "robot": "Supernova", "front_deg": 95, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "partly outside camera view"}
+{"id": "0239", "robot": "Larg", "front_deg": 105, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0240", "robot": "Supernova", "front_deg": 125, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0241", "robot": "Larg", "front_deg": null, "axis_deg": 120, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "yes", "note": "edge-on, oversized, by wall"}
+{"id": "0242", "robot": "Supernova", "front_deg": 15, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0243", "robot": "Larg", "front_deg": null, "axis_deg": 110, "conf": "low", "upside_down": "unsure", "touching": "yes", "airborne": "yes", "note": "edge-on, standing up on Supernova"}
+{"id": "0244", "robot": "Supernova", "front_deg": 350, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "yes", "airborne": "no", "note": "Larg standing edge-on on its top side"}
+{"id": "0245", "robot": "Larg", "front_deg": 180, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Supernova against its side"}
+{"id": "0246", "robot": "Supernova", "front_deg": 40, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Larg just above its front"}
+{"id": "0247", "robot": "Larg", "front_deg": 60, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate, no label"}
+{"id": "0248", "robot": "Supernova", "front_deg": 325, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "Larg close above"}
+{"id": "0249", "robot": "Larg", "front_deg": 80, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate"}
+{"id": "0250", "robot": "Supernova", "front_deg": 350, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0251", "robot": "Larg", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid teal underside plate, no LARG text"}
+{"id": "0252", "robot": "Supernova", "front_deg": 60, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0253", "robot": "Larg", "front_deg": 300, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate"}
+{"id": "0254", "robot": "Supernova", "front_deg": 300, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "Larg below, not touching"}
+{"id": "0255", "robot": "Larg", "front_deg": 0, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate"}
+{"id": "0256", "robot": "Supernova", "front_deg": 245, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0257", "robot": "Larg", "front_deg": 355, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "yes", "note": "appears to sit on Supernova (grey plate below)"}
+{"id": "0258", "robot": "Larg", "front_deg": 355, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "yes", "note": "blurred; appears to sit on Supernova (grey plate below)"}
+{"id": "0259", "robot": "none", "front_deg": null, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "centre is bare floor; Larg in far corner"}
+{"id": "0260", "robot": "Larg", "front_deg": 215, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "yes", "airborne": "unsure", "note": "centre in gap between robots, nearest Larg's arm; Larg looks tipped on edge; fork on Supernova's frame"}
+{"id": "0261", "robot": "Larg", "front_deg": 0, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "solid underside plate"}
+{"id": "0262", "robot": "Supernova", "front_deg": 325, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0263", "robot": "Larg", "front_deg": 135, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0264", "robot": "Supernova", "front_deg": 315, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0265", "robot": "Larg", "front_deg": 120, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0266", "robot": "Supernova", "front_deg": 315, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0267", "robot": "Larg", "front_deg": 120, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0268", "robot": "Supernova", "front_deg": 310, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0269", "robot": "Larg", "front_deg": 195, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0270", "robot": "Supernova", "front_deg": 305, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "light plate end"}
+{"id": "0271", "robot": "Larg", "front_deg": 280, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0272", "robot": "Supernova", "front_deg": 120, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "blurred, ends hard to tell apart"}
+{"id": "0273", "robot": "Larg", "front_deg": 5, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "motion blur"}
+{"id": "0274", "robot": "Supernova", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "mostly outside camera view"}
+{"id": "0275", "robot": "Larg", "front_deg": 15, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "smoke, near wall"}
+{"id": "0276", "robot": "Supernova", "front_deg": 145, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0277", "robot": "Larg", "front_deg": 105, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0278", "robot": "Supernova", "front_deg": 180, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0279", "robot": "Larg", "front_deg": 330, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0280", "robot": "Supernova", "front_deg": 230, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "ends hard to tell apart"}
+{"id": "0281", "robot": "Larg", "front_deg": 20, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0282", "robot": "Supernova", "front_deg": 275, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0283", "robot": "Larg", "front_deg": 135, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0284", "robot": "Supernova", "front_deg": 305, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0285", "robot": "Larg", "front_deg": 135, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0286", "robot": "Supernova", "front_deg": 290, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0287", "robot": "Larg", "front_deg": 130, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0288", "robot": "Supernova", "front_deg": 285, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0289", "robot": "Larg", "front_deg": 135, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0290", "robot": "Supernova", "front_deg": 280, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0291", "robot": "Larg", "front_deg": 230, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0292", "robot": "Supernova", "front_deg": 295, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0293", "robot": "Larg", "front_deg": 255, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0294", "robot": "Supernova", "front_deg": 280, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0295", "robot": "Larg", "front_deg": 235, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0296", "robot": "Supernova", "front_deg": 270, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0297", "robot": "Larg", "front_deg": 175, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0298", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0299", "robot": "Larg", "front_deg": 100, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "pale/ghosted"}
+{"id": "0300", "robot": "Supernova", "front_deg": 310, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0301", "robot": "Larg", "front_deg": 160, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0302", "robot": "Supernova", "front_deg": 280, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0303", "robot": "Larg", "front_deg": 175, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0304", "robot": "Supernova", "front_deg": 270, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0305", "robot": "Larg", "front_deg": 60, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "smoke around"}
+{"id": "0306", "robot": "Supernova", "front_deg": 270, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0307", "robot": "Larg", "front_deg": 255, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "in smoke, stretched over wall edge"}
+{"id": "0308", "robot": "Supernova", "front_deg": 315, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "blurred"}
+{"id": "0309", "robot": "Supernova", "front_deg": 325, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0310", "robot": "Supernova", "front_deg": 320, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0311", "robot": "Supernova", "front_deg": 0, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0312", "robot": "Supernova", "front_deg": 20, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "motion blur"}
+{"id": "0313", "robot": "Supernova", "front_deg": 125, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0314", "robot": "Supernova", "front_deg": null, "axis_deg": 155, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "motion blur"}
+{"id": "0315", "robot": "Supernova", "front_deg": 300, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0316", "robot": "Supernova", "front_deg": 180, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred, dark"}
+{"id": "0317", "robot": "Supernova", "front_deg": 180, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0318", "robot": "Supernova", "front_deg": 180, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0319", "robot": "Supernova", "front_deg": 240, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "motion blur near wall"}
+{"id": "0320", "robot": "Supernova", "front_deg": 295, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0321", "robot": "Supernova", "front_deg": 335, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "motion blur near wall"}
+{"id": "0322", "robot": "Supernova", "front_deg": 0, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "motion blur"}
+{"id": "0323", "robot": "Supernova", "front_deg": 310, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "half outside camera view, dark"}
+{"id": "0324", "robot": "Supernova", "front_deg": 310, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "half outside camera view, dark"}
+{"id": "0325", "robot": "Supernova", "front_deg": 10, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0326", "robot": "Supernova", "front_deg": 5, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0327", "robot": "Supernova", "front_deg": 0, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0328", "robot": "Supernova", "front_deg": 0, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0329", "robot": "Supernova", "front_deg": 0, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0330", "robot": "Supernova", "front_deg": 355, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0331", "robot": "Supernova", "front_deg": 0, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0332", "robot": "Supernova", "front_deg": 0, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0333", "robot": "Supernova", "front_deg": 0, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0334", "robot": "Supernova", "front_deg": 5, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0335", "robot": "Supernova", "front_deg": 285, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "blurred over logo"}
+{"id": "0336", "robot": "Supernova", "front_deg": 270, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0337", "robot": "Supernova", "front_deg": 5, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "blue tint"}
+{"id": "0338", "robot": "Supernova", "front_deg": 290, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "blue tint"}
+{"id": "0339", "robot": "Supernova", "front_deg": 285, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0340", "robot": "Supernova", "front_deg": 285, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "blue tint"}
+{"id": "0341", "robot": "Supernova", "front_deg": 250, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "blue tint"}
+{"id": "0342", "robot": "Supernova", "front_deg": 220, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "half outside camera view, blue tint"}
+{"id": "0343", "robot": "Supernova", "front_deg": 215, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "half outside camera view, blue tint"}
+{"id": "0344", "robot": "Supernova", "front_deg": 215, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "half outside camera view, blue tint"}
+{"id": "0345", "robot": "Supernova", "front_deg": 210, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "partly out of view, blue tint"}
+{"id": "0346", "robot": "Supernova", "front_deg": 215, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "blue tint"}
+{"id": "0347", "robot": "Larg", "front_deg": 100, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": "half outside camera view; house robot lights at corner"}
+{"id": "0348", "robot": "Supernova", "front_deg": 180, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0349", "robot": "Supernova", "front_deg": 310, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0350", "robot": "Supernova", "front_deg": 335, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0351", "robot": "Larg", "front_deg": 240, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "forks against brown hazard/house-robot plate"}
+{"id": "0352", "robot": "Supernova", "front_deg": 335, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0353", "robot": "Supernova", "front_deg": 330, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "very blurred"}
+{"id": "0354", "robot": "Supernova", "front_deg": 320, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0355", "robot": "Supernova", "front_deg": 345, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0356", "robot": "Larg", "front_deg": 125, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "half out of view"}
+{"id": "0357", "robot": "Supernova", "front_deg": 25, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0358", "robot": "Larg", "front_deg": 180, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0359", "robot": "Supernova", "front_deg": 60, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0360", "robot": "Larg", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0361", "robot": "Supernova", "front_deg": 95, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0362", "robot": "Larg", "front_deg": 120, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0363", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0364", "robot": "Larg", "front_deg": 175, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0365", "robot": "Supernova", "front_deg": 285, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0366", "robot": "Larg", "front_deg": 285, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0367", "robot": "Supernova", "front_deg": 305, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0368", "robot": "Larg", "front_deg": 115, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0369", "robot": "Supernova", "front_deg": 305, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0370", "robot": "Larg", "front_deg": 225, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "unsure", "note": "blue marks at wide end, tilted?"}
+{"id": "0371", "robot": "Supernova", "front_deg": 310, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0372", "robot": "Larg", "front_deg": 310, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0373", "robot": "Supernova", "front_deg": 350, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0374", "robot": "Larg", "front_deg": 90, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0375", "robot": "Supernova", "front_deg": 5, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0376", "robot": "Larg", "front_deg": 45, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "yes", "note": "Larg sitting on top of Supernova; centre in overlap"}
+{"id": "0377", "robot": "Larg", "front_deg": 50, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "yes", "note": "Larg sitting on top of Supernova; centre in overlap"}
+{"id": "0378", "robot": "Larg", "front_deg": 50, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0379", "robot": "Supernova", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "tipped up in arena corner, partly out of view; Larg below"}
+{"id": "0380", "robot": "Larg", "front_deg": 80, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "forks reach Supernova at camera edge"}
+{"id": "0381", "robot": "Supernova", "front_deg": null, "axis_deg": 90, "conf": "low", "upside_down": "unsure", "touching": "yes", "airborne": "no", "note": "mostly outside camera view; Larg forks reach it"}
+{"id": "0382", "robot": "Larg", "front_deg": 60, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "apex hidden by Supernova, partly out of view"}
+{"id": "0383", "robot": "Supernova", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "yes", "airborne": "no", "note": "mostly outside camera view; Larg's arm against it"}
+{"id": "0384", "robot": "Supernova", "front_deg": 185, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "yes", "airborne": "no", "note": "Larg over its front-left corner; partly out of view"}
+{"id": "0385", "robot": "Supernova", "front_deg": 180, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "yes", "airborne": "no", "note": "pale-wheel side; Larg behind/over its corner"}
+{"id": "0386", "robot": "Larg", "front_deg": 295, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Supernova (underside up) against its side; centre near contact"}
+{"id": "0387", "robot": "Supernova", "front_deg": 85, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "yes", "airborne": "no", "note": "pale-wheel side; Larg against its side"}
+{"id": "0388", "robot": "Larg", "front_deg": 280, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Supernova against its side"}
+{"id": "0389", "robot": "Supernova", "front_deg": 10, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "yes", "airborne": "no", "note": "pale-wheel side; front frame against Larg"}
+{"id": "0390", "robot": "Larg", "front_deg": 280, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "yes", "airborne": "no", "note": "Supernova against its side"}
+{"id": "0391", "robot": "Supernova", "front_deg": 5, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "yes", "airborne": "no", "note": "pale-wheel side; front frame against Larg"}
+{"id": "0392", "robot": "Larg", "front_deg": 270, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "Supernova very close behind it"}
+{"id": "0393", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "Supernova very close behind it"}
+{"id": "0394", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0395", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0396", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0397", "robot": "Supernova", "front_deg": null, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "only a sliver in view at the camera edge"}
+{"id": "0398", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0399", "robot": "Supernova", "front_deg": null, "axis_deg": 90, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "only a sliver in view at camera edge"}
+{"id": "0400", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0401", "robot": "Supernova", "front_deg": 155, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "pale-wheel side"}
+{"id": "0402", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0403", "robot": "Supernova", "front_deg": 115, "axis_deg": null, "conf": "medium", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "pale-wheel side, looks enlarged"}
+{"id": "0404", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0405", "robot": "Supernova", "front_deg": null, "axis_deg": 130, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "yes", "note": "oversized, smeared over wall"}
+{"id": "0406", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0407", "robot": "Supernova", "front_deg": 0, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "dark and blurred near wall"}
+{"id": "0408", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0409", "robot": "Supernova", "front_deg": 335, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0410", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0411", "robot": "Supernova", "front_deg": 250, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0412", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0413", "robot": "Supernova", "front_deg": 175, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "pale-wheel side"}
+{"id": "0414", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0415", "robot": "Supernova", "front_deg": 145, "axis_deg": null, "conf": "high", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "pale-wheel side"}
+{"id": "0416", "robot": "Larg", "front_deg": 270, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0417", "robot": "Supernova", "front_deg": 85, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "dark; front judged from splayed rear wheel"}
+{"id": "0418", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0419", "robot": "Supernova", "front_deg": 335, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0420", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0421", "robot": "Supernova", "front_deg": 295, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0422", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0423", "robot": "Supernova", "front_deg": 155, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "pale-wheel side, looks enlarged"}
+{"id": "0424", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0425", "robot": "Supernova", "front_deg": 355, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "dark, near wall"}
+{"id": "0426", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0427", "robot": "Supernova", "front_deg": 195, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "underside plate with label"}
+{"id": "0428", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0429", "robot": "Supernova", "front_deg": 60, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "dark; front judged from splayed rear wheel"}
+{"id": "0430", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0431", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "medium", "upside_down": "yes", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0432", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0433", "robot": "Supernova", "front_deg": 125, "axis_deg": null, "conf": "medium", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "pale-wheel side, looks enlarged"}
+{"id": "0434", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0435", "robot": "Supernova", "front_deg": 325, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0436", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0437", "robot": "Supernova", "front_deg": 185, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "flat underside plate with label"}
+{"id": "0438", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0439", "robot": "Supernova", "front_deg": 60, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "dark; front judged from splayed rear wheel"}
+{"id": "0440", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0441", "robot": "Supernova", "front_deg": 290, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0442", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0443", "robot": "Supernova", "front_deg": 155, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "pale-wheel side, looks enlarged"}
+{"id": "0444", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0445", "robot": "Supernova", "front_deg": 70, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "dark; front judged from splayed rear wheel"}
+{"id": "0446", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0447", "robot": "Supernova", "front_deg": 245, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0448", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0449", "robot": "Supernova", "front_deg": 120, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "pale-wheel side, looks enlarged"}
+{"id": "0450", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0451", "robot": "Supernova", "front_deg": 335, "axis_deg": null, "conf": "medium", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0452", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0453", "robot": "Supernova", "front_deg": 195, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "underside plate with label"}
+{"id": "0454", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0455", "robot": "Supernova", "front_deg": 80, "axis_deg": null, "conf": "medium", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "pale-wheel side"}
+{"id": "0456", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0457", "robot": "Supernova", "front_deg": 295, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0458", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0459", "robot": "Supernova", "front_deg": 175, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "underside plate with label; looks enlarged"}
+{"id": "0460", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0461", "robot": "Supernova", "front_deg": 60, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "dark; front judged from splayed rear wheel"}
+{"id": "0462", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "spark at hub"}
+{"id": "0463", "robot": "Supernova", "front_deg": 270, "axis_deg": null, "conf": "medium", "upside_down": "yes", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0464", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "flame at hub"}
+{"id": "0465", "robot": "Supernova", "front_deg": 140, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "unsure", "note": "pale-wheel side, looks enlarged"}
+{"id": "0466", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "glow at hub"}
+{"id": "0467", "robot": "Supernova", "front_deg": null, "axis_deg": 170, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "unsure", "note": "blurred"}
+{"id": "0468", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "red tint, glow at hub"}
+{"id": "0469", "robot": "Supernova", "front_deg": 320, "axis_deg": null, "conf": "low", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "red tint, dark"}
+{"id": "0470", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "red tint, glow at hub"}
+{"id": "0471", "robot": "Supernova", "front_deg": 105, "axis_deg": null, "conf": "medium", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "red tint"}
+{"id": "0472", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "red tint, glow at hub"}
+{"id": "0473", "robot": "Supernova", "front_deg": 335, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "red tint"}
+{"id": "0474", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "red tint, glow at hub"}
+{"id": "0475", "robot": "Supernova", "front_deg": 190, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "flat underside plate with label; red tint"}
+{"id": "0476", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "red tint, glow at hub"}
+{"id": "0477", "robot": "Supernova", "front_deg": 80, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "red tint"}
+{"id": "0478", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "red tint, glow at hub"}
+{"id": "0479", "robot": "Supernova", "front_deg": 305, "axis_deg": null, "conf": "medium", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "red tint"}
+{"id": "0480", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "red tint, glow at hub"}
+{"id": "0481", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "red tint, glow at hub"}
+{"id": "0482", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "red tint, glow at hub"}
+{"id": "0483", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "red tint, glow at hub"}
+{"id": "0484", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "spark at hub"}
+{"id": "0485", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0486", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0487", "robot": "Supernova", "front_deg": 140, "axis_deg": null, "conf": "high", "upside_down": "unsure", "touching": "no", "airborne": "no", "note": "pale-wheel side"}
+{"id": "0488", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "spark at hub"}
+{"id": "0489", "robot": "Supernova", "front_deg": 140, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0490", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "spark at hub"}
+{"id": "0491", "robot": "Supernova", "front_deg": 140, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "pale-wheel side"}
+{"id": "0492", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "spark at hub"}
+{"id": "0493", "robot": "Supernova", "front_deg": 105, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "pale-wheel side"}
+{"id": "0494", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": "spark at hub"}
+{"id": "0495", "robot": "Supernova", "front_deg": 90, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "pale-wheel side"}
+{"id": "0496", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0497", "robot": "Supernova", "front_deg": 50, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "pale-wheel side"}
+{"id": "0498", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0499", "robot": "Supernova", "front_deg": 335, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0500", "robot": "Larg", "front_deg": 275, "axis_deg": null, "conf": "high", "upside_down": "no", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0501", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0502", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0503", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0504", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0505", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0506", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0507", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0508", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0509", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0510", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0511", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0512", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0513", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0514", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0515", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0516", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0517", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": ""}
+{"id": "0518", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
+{"id": "0519", "robot": "Supernova", "front_deg": 265, "axis_deg": null, "conf": "high", "upside_down": "yes", "touching": "no", "airborne": "no", "note": "at camera edge"}
