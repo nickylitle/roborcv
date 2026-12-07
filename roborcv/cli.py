@@ -55,7 +55,7 @@ def cmd_fights(a, s):
 
 def cmd_calibrate(a, s):
     from .api import BrettZone
-    from .camera import calibrate, click_calibration_points
+    from .camera import LENS_IPHONE_15_PRO_ULTRAWIDE, calibrate, click_calibration_points
     from .media import sample_frames
     bz = BrettZone(s)
     rec = _record(bz, a.tournament, a.game)
@@ -72,7 +72,8 @@ def cmd_calibrate(a, s):
         corners = np.vstack([corners, np.full((4 - len(corners), 2), np.nan)])
     cal = calibrate(a.camera, rec.cage, img.shape[1], img.shape[0], tuple(cage["floor_m"]), corners,
                     [np.array(e, float).reshape(-1, 2) for e in pts["edges"]],
-                    height_prior_m=tuple(a.height_prior) if a.height_prior else None)
+                    height_prior_m=tuple(a.height_prior) if a.height_prior else None,
+                    lens_prior=LENS_IPHONE_15_PRO_ULTRAWIDE)
     out = s.calib_dir / event_key(a.tournament, rec.cage) / f"{a.camera}.yaml"
     cal.save(out)
     print(f"saved {out}  rms {cal.rms_px:.2f} px  camera at {np.round(cal.center, 2)} m")
@@ -246,10 +247,13 @@ def cmd_export(a, s):
 
 
 def cmd_calibrate_auto(a, s):
-    """No-click calibration of every fixed camera of a fight; writes overlays for checking."""
+    """No-click calibration of every fixed camera of a fight; writes overlays for checking. A camera with
+    checked marks in the repo (calibrations/marks) is fitted from those instead of from detected edges.
+    Nothing in the repo is written: each calibration is saved in the data folder and, with --export, in
+    the export folder too (for the worker, the job's outbox)."""
     import cv2
     from .api import BrettZone
-    from .camera import auto_calibrate, floor_corners, plausible_camera
+    from .camera import auto_calibrate, calibrate_from_marks, floor_corners, plausible_camera
     from .media import median_image, sample_frames
     bz = BrettZone(s)
     rec = _record(bz, a.tournament, a.game)
@@ -277,8 +281,14 @@ def cmd_calibrate_auto(a, s):
         tries.append((f"t={a.at:g}s", frame))
         cal, info, img = None, {}, frame
         reasons = []
+        mp = REPO_CALIB_DIR / "marks" / key / f"{r.camera}.json"
+        marks = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else None
         for label, im in tries:
-            c_, i_ = auto_calibrate(im, r.camera, rec.cage, floor_m)
+            if marks is not None:
+                c_, i_ = calibrate_from_marks(im, r.camera, rec.cage, floor_m, marks)
+                label += " (repo marks)"
+            else:
+                c_, i_ = auto_calibrate(im, r.camera, rec.cage, floor_m)
             if c_ is not None and not plausible_camera(c_, floor_m):
                 i_ = dict(i_, reason=f"implausible camera position {np.round(c_.center, 1).tolist()}")
                 c_ = None
@@ -291,6 +301,8 @@ def cmd_calibrate_auto(a, s):
         vis = img.copy()
         if cal is not None:
             cal.save(s.calib_dir / key / f"{r.camera}.yaml")
+            if a.export:
+                cal.save(out / key / f"{r.camera}.yaml")
             cv2.polylines(vis, [r.astype(np.int32) for r in cal.floor_outline_px()], False, (0, 255, 255), 2)
             for k, c in enumerate(floor_corners(*floor_m)):
                 uv = cal.to_image(c[None])[0]
@@ -298,6 +310,8 @@ def cmd_calibrate_auto(a, s):
                     cv2.putText(vis, f"c{k}", (int(uv[0]) + 6, int(uv[1]) - 6), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2)
         cv2.imwrite(str(out / f"calib_{key}_{r.camera}.jpg"), vis, [cv2.IMWRITE_JPEG_QUALITY, 85])
         report[r.camera] = dict(ok=cal is not None, **{k: v for k, v in info.items() if k != "lines"})
+        if cal is not None:
+            report[r.camera].update(f_over_width=cal.theta[0] / cal.width, k1=cal.theta[1], k2=cal.theta[2])
         print(r.camera, "OK" if cal is not None else f"FAILED: {info.get('reason')}")
     (out / f"calib_{key}.json").write_text(json.dumps(report, indent=1, default=float), encoding="utf-8")
 

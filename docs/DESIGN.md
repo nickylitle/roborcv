@@ -76,6 +76,7 @@ fetch metadata (API, cached JSON)
 **Calibration (per cage camera).**
 1. Once per camera per event: on a reference frame, click the floor corners plus 3 to 5 points along each floor edge.
 2. Fit a pinhole camera with radial distortion (k1, k2) by least squares: the corners pin the homography, the edge points pin the distortion (straight edges must map to straight lines).
+   Every cage camera is an iPhone 15 Pro ultra-wide with iOS lens correction on, so k1 and k2 carry a shared prior (`LENS_IPHONE_15_PRO_ULTRAWIDE`, from the overhead fits); focal length stays free per camera. A camera that sees the floor only obliquely cannot tell distortion from pose without it.
 3. The fit's residuals and Jacobian give a covariance for all calibration parameters. That covariance is sampled in the Monte Carlo.
 4. Every fight: the camera's background frame is re-registered to the reference frame by feature matching on static cage structure. Cameras get bumped ("hit knocks Red camera askew" is a real AI moment), so a failed or poor re-registration drops that camera from the fight instead of silently corrupting it.
 

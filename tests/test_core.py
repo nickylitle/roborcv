@@ -5,7 +5,7 @@ import pytest
 
 from roborcv import audio, events, synth
 from roborcv.api import build_record
-from roborcv.camera import backproject, calibrate, project
+from roborcv.camera import LENS_IPHONE_15_PRO_ULTRAWIDE, backproject, calibrate, project
 from roborcv.media import filename_start_unix
 from roborcv.uncertainty import Quantity, beta_interval, fuse
 
@@ -34,6 +34,35 @@ def test_calibration_with_hidden_corner():
     cal = calibrate("Red", "sim", cam.width, cam.height, FLOOR, corners, edges)
     uv = project(cam.theta, np.array([[0.3, -0.2, 0.0]]), cam.cx, cam.cy)
     assert np.linalg.norm(cal.to_floor(uv)[0, :2] - [0.3, -0.2]) < 0.02
+
+
+def test_lens_prior_pulls_a_poorly_constrained_camera():
+    # straight down from high up: distortion trades against height and focal length, so the fit
+    # alone cannot tell the lens (true lens = the iPhone ultra-wide's)
+    (k1, _), (k2, _) = LENS_IPHONE_15_PRO_ULTRAWIDE
+    big = (4.8768, 4.8768)
+    cam = synth.look_at_camera("Overhead", [0.1, -0.05, 4.4], [0, 0, 0], 560, k1, k2, 1280, 720)
+    corners, edges = synth.simulated_clicks(cam, big, np.random.default_rng(2), sd=1.5)
+    kw = dict(height_prior_m=(4.4, 1.0))
+    free = calibrate("Overhead", "sim", 1280, 720, big, corners, edges, **kw)
+    held = calibrate("Overhead", "sim", 1280, 720, big, corners, edges, lens_prior=LENS_IPHONE_15_PRO_ULTRAWIDE, **kw)
+    assert np.sqrt(free.cov[1, 1]) > 0.05 and abs(free.theta[1] - k1) > 0.05     # free fit: lens unknown
+    assert abs(held.theta[1] - k1) < 0.015 and abs(held.theta[2] - k2) < 0.015
+    assert np.sqrt(held.cov[1, 1]) < 0.03 and held.rms_px < 1.2 * free.rms_px
+
+
+def test_lens_prior_barely_moves_a_well_constrained_camera():
+    # a corner camera that sees the whole floor in strong perspective, with a lens about two prior sds
+    # away from the iPhone's: the data decide, not the prior
+    big = (4.8768, 4.8768)
+    cam = synth.look_at_camera("Ceiling", [-2.5, -2.45, 2.4], [0.3, 0.3, 0], 490, -0.10, 0.045, 1280, 720)
+    rng = np.random.default_rng(1)
+    corners, edges = synth.simulated_clicks(cam, big, rng, sd=1.0)
+    free = calibrate("Ceiling", "sim", 1280, 720, big, corners, edges)
+    held = calibrate("Ceiling", "sim", 1280, 720, big, corners, edges, lens_prior=LENS_IPHONE_15_PRO_ULTRAWIDE)
+    uv = project(cam.theta, np.c_[rng.uniform(-2.2, 2.2, (40, 2)), np.zeros(40)], cam.cx, cam.cy)
+    assert abs(held.theta[1] - free.theta[1]) < 0.01 and abs(held.theta[1] + 0.10) < 0.02
+    assert np.linalg.norm(held.to_floor(uv) - free.to_floor(uv), axis=1).max() < 0.006
 
 
 def test_backproject_height_plane():
