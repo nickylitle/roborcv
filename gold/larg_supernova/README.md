@@ -12,6 +12,8 @@ Ground truth to check the tracker against. Run the scripts from the repo root.
   themselves are not kept here).
 - `oh_gt.npz`: the hand-checked overhead track. `gtscore.py` scores a fight's final multi-camera output
   against it; `gt1.py` a single camera after relabelling.
+- `dvscore.py`: scores an export's hit velocity changes against straight lines through the
+  hand-checked positions (catches misses of several m/s; see its docstring for what it ignores).
 
 Results when made (6 Dec 2026): right robot in 503 of 520 crops (16 misses are contacts, where both
 tracks share one blob by design; 1 real slip at 67.5 s); heading 7.8 deg (Larg) and 4.5 deg

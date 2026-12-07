@@ -1,4 +1,4 @@
-# roborcv status, 6 December 2026 (evening)
+# roborcv status, 6 December 2026 (night)
 
 Where the work stands, for the next session. Read `CLAUDE.md` first. Each open problem below has its
 evidence and a next step. The owner's standing priorities: **identity**, then hit **velocity change**
@@ -22,11 +22,14 @@ export is in `C:\Users\Nicky\roborcv_work\outbox\<job>\` (summary.json, report.t
 | b8 | Anubis v Red Panda (3 lb, cage 6) | nhrl_dec25_3lb EX-508a6b42b6d44266 |
 
 Batches in the outbox: `y*` (before 6 Dec), `z*` (code 6b123bf), `b*` (0e25a20 for b1 and b2, fc22257
-from b3). Compare batches with `python scripts/batch_report.py <outbox> b1-larg-supernova ...`.
+from b3), `c1` (Larg v Supernova at 2171856: rising-only launch arcs, and the first export with
+`windows.npz`). Compare batches with `python scripts/batch_report.py <outbox> b1-larg-supernova ...`.
 
-At the time of writing, the worker was running b3 to b8 and then 15 `rpm` jobs (`r3-<robot>`, one per
-robot in these fights). Check `worker_status.json` in the worker folder before starting heavy work of
-your own: two processes decoding video at once slow both down.
+Queue order is the job file's name: `c0-`/`c1-` jobs run before the 15 `rpm` jobs (`r3-<robot>`).
+Check `worker_status.json` in the worker folder before starting heavy work of your own: two processes
+decoding video at once slow both down. Its `time` refreshes every 5 s while the worker lives; an old
+time means the worker stopped (6 Dec 8:02 pm: Ctrl+C in its window; jobs in `inbox\running` rerun when
+it starts again).
 
 ## Scorecard
 
@@ -39,6 +42,12 @@ your own: two processes decoding video at once slow both down.
 
 Identity: 4 of 110 hits in the z batch have `identity_p` above 0.05.
 
+Against the gold set (Larg v Supernova only, `python gold/larg_supernova/dvscore.py <export>`): z1 holds
+the reference velocity change inside its 90% interval for 0.55 of 22 robot-hits (median vector error
+1.89 m/s), b1 for 0.50 of 24 (1.39 m/s). Target 0.90. The reference is straight lines through the
+hand-checked overhead positions 0.3 s each side of the contact: good for catching misses of several m/s,
+not for small ones.
+
 ## Open problems, most valuable first
 
 ### 1. Cameras disagree on velocity change
@@ -49,23 +58,51 @@ several m/s look like one camera following the wrong robot or the wrong stretch 
 Two fixes are already in b (hit-window labels from the whole-fight track, `follow_coarse`; a camera
 with under 3 frames on a side stays out).
 
-Next: look at those hits in both cameras (`roborcv overlay ... --start --end`, `per_view` in
-summary.json). Then decide how to fuse two cameras that disagree: today `hits.consistent_views` keeps
-the more informative one and drops the other, which is overconfident when there is no third camera.
+Found 6 Dec (night), from b1 and the gold set:
+- **The whole-fight 720p tracks agree; the 4K hit windows do not.** At 45.15 s Supernova's velocity
+  change is (-0.27, +0.32) m/s from the overhead's 720p track and (-0.24, +0.61) from the ceiling's,
+  but (+7.49, -2.48) from the overhead's 4K window. Against the gold reference (b1, vector error):
+  ceiling 720p track, same straight-line fit, median 0.28 m/s (9 robot-hits, none over 3 m/s); ceiling
+  4K window 2.54 (3 of 11 over 3 m/s); overhead 4K window 2.55, p90 10.7 (9 of 23 over 3 m/s); contact
+  resolver 1.94 (3 of 18). Not the stabiliser: the overhead was not stabilised in b1.
+- **The hit fit itself also blows up**, on near-perfect positions: run offline on the overhead's 720p
+  track (which the gold track only corrects in a few places), it gives Supernova 11.6 m/s at 30.18 s
+  against a reference of 2.5. Cause there: one wrong position (0.7 m off its path, 30.12 s) at the end
+  of the before-contact segment, which the quadratic segment extrapolates to the impact. Dropping
+  frames within 0.04 s of a merged or missing frame took the overhead 720p fit's p90 error from 4.1 to
+  2.4 m/s (median 1.46 to 1.30) but measured 16 robot-hits instead of 22. Suggestive, not settled.
+- **Repeated frames get through on the 720p proxy**: the tracker skips a frame only when its pixels
+  repeat the last one, and the proxy's compression noise defeats that, so 30 fps stretches (29.7 to
+  30.6 s, about 9% of the overhead's frames) give bit-identical positions with timestamps a frame
+  apart. Dropping them changed the fit's errors little (median 1.46 to 1.43).
 
-### 2. The stricter arc test lost real launches
+Next: c1's `windows.npz` has each hit's real contact gap and every camera's 4K window. Compare the 4K
+window positions with the gold track frame by frame (wrong blob? time offset? label swap that
+`follow_coarse` missed?), and rerun the hit fit offline with and without the contact-edge frames, on
+the real gaps. Then the fusion question stands: today `hits.consistent_views` keeps the more
+informative camera and drops the other, which is overconfident when there is no third camera.
 
-z1 measured 5 launches of Larg in 3-D (13.5 s: 0.94 m up, dv 5.4 [4.8, 6.5] m/s); b1 measures 1
-(31.4 s). Commit 0476bce made `hits.flight_fit` require readings on the way up and on the way down,
-at least 4 airborne readings and a peak of 1.5 z_sd, to reject a false 3.25 m arc at 20.1 s built
-from 3 rising readings.
+### 2. Launches: arcs seen only on their way up (done 6 Dec, 50718f6; check on c1)
 
-The owner's guidance: no peak is needed. A height and the vertical speed at that height give the
-launch speed by energy conservation, v0^2 = v^2 + 2 g h.
+0476bce rejected the false 3.25 m arc at 20.1 s by requiring readings on the way up and down, and so
+also lost 13.5 s, where Larg is seen at 0.7 to 0.8 m and then leaves the low cameras' view. Now an arc
+seen only rising counts when it reaches 0.25 m and 4 noise sd over at least 0.05 s, its top below
+2.5 m (ceiling cameras hang 2.4 to 2.6 m up), and the audio click, when confident, pins the impact
+time (the flight fit now runs after the clicks).
 
-Next: accept rising-only arcs that fit free flight with g fixed, from enough readings over enough
-time, with a plausible peak (below the cage's height). Test on b1's witness tracks
-(`b1-larg-supernova/*_witness.npz`) at 13.5, 53.3 and 56.1 s, and keep 20.1 s rejected.
+Replayed on b1's witness tracks (the exported witness files lack wall distances; rebuilt from the
+high cameras' tracks): 13.5 s gives 4.7 [4.3, 5.9] m/s and a 1.0 m top; with z1's gap 20.1 s is
+still rejected. 53.3 and 56.1 s are 0.10 to 0.15 m hops seen rising and falling, unchanged by the
+rule; whether they count depends on the pipeline's gate (lift detector, or 0.15 m from 2 cameras)
+and the gap. Synthetic, 300 throws: 197 measured against 142, coverage 0.95, false throws 3 of 300 as
+before; throws lost before their top: 110 against 3, coverage 0.95 (0.93 with the click).
+
+Gold set check: at 20.0 and 20.5 s Larg is labelled airborne ("edge-on mid-flip"), so 20.1 s was a
+real flip, only not a 3.25 m one. At 14.0 s the gold set has no Larg crop (the overhead lost it), and
+at 13.0 and 13.5 s Larg is "half outside camera view": it neither confirms nor rules out the 1 m throw.
+At 22.49 s Larg is "not airborne, forks on Supernova's front frame": a 1 m arc the replay finds at
+22.37 s (4 readings, kept out by the gate) is doubtful. Job `c0-overlay-larg-13s` (ceiling view,
+13.2 to 14.8 s) is queued to settle 13.5 s by eye.
 
 ### 3. 3 lb cage 2 low cameras are not calibrated
 
