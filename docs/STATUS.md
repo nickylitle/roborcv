@@ -442,6 +442,14 @@ resolver's positions from the windows export (`fill_from_contacts`; initiative n
 hits). At 21 fights: winners drive at the opponent more in 16 of 19. The track export now records how
 each front was decided (`heading_front_info`; columns `front_from`, `front_share`, `front_peak` in
 driving.csv), so fronts can be filtered by quality once fights processed on 2d81176 or later arrive.
+The 77 deg was mostly a mix-up, not a front error: it pooled every hit, including those where the
+opponent drove in. Taking only hits the robot initiated (8 Dec, 21 fights): verticals meet the opponent
+nearly head-on (median 6 to 27 deg off the front per robot, e.g. Supernova 6 deg over 14 hits,
+Pinevictus 10 over 14), horizontals at 20 to 65 deg, and Grim Ripper's three all on the same side (-25,
+-54, -78), as a blade sweeping one way would. Only 10 initiated horizontal hits have a known front, so
+this is a direction, not a number yet. `hit_summary` (off_front_p50, front_hit_share in driving.csv) and
+the printed summary now count only hits the robot drove in. Pooled that way, winners driving in have
+the opponent a median 11 deg off the front (47 hits), losers 31 deg (25 hits): winners land squarer.
 
 ### 12. New events by automatic calibration (8 Dec)
 

@@ -233,7 +233,8 @@ def hit_summary(rows) -> dict:
     """One robot's hit rows pooled over a fight: counts, and shares/medians with their own counts."""
     col = lambda name: np.array([r[name] for r in rows], float) if rows else np.zeros(0)
     fin = lambda x: x[np.isfinite(x)]
-    ini, off, pin, spd = fin(col("initiator")), fin(col("off_front_deg")), fin(col("pinned")), fin(col("speed_in"))
+    ini, pin, spd = fin(col("initiator")), fin(col("pinned")), fin(col("speed_in"))
+    off = fin(col("off_front_deg")[col("initiator") == 1])     # an attack angle: only hits it drove in
     mean = lambda x: float(x.mean()) if len(x) else np.nan
     return dict(n_hits=len(rows), n_initiative=len(ini), initiated_share=mean(ini),
                 hit_speed_p50=float(np.median(spd)) if len(spd) else np.nan,
@@ -453,8 +454,10 @@ def summary_text(rows, hit_rows) -> str:
     fin = lambda x: x[np.isfinite(x)]
     L += ["", "hits (a row per robot per valid hit)"]
     for label, sel in (("winners", lambda h: h["won"] == 1), ("losers", lambda h: h["won"] == 0)):
-        i, o, p = fin(H("initiator", sel)), fin(H("off_front_deg", sel)), fin(H("pinned", sel))
-        L.append(f"{label:<8} initiated {i.mean() if len(i) else np.nan:.2f} (n={len(i)})   opponent off the front, "
+        # where the opponent sat off the front only means an attack angle when this robot drove in
+        i, p = fin(H("initiator", sel)), fin(H("pinned", sel))
+        o = fin(H("off_front_deg", lambda h: sel(h) and h.get("initiator") == 1))
+        L.append(f"{label:<8} initiated {i.mean() if len(i) else np.nan:.2f} (n={len(i)})   driving in, opponent off the front, "
                  f"median {np.median(o) if len(o) else np.nan:.0f} deg (n={len(o)})   pinned at a wall "
                  f"{p.mean() if len(p) else np.nan:.2f} (n={len(p)})")
     both = np.c_[H("initiator"), H("dv_p50"), H("opp_dv_p50")]

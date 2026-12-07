@@ -183,3 +183,9 @@ def test_merged_frames_get_the_contact_resolvers_positions():
     n = fill_from_contacts(t, xy, clean, Z(w))
     assert n == lost.sum() and clean.all()
     assert np.allclose(xy[lost, 0, 0], 0.5 * t[lost], atol=1e-9)
+
+
+def test_attack_angle_counts_only_the_hits_the_robot_drove_in():
+    hit = lambda ini, off: dict(initiator=ini, off_front_deg=off, pinned=np.nan, speed_in=np.nan)
+    s = hit_summary([hit(1.0, 20.0), hit(1.0, 30.0), hit(0.0, 90.0), hit(np.nan, 120.0)])
+    assert s["n_bearing"] == 2 and s["off_front_p50"] == 25.0 and s["front_hit_share"] == 1.0
