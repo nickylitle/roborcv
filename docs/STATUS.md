@@ -116,10 +116,21 @@ octave; absolute RPM does (and on the number of teeth).
 ### 6. Spinning robots: centroid is not the centre of mass
 
 The tracker follows the blob centre. On a robot spinning at 4 to 13 rad/s (median and p90 after real
-hits), a 2 to 3 cm offset adds 0.1 to 0.4 m/s of wobble to the velocity change. Branch `rigid-body`
-(pushed, not merged) fits a constant offset that turns with the heading; its last commit message
-gives its status. Before merging: synthetic validation (90% intervals still cover the truth about
-90% of the time), the null-hit check and the full test suite.
+hits), a 2 to 3 cm offset adds 0.1 to 0.4 m/s of wobble to the velocity change.
+
+Branch `rigid-body` (59a6a75, pushed, not merged; based on 0e25a20) fits position = C(t) + R(theta(t)) d,
+with the offset d shared by both segments of one robot in one camera, where the heading turns more
+than 1 rad. Below that the samples are identical to the old fit (tested). Results so far:
+- Synthetic, 12 lb, 960x540, 3 cameras, box 4 cm off centre, 12 rad/s: velocity change median error
+  7.9% -> 2.1%, 90% coverage 46% -> 92%; fitted offsets 3.6 cm median (truth 4). Centred boxes at the
+  same spin pay a little: rms 0.13 -> 0.23 m/s, coverage 100% -> 94%.
+- Larg v Supernova (one camera at a time): engages on 3 of 38 robot views (headings too sparse or too
+  fast elsewhere); offsets 2.7 to 4.5 cm; 70.79 s overhead 7.09 [5.11, 9.88] -> 5.42 [3.57, 7.43] m/s.
+
+Left to do before merging (also in the commit message): the full test suite, synthetic runs at the
+default spin mix with and without offset, a 1920x1080 run, and a check of the interval widening on
+real no-impact moments (below about 2 rad of turn the offset is not identified, so the fit only
+widens the interval).
 
 ### 7. Weapon falls heard inside contacts
 
