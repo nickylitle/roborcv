@@ -440,6 +440,22 @@ FIRE_HSV_LO = np.array([7, 90, 200], np.uint8)
 FIRE_HSV_HI = np.array([28, 255, 255], np.uint8)
 
 
+class PixelLab:
+    """A BGR image's Lab colours, read like cv2.cvtColor(image, COLOR_BGR2LAB)[ys, xs] but converted only
+    at the pixels asked for (a few robot blobs, not the whole frame). OpenCV's 8-bit Lab is a function of
+    each pixel's value alone (checked on all 16.7 million colours, at every place in a row), so the
+    numbers are the same. image: anything read as image[ys, xs] -> (n, 3) BGR, with a shape."""
+
+    def __init__(self, image):
+        self.image, self.shape = image, image.shape
+
+    def __getitem__(self, idx) -> np.ndarray:
+        ys, xs = (np.asarray(i) for i in idx)
+        bgr = np.ascontiguousarray(self.image[ys, xs], np.uint8).reshape(-1, 1, 3)
+        lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB) if len(bgr) else bgr
+        return lab.reshape(np.broadcast(ys, xs).shape + (3,))
+
+
 def lab_hist(lab: np.ndarray, pix: np.ndarray, bins: int = 8) -> np.ndarray:
     """Normalised Lab colour histogram of the pixels at (x, y) positions `pix`."""
     xy = np.round(pix).astype(int)
@@ -632,7 +648,7 @@ class RobotTracker:
                 if (d < r_px).any():
                     # holds a predicted robot: two robots in contact, a robot against the house bot, or a
                     # track that already slid onto the house bot. Only the last looks like neither robot.
-                    lab0 = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB) if frame.ndim == 3 else np.dstack([frame] * 3)
+                    lab0 = PixelLab(frame) if frame.ndim == 3 else np.dstack([frame] * 3)
                     hb = lab_hist(lab0, b.pixels)
                     looks = [hist_dist(r, hb) for r in self.ref_hist if r is not None]
                     if len(looks) < 2 or min(looks) < 0.45 or areas[i] < 2.0 * self.house_area_m2:
@@ -646,7 +662,7 @@ class RobotTracker:
                 house_boxes.append(b.bbox)
                 keep[i] = False
             bl = [b for i, b in enumerate(bl) if keep[i]]
-        lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB) if frame.ndim == 3 else np.dstack([frame] * 3)
+        lab = PixelLab(frame) if frame.ndim == 3 else np.dstack([frame] * 3)      # read at blob pixels only
         if bl and self.floor_bins is not None:
             ff = [self._floor_frac(lab, b.pixels) for b in bl]
             ghost = [f > 0.85 or (f > 0.75 and not (self._llr_ready() and abs(self._llr(lab, b.pixels)) > self.SURE))
@@ -1250,7 +1266,7 @@ class RobotTracker:
             if self.light_changed:
                 continue
             fg, thr = foreground(fr, bg, self.mask, blur_sigma=self.blur)
-            lab = cv2.cvtColor(fr, cv2.COLOR_BGR2LAB)
+            lab = PixelLab(fr)
             row = []
             for b in blobs(fg, self.min_area):
                 c = np.array([[b.cx, b.cy]])

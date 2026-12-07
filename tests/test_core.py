@@ -1521,3 +1521,73 @@ def test_kept_container_gives_the_same_frames(tmp_path):
     media.close_kept()
     assert not media._KEPT
     assert all(len(f) >= 5 for f in fresh) and kept == fresh
+
+
+
+
+def test_lab_at_pixels_matches_the_whole_frame():
+    """Lab worked out at the pixels asked for gives the whole frame's numbers there (every colour, at any
+    place in a row), for any number of pixels, none included."""
+    from roborcv.track import PixelLab, color_signature, lab_hist
+    rng = np.random.default_rng(4)
+    img = rng.integers(0, 256, (90, 130, 3), dtype=np.uint8)
+    full = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    lab = PixelLab(img)
+    for n in (0, 1, 7, 33, 2000):
+        ys, xs = rng.integers(0, 90, n), rng.integers(0, 130, n)
+        assert np.array_equal(lab[ys, xs], full[ys, xs])
+    pix = np.c_[rng.uniform(-3, 133, 500), rng.uniform(-3, 93, 500)]          # off the edge too: clipped
+    assert np.array_equal(color_signature(lab, pix), color_signature(full, pix))
+    assert np.array_equal(lab_hist(lab, pix.clip(0, 89)), lab_hist(full, pix.clip(0, 89)))
+    allc = np.stack(np.meshgrid(*[np.arange(0, 256, 3)] * 3, indexing="ij"), -1).reshape(-1, 1, 3).astype(np.uint8)
+    i = rng.permutation(len(allc))[:5001]
+    assert np.array_equal(cv2.cvtColor(allc[i], cv2.COLOR_BGR2LAB), cv2.cvtColor(allc, cv2.COLOR_BGR2LAB)[i])
+
+
+def test_low_camera_witness_from_kept_foregrounds():
+    """The low camera's first pass keeps each frame's foreground and its colours there; the witness pass
+    reads those instead of decoding the video again, with the same result as from the frames."""
+    from roborcv.camera import Calibration
+    from roborcv.synth import look_at_camera
+    from roborcv.witness import foregrounds, keep_foreground, kept_foregrounds, watch
+    W, H = 640, 360
+    sc = look_at_camera("low", [-2.5, -2.4, 0.55], [0.0, 0.0, 0.1], 420.0, -0.05, 0.0, W, H)
+    cal = Calibration("low", "test", W, H, sc.theta, np.eye(9) * 1e-8, (4.8768, 4.8768), 0.5, 20)
+    rng = np.random.default_rng(6)
+    bgs = [(c, np.clip(120 + rng.normal(0, 4, (H, W, 3)), 0, 255).astype(np.uint8)) for c in (10.5, 11.5)]
+    path = lambda ta: np.array([[0.9 * np.sin(ta / 1.3), 0.8 * np.cos(ta / 1.9)],
+                                [-0.8 * np.cos(ta / 1.7), 0.9 * np.sin(ta / 2.3)]])
+    t_f = np.arange(0, 3, 1 / 60)
+    fused = (t_f, np.stack([path(ta) for ta in t_f]), np.ones((len(t_f), 2), bool))
+    frames = []
+    for tf in 10.0 + np.arange(0.0, 2.0, 1 / 30):
+        img = bgs[0][1].copy()
+        for p, col in zip(path(tf - 10.0), ((40, 60, 200), (200, 160, 40))):
+            c = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * 0.15 + p
+            uv = cal.to_image(np.r_[np.c_[c, np.zeros(4)], np.c_[c, np.full(4, 0.12)]])
+            cv2.fillConvexPoly(img, cv2.convexHull(np.round(uv).astype(np.int32)), col)
+        frames.append((tf, np.clip(img + rng.normal(0, 3, img.shape), 0, 255).astype(np.uint8)))
+    kept = [keep_foreground(*x) for x in foregrounds(frames, cal, bgs)]
+    a = watch(foregrounds(frames, cal, bgs), cal, bgs, fused, 0.21, 0.14, "low", 0.0, 10.0)
+    b = watch(kept_foregrounds(kept), cal, bgs, fused, 0.21, 0.14, "low", 0.0, 10.0)
+    assert a.seen.mean() > 0.5 and (a.sig.sum(2) > 0.5).any()
+    for k in ("t", "seen", "z_top", "z_bot", "sig", "wall_m"):
+        assert np.array_equal(getattr(a, k), getattr(b, k), equal_nan=True), k
+
+
+def test_weapon_analysis_on_a_thread_matches_step_4():
+    """The weapon analysis process_fight starts beside the 4K windows gives step 4's numbers."""
+    import pickle
+    from concurrent.futures import Future
+    from roborcv import audio as audio_mod, weapon as weapon_mod
+    from roborcv.pipeline import _weapon_analysis
+    sr = 16000
+    t = np.arange(0, 30.0, 1 / sr)
+    f = np.where(t < 12, 180.0, np.where(t < 13, 120.0, 175.0))          # a weapon losing speed at a hit
+    x = (0.3 * np.sin(2 * np.pi * np.cumsum(f) / sr) + 0.01 * np.random.default_rng(1).normal(size=t.size)).astype(np.float32)
+    job = Future()
+    job.set_result((sr, x, 0.0))
+    (sr_, x_, ta), spec, tones, weapons = _weapon_analysis(job, "unused", 0.5, [12.0], 25.0)
+    spec0, tones0 = audio_mod.weapon_tones(x, sr, 0.0 - 0.5)
+    weapons0 = weapon_mod.analyse(x, sr, 0.0 - 0.5, [12.0], t_to=25.0)
+    assert x_ is x and pickle.dumps((spec, tones, weapons)) == pickle.dumps((spec0, tones0, weapons0))
