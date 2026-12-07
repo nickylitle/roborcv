@@ -168,7 +168,11 @@ touch (8 to 9 robot-hits, median error 1.06 against 1.58 m/s, coverage 0.50 agai
 audio: the click finder sets the audio offset from clicks inside each hit's gap, and the gap now ran to the
 parting. The offset's sd went from 9 to 17 ms and clicks moved on other hits (30.18 s gained one, 56.09 s
 went from 56.046 to 56.094 s, after first touch). Clicks are now looked for up to first touch again
-(`impact_window`); e6 rechecks.
+(`impact_window`). e6 ran before the fix was pulled and repeats e5 to the digit (the runs are
+deterministic, so e5's drop was real). e7 (1944ce0): audio offset back to -68 ms (sd 8, as e4), 30.18 and
+31.39 s match e4 again; median error 1.10 m/s (e4 1.13, e5 1.42), coverage 0.39 (e4 0.46). The coverage left
+is all 79.28 s, where the boxes stay within 1 cm for 0.24 s after touch: Larg goes unmeasured and Supernova's
+interval is too tight. Watch for slow partings on other fights before changing the rule.
 
 d batch so far: d2 (Buzzzz-Kill v Bigheera) gives the same hits and velocity changes as b2 to the
 digit; that fight had no label swaps, so the relabelling leaves a clean fight alone.

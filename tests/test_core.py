@@ -1306,3 +1306,13 @@ def test_audio_clicks_are_looked_for_up_to_first_touch_not_until_the_robots_part
     assert impact_window((30.087, 30.187), None) == (30.087, 30.187)        # no resolved touch: the gap as is
     m, sd = touch_time(gap, touch)
     assert abs(m - 56.0455) < 1e-9 and abs(sd - 0.021 / np.sqrt(12)) < 1e-9
+
+
+def test_blob_assignment_never_fails_on_a_blob_neither_robot_may_take():
+    """Grandeur v Grim Ripper (nov26pro 12 lb): both high cameras stopped with "cost matrix is infeasible"
+    when the only blob cost inf for both tracks. Such a pair is simply not made."""
+    from roborcv.track import assign
+    inf = np.inf
+    assert assign(np.ones((2, 1), bool), np.array([[inf], [inf]])) == []
+    assert assign(np.ones((2, 1), bool), np.array([[inf], [0.5]])) == [(1, 0)]
+    assert assign(np.array([[True, False], [True, True]]), np.array([[0.2, 0.1], [0.3, 0.9]])) == [(0, 0), (1, 1)]

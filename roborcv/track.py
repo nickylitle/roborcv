@@ -173,6 +173,16 @@ def split_blob(b: Blob, seeds: np.ndarray, iters: int = 8) -> list[np.ndarray]:
 
 # ---------------------------------------------------------------- tracking
 
+def assign(ok: np.ndarray, cost: np.ndarray) -> list[tuple[int, int]]:
+    """(track, blob) pairs by least total cost. A pair not allowed, or with no finite cost (a blob already
+    given to the other robot in a merge costs inf), is never made; with no finite pairing left the
+    solver would otherwise refuse the whole frame and the camera's tracking fails."""
+    from scipy.optimize import linear_sum_assignment
+    ok = ok & np.isfinite(cost)
+    ri, ci = linear_sum_assignment(np.where(ok, cost, 1e6))
+    return [(int(s), int(j)) for s, j in zip(ri, ci) if ok[s, j]]
+
+
 @dataclass
 class _KF:
     x: np.ndarray                 # [u, v, du, dv] per frame
@@ -695,7 +705,6 @@ class RobotTracker:
                             merged[s] = True
                     used.add(best[0])
             if not any(merged):
-                from scipy.optimize import linear_sum_assignment
                 recent = self.since_merge < 20
                 if distinct:
                     w_pos = 0.15 if recent else 1.0
@@ -767,13 +776,11 @@ class RobotTracker:
                     ok[s_] &= near_ok | far_ok
                     ok[s_] &= ~veto[s_]
                     away[s_] = (d > 0.45) & (self.pin[s_] is not None)
-                ri, ci = linear_sum_assignment(np.where(ok, cost, 1e6))
-                for s, j in zip(ri, ci):
-                    if ok[s, j]:
-                        meas[s] = np.array([bl[j].cx, bl[j].cy])
-                        pixsets[s] = bl[j].pixels
-                        used.add(j)
-                        jumped[s] = bool(away[s, j])
+                for s, j in assign(ok, cost):
+                    meas[s] = np.array([bl[j].cx, bl[j].cy])
+                    pixsets[s] = bl[j].pixels
+                    used.add(j)
+                    jumped[s] = bool(away[s, j])
             self._eliminate(bl, used, meas, pixsets, merged, e, lab, clut | old, jumped)
             self._learn_clutter(bl, used, meas, dt)
             # learn appearance only from clean, well-separated frames in the usual light
