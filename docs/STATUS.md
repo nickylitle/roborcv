@@ -389,6 +389,15 @@ tables are in `roborcv_data/stats/` (not committed; `UNDERCUTTER_FINDINGS.md` th
 the wiki page today, 683 robots have none, and configurations are not known (section 9). None of the
 processed fights has an undercutter yet; about 120 decided undercutter-vs-vertical fights at 12 and 30 lb
 are candidates for video.
+u1 to u6 (7 Dec): the six calibrated 12 lb undercutter-v-vertical fights (Grim Ripper, Maximizer against
+Robo-Cat, Torrent, Infrared, Blue Cheese, Grandeur). Thin: 58 hits found, 17 robot-hits measured (undercutter
+taken dv median 2.3 m/s, vertical 2.2). Most hits are heard but not seen, and the audio cannot tell whose
+weapon is whose ("owner not resolved"). Per fight: u3 (Torrent, 26 s, tap-out) has no hits; u5 (Blue
+Cheese) has 7 of 11 hits ruled pushes (contacts of 0.37 to 0.58 s); u6 crashed the tracker (fixed, cd2846f)
+and its rerun u6b still measures nothing: the robots meet before their colours are learned, the Ceiling
+camera is dropped (19% agreement) and Overhead loses Grandeur near both contacts. Weapon owner from audio
+and colour learning for robots that meet at once are what limit these fights. Pooled with
+`roborcv_data/stats/ufights.py`.
 
 ## Gold set
 
