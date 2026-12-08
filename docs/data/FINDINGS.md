@@ -32,18 +32,21 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
   | 1 tooth (nearly every 3 lb weapon) | 7.0 mm | 16 mm | 14 mm | 25 mm |
   | 2 teeth (a few: Colossus, Brat, Above Average in some fights) | 3.7 mm | 8.4 mm | 7 mm | 12 mm |
 
-  **Horizontal weapons bite deeper than vertical ones** (high-energy hits only, the attacker's weapon at
-  80% of its top speed or more; 4% of hits fall below that): horizontals spin slower (median 12,300 rpm
-  against 14,300). Per hit p99: horizontal 16 mm with 1 tooth, 9 mm with 2; vertical 13 and 6.5. Against
-  one kind of opponent a robot takes about 0.4 high-energy rear hits per fight, so the rear bite reached
-  1 fight in 100 is **horizontal 12 mm (1 tooth) or 7 mm (2 teeth), vertical 10 or 5 mm**; over a
-  five-fight event, horizontal 18 or 10.5 mm, vertical 15 or 7.5 mm. Hits that visibly threw the struck
-  robot (1.5 m/s or more) bite about 10% deeper at the tail. Script: `bite_split.py` (local).
+  **Horizontal weapons bite deeper than vertical ones** (587 fights, 3,873 hits; high-energy hits only,
+  the attacker's weapon at 70% of its top speed or more, 3% fall below that): horizontals spin slower
+  (median 9,600 rpm against 14,000; tones that would put a tip above 400 mph are read as twice the
+  revolution rate). Per hit p99: horizontal 17 mm with 1 tooth, 8.6 with 2; vertical 13.3 and 6.7.
+  Against one kind of opponent a robot takes about 0.6 high-energy rear hits per fight (rear hits bite
+  like the rest), so the rear reach in 1 fight in 100 is **vertical 12 mm (1 tooth, nearly every 3 lb
+  weapon) or 6 mm (2 teeth), horizontal 15 or 7.5 mm**; over a five-fight event, vertical 16 or 8 mm,
+  horizontal 22 or 11 mm. Hits that visibly threw the struck robot (1.5 m/s or more) reach about 10%
+  deeper at the tail. Script: `bite_split.py` (local).
   These are how far the tooth reaches into the armour, not how deep it cuts: the owner has not seen 3 lb
   UHMW gouged anywhere near 15 mm, so most of a deep engagement goes into throwing the robot. The
   deepest gouges the owner sees in 3 lb UHMW are about 6 to 7 mm and rare; matching "rare" to the
   1-tooth vertical reach p99 of 13 mm, **a gouge is roughly half the reach** (one owner's experience,
-  not a measurement): the rear gouge reached in 1 fight in 100 is then about 5 mm, in 1 event about 7.5.
+  not a measurement): against verticals the rear gouge reached in 1 fight in 100 is then about 6 mm, in
+  1 event about 8; against horizontals 7.5 and 11.
   The deepest bites come from slow weapons: half of 1-tooth bites past 20 mm are big undercutters and
   horizontals at 6,500 to 8,000 rpm closing at 2.5 to 4 m/s. Tip speeds from the top tone and a rough
   diameter (video blob for horizontal blades, type ranges otherwise): median 202 mph; vertical spinners
