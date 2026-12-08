@@ -649,7 +649,7 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
     return views, grab.window(cal_f, src.recording.camera, res) if grab else None
 
 
-def sync_windows(fine_res: dict, anchor: str, z: float, min_hits: int = 3) -> list[str]:
+def sync_windows(fine_res: dict, anchor: str, z: float, min_hits: int = 3, lag_from=None) -> list[str]:
     """Put every camera's 4K hit windows on the anchor's windows' clock. The whole-fight sync is measured on
     the 720p proxies, and the 4K originals are a frame or so off it (crosscal.window_lag): over about 95
     fights the ceiling's windows ran 6 ms median, 32 and 27 ms at p10 and p90, from the overhead's. Each hit
@@ -659,7 +659,7 @@ def sync_windows(fine_res: dict, anchor: str, z: float, min_hits: int = 3) -> li
     one-frame change in that pairing moved its first touch and parting by up to 0.25 s on Larg v Supernova
     (8 of 24 robot-hits changed, as many worse as better against the gold track). Moving them waits for a
     resolver that does not depend on which frames pair up. fine_res: {camera: {hit time: (views, contact
-    window)}}."""
+    window)}}. lag_from: the hit times whose windows may set the lag (default all)."""
     from .crosscal import window_lag
 
     def floor(views):
@@ -672,7 +672,7 @@ def sync_windows(fine_res: dict, anchor: str, z: float, min_hits: int = 3) -> li
     for cam, wins in fine_res.items():
         if cam == anchor or not ref:
             continue
-        lags = [r[0] for t, fv in wins.items() if ok(fv) and t in ref
+        lags = [r[0] for t, fv in wins.items() if ok(fv) and t in ref and (lag_from is None or t in lag_from)
                 for r in [window_lag(*floor(ref[t][0]), *floor(fv[0]))] if r is not None]
         if len(lags) < min_hits:
             notes.append(f"{cam}: 4K window clock not checked against {anchor}'s ({len(lags)} hits show it)")
@@ -1694,7 +1694,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
                                      f"used the proxy")
                 else:
                     fine_res.setdefault(cam, {}).update(res)
-            out.notes += sync_windows(fine_res, out.anchor, z_nom)
+            # the video's own hits set the window clocks and the audio offset; hits found by sound only follow
+            out.notes += sync_windows(fine_res, out.anchor, z_nom, lag_from={c["t"] for c in cands if not c.get("heard")})
             lap("4K windows")
         lifted = (launches(list(out.witnesses.values()), out.heights) if out.witnesses else []) + out.lifts
         ready, pending = [], []
@@ -1760,7 +1761,8 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             try:
                 audio = audio_job.result()
                 clicks, ck = impact_mod.impact_times(audio[1], audio[0], audio[2] - (src.offset_s if src else 0.0),
-                                                     [impact_window(r[2], r[3]) for r in ready])
+                                                     [impact_window(r[2], r[3]) for r in ready],
+                                                     offset_from=[not r[0].get("heard") for r in ready])
                 out.notes.append(f"impact times from audio clicks: {sum(k.confident for k in clicks)} of {len(clicks)} hits; "
                                  + (f"audio runs {1000 * ck['offset_s']:+.0f} ms against the video "
                                     f"(sd {1000 * ck['offset_sd_s']:.0f} ms, {ck['n_hits']} hits agree)"

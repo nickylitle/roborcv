@@ -101,12 +101,13 @@ def audio_offset(clicks: list[list[tuple[float, float]]], gaps: list[tuple[float
 
 def impact_times(x: np.ndarray, rate: int, t0: float, gaps: list[tuple[float, float]],
                  max_offset_s: float = 0.3, max_gap_s: float = 0.35,
-                 onset_sd_s: float = 0.004) -> tuple[list[Impact], dict]:
+                 onset_sd_s: float = 0.004, offset_from: list[bool] | None = None) -> tuple[list[Impact], dict]:
     """The impact click of each hit, and the fight's audio-to-video offset.
 
     x, rate, t0: mono audio and the fight-clock time of its first sample (nominal sync).
     gaps: each hit's video contact gap (lo, hi) on the fight clock. Gaps over max_gap_s are skipped
     (fit_hit does not fit them).
+    offset_from: which hits may set the offset (default all); the others only get their clicks.
     Returns one Impact per gap and dict(offset_s, offset_sd_s, n_hits, clicks_per_s). With no settled
     offset no impact is given.
 
@@ -115,7 +116,8 @@ def impact_times(x: np.ndarray, rate: int, t0: float, gaps: list[tuple[float, fl
     audio around the hits, outside the gaps."""
     clicks = [onsets(x, rate, t0, lo - max_offset_s - EDGE_S, hi + max_offset_s + EDGE_S)
               if hi - lo <= max_gap_s else [] for lo, hi in gaps]
-    off, off_sd, n = audio_offset(clicks, gaps, max_offset_s)
+    use = [True] * len(gaps) if offset_from is None else list(offset_from)
+    off, off_sd, n = audio_offset([c for c, u in zip(clicks, use) if u], [g for g, u in zip(gaps, use) if u], max_offset_s)
     info = dict(offset_s=off, offset_sd_s=off_sd, n_hits=n, clicks_per_s=np.nan)
     out = [Impact() for _ in gaps]
     if not np.isfinite(off):

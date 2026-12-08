@@ -69,6 +69,19 @@ def test_a_lone_hit_cannot_set_the_offset():
     assert not np.isfinite(info["offset_s"]) and not imps[0].confident
 
 
+def test_hits_left_out_of_the_offset_still_get_their_clicks():
+    """Hits found by sound only do not set the audio offset (offset_from), but get their clicks from it:
+    with the first half of the hits setting it, the offset and the other half's clicks come out the same."""
+    x, gaps, t_hit, silent = scenario()
+    use = [i < 6 for i in range(len(gaps))]
+    imps, info = impact.impact_times(x, RATE, 0.0, gaps, offset_from=use)
+    assert info["n_hits"] <= 6 and abs(info["offset_s"] - OFFSET) < 0.015, info
+    late = [i for i in range(6, len(gaps)) if i not in silent and imps[i].confident]
+    assert len(late) >= 4
+    for i in late:
+        assert abs(imps[i].t - t_hit[i]) < 0.006 + 3 * info["offset_sd_s"]
+
+
 def test_silent_track_and_dropouts_make_no_clicks():
     x, gaps, _, _ = scenario(seed=3)
     assert impact.onsets(np.zeros(RATE * 4, np.float32), RATE, 0.0, 1.0, 3.0) == []
