@@ -541,16 +541,26 @@ Studied 8 Dec over the n/o/p/e batches (451 fights, 1,814 heard-only hits, 41% o
   contacts over 1 s, 18% in 0.35 to 1 s, 20% in shorter ones or with the robots near but apart.
   Measured hits: 90% in contacts up to 0.35 s. Camera count (1 or 2 high) and 4K against 1080p make no
   difference; 30 lb has fewer (22% of hits against 45% at 3 and 12 lb).
-- **Are they impacts:** sudden falls come 1.5 times as often per second of tone with the robots together as
-  apart (12 lb 2.2 times, 3 lb and 30 lb about 1.0), so about a third of falls in contacts are more than
-  the background rate. Launches follow them within 3 s as often as after measured hits (11% against 12%;
-  contacts with no hit 7%). The robots' velocity change across a long contact is no larger than across
-  contacts with no hit at all: over a long shove the drive swamps any bite.
+- **Are they impacts:** away from video hits, sudden falls come 0.42 per second of tone with the robots
+  together against 0.30 apart, so 28% [19, 36] of falls in contacts are more than the background rate
+  (big falls, under 0.9 of the speed: 52% [45, 58]; 12 lb 49%, 3 lb and 30 lb indistinguishable from 0).
+  Launches follow them within 3 s about as often as after measured hits (11% against 12%; contacts with no
+  hit 7%). Across a long contact the robots' velocity change is no larger than across contacts with no
+  hit at all: over a long shove the drive swamps any bite.
 - **Done (branch `heard-candidates`):** falls inside contacts short enough for one hit window (robots seen
   apart within 0.5 s of both edges) become hit candidates before the 4K windows (`heard_candidates`), and
-  go through the windows, resolver, click and fit like the video's own; the hit model is unchanged. The
-  falls left heard-only say how long the robots were not seen apart. `ROBORCV_HEARD_CANDIDATES=0` turns it
-  off. Rerun yield: see the report.
+  go through the windows, resolver, click and fit like the video's own; the hit model is unchanged. Only
+  the video's own hits set the 4K window clocks and the audio offset (the extra hits had moved them, and
+  with them the video's hits). The falls left heard-only say how long the robots were not seen apart.
+  `ROBORCV_HEARD_CANDIDATES=0` turns it off.
+- **Reruns (5 fights, on 0.2.0, before = the switch off):** heard-only 33 to 13; robot-hits measured 28
+  to 36, upper limits 29 to 53. The 22 hits found by sound: 8 robot-hits measured, 24 upper limits, one
+  push, one thrown. The video's own hits do not move (2 of 62 robot-hits by over 0.1 m/s). 4K windows
+  and contacts take about twice as long; a whole fight about 20% longer. Larg v Supernova gold: the
+  23 old robot-hits unchanged (0.61 inside); of the 8 new ones 6 are upper limits above the reference,
+  and the one measured hit (51.13 s, a 0.40 s shove fitted from first touch) reads 2.9 and 4.7 m/s against
+  0.5 and 1.1: its after-hit speeds (3.8, 4.5 m/s) are well above the gold track's 0.4 to 1.2 m/s a few
+  tenths later. Worth a look at the resolver's positions there before trusting shove fits.
 - Open (core, for the owner): the falls inside long contacts (62%). The only measurement there is the
   velocity jump at the fall from the resolver's in-contact positions, with the fall's audio time as the
   impact; drive forces act on both sides, and at 3 and 30 lb those falls are no more frequent than with
