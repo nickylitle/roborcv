@@ -582,8 +582,12 @@ Studied 8 Dec over the n/o/p/e batches (451 fights, 1,814 heard-only hits, 41% o
     reads as consistent with no change. Compare the share of sound-found hits left unresolved against video
     hits once the worker has a few hundred (9 so far).
   - **Side finding to check:** falls with the robots apart come 0.30 per second of tone and look exactly
-    like falls at hits, so a fall inside hit_drop's search window (0.6 s) can be chance about a third of
-    the time. Weapon speed lost per hit may include such falls.
+    like falls at hits. hit_drop reads the deepest fall from 1.2 s before to 0.6 s after a hit, so a
+    chance fall gets in often. Handled for the published distribution (FINDINGS, Weapons): hit_drop at
+    random moments with the robots apart gives the chance readings (881; p95 0.33 of the energy), and
+    P(own < x) = P(read < x) / P(chance < x) takes them out (`roborcv_data/stats/weapon_loss*.py`).
+    The per-hit `weapon_*.speed_ratio` in the database still includes them; a narrower search window
+    would fix it at the source but moves every stored hit (core, for the owner).
 - Open (core, for the owner): the falls inside long contacts (62%). The only measurement there is the
   velocity jump at the fall from the resolver's in-contact positions, with the fall's audio time as the
   impact; drive forces act on both sides, and at 3 and 30 lb those falls are no more frequent than with
