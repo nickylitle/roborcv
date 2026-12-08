@@ -882,7 +882,8 @@ Still not calibrated: apr26, may26, may26pro (the floor's far edge sits on the i
 two edges or fewer) and dec26pro. That is 122 decided fights. Also committed from the same runs:
 Cage 1 Ceiling at dec26pro (usual mount, rms 1.42) and at oct25 (rms 1.99, fitted before the 1.5 px
 limit; eye check good, so kept). Queued 8 Dec ahead of the 2024 batch: 188 of these Cage 2 fights (`q2*`,
-`q2b*`; the mar26 main event's id is `nhrl_mar26_3lb_`) and 43 jun26 and oct26 Cage 5 fights (`q3*`).
+`q2b*`; the mar26 main event's id is `nhrl_mar26_3lb_`) and 43 jun26 and oct26 Cage 5 fights (`q3*`). The other four events' 115 Cage 2 fights followed
+(`q2c*`) once their Overheads fitted from the floor print (35452b7).
 
 **The other four Cage 2 Overheads (9 Dec, branch `cal-cage2-rest`), with no marks and no code change.**
 Their far floor edge is on the image's top border, so they were fitted with `camera.calibrate_from_print`
