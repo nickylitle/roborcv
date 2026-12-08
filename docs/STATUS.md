@@ -872,7 +872,12 @@ without KO and tap-out finishes. Use about 20 N s for design.
   0.5 s windows (steps summed, so frame noise no longer adds per step): beater at speed, per-fight p90
   median 2.8, max 5.1 (W-6), pooled p90 4.5, p99 7.0 rad/s; floor about 1 to 2 rad/s. Scripts
   `roborcv_data/stats/pine_turn*.py`, `pine_heading_noise.py`. The class gyro drop (3.1 against 5.3) is
-  a paired difference, but noise that grows with weapon vibration would bias it: redo it on 0.5 s windows.
+  a paired difference, but noise that changes with the weapon would bias it. **Redone (8 Dec,
+  `drive_gyro_net.py`):** over 0.5 s windows horizontal-axis weapons turn 0.60 rad/s [0.18, 1.03] slower
+  with the weapon up (39 robot-fights; 12 lb 0.50, 30 lb 1.31 [0.50, 2.12] from 7); 0.3 s windows 0.74. But
+  the heading scatters 6.5 degrees [3.6, 9.6] less with the weapon up, which makes turning read slower:
+  with each condition's noise floor removed in quadrature (an over-correction) the drop is 0.23 [-0.40,
+  +0.85]. FINDINGS now says 10 to 25%, not 40%.
 
 ### 11b. One drive side down, from motion (7 Dec; in the pipeline since 8 Dec, 15e3d69)
 

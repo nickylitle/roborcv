@@ -79,14 +79,17 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
   top-speed habit from its other fights predicts nothing once both robots' strength is known. At 30 lb,
   the speed reached 0.5 s from a standstill (from other fights) picks the winner 66% of the time. 3 lb
   shows no effect. Gear and choose motors for acceleration, not top speed.
-- **Verticals turn about 40% slower with the weapon up:** p90 turn rate 3.1 rad/s with the weapon at
-  speed against 5.3 rad/s without, same robot, same fight (-1.34 [-1.89, -0.78] rad/s, 42 robot-fights).
-  Floor speed is unchanged. Horizontals show no drop (only 12 robot-fights). Turning does not cost the
-  weapon speed (0.1% below 5 rad/s).
-  **Read the absolute rates as upper limits.** They come from heading changes over 0.1 s, and a small
-  robot's heading scatters 10 to 23 degrees from frame to frame, which alone can read several rad/s. Over
-  0.5 s, where that noise mostly cancels, a 3 lb beater (Pinevictus) turns at a per-fight p90 of about
-  2.8 rad/s with its weapon up.
+- **Verticals turn only a little slower with the weapon up, less than first reported.** Over 0.5 s
+  windows (0.1 s steps carried too much heading noise), the p90 turn rate with the weapon at speed is
+  0.60 rad/s [0.18, 1.03] lower than with it off, same robot, same fight (2.0 against 2.7 rad/s, 39
+  robot-fights of vertical spinners, drums, beaters and eggbeaters). Taking each condition's heading noise
+  out shrinks this to 0.23 [-0.40, +0.85]. The true drop is 10 to 25%, not 40%, and a spinning weapon is
+  not the main limit on turning. Horizontals show no clear drop (11 robot-fights). Turning does not cost
+  the weapon speed (0.1% below 5 rad/s).
+- **Heading is steadier with a vertical weapon up.** The robot's heading wanders 6.5 degrees [3.6, 9.6]
+  less around its direction of travel with the weapon at speed (15 against 20 degrees, 36 robot-fights).
+  This could be the gyro resisting yaw wobble, drivers driving more smoothly with the weapon up, or the
+  camera seeing the robot differently with the weapon spinning.
 - **The first 30 s separates winners less.** Only driving at the opponent and acceleration do. From 30
   to 60 s, centre, starting hits and driving at the opponent all separate.
 - **Winners land more of their hits square:** a larger share of the hits they drive in have the
