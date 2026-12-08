@@ -547,7 +547,7 @@ Studied 8 Dec over the n/o/p/e batches (451 fights, 1,814 heard-only hits, 41% o
   Launches follow them within 3 s about as often as after measured hits (11% against 12%; contacts with no
   hit 7%). Across a long contact the robots' velocity change is no larger than across contacts with no
   hit at all: over a long shove the drive swamps any bite.
-- **Done (branch `heard-candidates`):** falls inside contacts short enough for one hit window (robots seen
+- **Done (merged into main 7 Dec):** falls inside contacts short enough for one hit window (robots seen
   apart within 0.5 s of both edges) become hit candidates before the 4K windows (`heard_candidates`), and
   go through the windows, resolver, click and fit like the video's own; the hit model is unchanged. Only
   the video's own hits set the 4K window clocks and the audio offset (the extra hits had moved them, and
@@ -561,6 +561,14 @@ Studied 8 Dec over the n/o/p/e batches (451 fights, 1,814 heard-only hits, 41% o
   and the one measured hit (51.13 s, a 0.40 s shove fitted from first touch) reads 2.9 and 4.7 m/s against
   0.5 and 1.1: its after-hit speeds (3.8, 4.5 m/s) are well above the gold track's 0.4 to 1.2 m/s a few
   tenths later. Worth a look at the resolver's positions there before trusting shove fits.
+  So a sound-found hit fitted as a shove is now kept but marked not valid (never pooled):
+  `distrust_heard_shove`. Check the resolver's positions there before lifting that.
+- **Grinding (owner, 7 Dec):** many of these falls are likely grinding: a fast blade rubbing a wedge or
+  plate, loud and slowing the weapon, with little momentum passed. The "excess over the background rate"
+  above counts grinding as well as impacts, so 28% is an upper bound on impacts. The many upper limits
+  among sound-found hits and the long contacts' velocity change matching no-hit contacts both fit it.
+  Possible split: an impact drops the tone in a step (within a revolution or two) with a sharp click;
+  grinding ramps it down over the contact.
 - Open (core, for the owner): the falls inside long contacts (62%). The only measurement there is the
   velocity jump at the fall from the resolver's in-contact positions, with the fall's audio time as the
   impact; drive forces act on both sides, and at 3 and 30 lb those falls are no more frequent than with

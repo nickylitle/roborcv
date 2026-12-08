@@ -1915,3 +1915,22 @@ def test_stray_frame_check_keeps_a_fair_last_frame_of_a_scattered_segment():
                      [56.188, 2.80, 1.94], [56.202, 2.88, 1.92], [56.235, 2.83, 1.98], [56.302, 3.55, 2.28]])
     assert not _spikes(larg[:, 0], larg[:, 1:], np.ones(len(larg), bool), t0).any()
     assert np.flatnonzero(_spikes(nova[:, 0], nova[:, 1:], np.ones(len(nova), bool), t0)).tolist() == [7]
+
+
+def test_shove_fit_of_a_hit_found_by_its_sound_is_never_pooled():
+    """A sound-found hit fitted as a shove (after-hit segment from first touch) is kept but not valid; one
+    whose after-hit segment starts where the robots parted stands."""
+    from roborcv.hits import NOT_VALID_NOTE, HitResult
+    from roborcv.pipeline import distrust_heard_shove
+
+    def hit():
+        qs = {n: Quantity(n, "m/s", np.full(10, 2.0)) for n in ("slot0.dv", "slot1.dv", "impulse")}
+        return HitResult(t_hit=5.0, gap=(4.9, 5.1), quantities=qs, diagnostics={"flags": [], "valid": True})
+    shove = hit()
+    assert distrust_heard_shove(shove, (4.8, 5.0, 5.0))
+    assert not shove.diagnostics["valid"]
+    assert all(q.notes.startswith(NOT_VALID_NOTE) for q in shove.quantities.values())
+    assert len(shove.diagnostics["flags"]) == 1
+    parted = hit()
+    assert not distrust_heard_shove(parted, (4.8, 5.3, 5.0)) and not distrust_heard_shove(parted, None)
+    assert parted.diagnostics["valid"] and not any(q.notes for q in parted.quantities.values())

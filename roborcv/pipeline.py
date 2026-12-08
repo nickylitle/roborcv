@@ -489,6 +489,22 @@ def heard_candidates(an, ref: TrackResult, weight_class: int, z: float, window: 
     return out
 
 
+HEARD_SHOVE_WHY = "shove fit of a hit found by its sound: not checked yet, so never pooled"
+
+
+def distrust_heard_shove(hr: HitResult, touch) -> bool:
+    """A hit found by its sound and fitted as a shove (after-hit segment from first touch) is kept and shown
+    but never pooled: on Larg v Supernova the one such fit (51.13 s) read 2.9 and 4.7 m/s against references
+    of 0.5 and 1.1. Returns whether it was marked."""
+    if not touch or touch[1] > touch[2]:
+        return False
+    for sl_ in range(2):
+        drop_robot(hr, sl_, HEARD_SHOVE_WHY)
+    flags = hr.diagnostics["flags"]
+    flags[:] = list(dict.fromkeys(flags))
+    return True
+
+
 def heard_hits(an, ref: TrackResult, weight_class: int, z: float) -> list[dict]:
     """Weapon falls inside contacts that no hit took (heard_falls; Larg v Supernova: 9 such falls, the
     weapon losing up to 84% of its energy). Kept as hits with the weapon's numbers only; no velocity
@@ -1800,6 +1816,7 @@ def process_fight(rec: FightRecord, sources: list[CameraSource], settings: confi
             if c.get("heard"):
                 flags.append(f"found by its sound: weapon {c['heard']} fell at {c['t_fall']:.2f} s with the robots "
                              f"together, where the video's hit finder saw no hit")
+                distrust_heard_shove(hr, touch)
             p_id = identity_risk(ref, c["t"])
             if p_id > P_NAMES:
                 flags.append(f"robot names uncertain here: {100 * p_id:.0f}% chance they are swapped")
