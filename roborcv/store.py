@@ -46,7 +46,10 @@ CREATE INDEX IF NOT EXISTS e_kind ON events(kind);
 
 def connect(path: str | Path) -> sqlite3.Connection:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(path))
+    # The worker writes while analyses and the data publisher read: in WAL mode readers never block a
+    # write, and a writer waits up to 2 min for another writer instead of failing at once.
+    con = sqlite3.connect(str(path), timeout=120)
+    con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
     have = {r[1] for r in con.execute("PRAGMA table_info(hits)")}
     for col, typ in (("contact_s", "REAL"), ("identity_p", "REAL"), ("per_view", "TEXT")):   # older databases

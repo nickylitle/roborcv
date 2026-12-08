@@ -1,7 +1,7 @@
 # What the data says so far
 
-Findings from these files, written December 2026 when about 320 to 420 fights (2025 and 2026 events,
-most of them 12 lb) were processed. The files grow as fights are added, so rerun a finding before relying on
+Findings from these files, written December 2026 when 320 to 530 fights (2025 and 2026 events) were
+processed; each section says how many it used. The files grow as fights are added, so rerun a finding before relying on
 it. Brackets are 90% intervals. Each result below was checked within fights where possible, corrected
 for testing many things at once (Benjamini-Hochberg), and kept only if it held in both random halves of
 the events. "Null" means the data rules out an effect of useful size, not just that it found none.
@@ -22,7 +22,8 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
   Only about half of 12 lb hits and a quarter of 30 lb hits resolve, so a typical hit moves the struck
   robot's body by a few joules at most.
 - **Weapons mostly glance off.** In 82% of measured hits the weapon loses under 3% of its speed. A
-  weapon's tone dropping is not a measure of energy delivered.
+  weapon's tone dropping is not a measure of energy delivered, but it does say the weapon connected
+  (see Weapons: bites).
 
 ## Failures
 
@@ -38,6 +39,12 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
   earlier or not visible.
 - **Long contacts cost only their time.** A 12 lb contact of 2 s or more carries the same failure risk
   per second as the rest of the fight (ratio 1.03 [0.81, 1.33]).
+- **A big hit loads the attacker as much as the victim:** the robot that drove in takes 1.02x [0.94,
+  1.14] the impulse of the robot it hit (229 big hits). Yet it fails within 10 s only about half as
+  often (0.53x [0.32, 0.88]; a lead, partly because stronger robots start more hits). Where the load
+  enters matters more than its size.
+- **No "third hit on the same side" effect:** repeated hits on one face are not riskier than the same
+  number of hits spread around (0.89x [0.43, 1.75]).
 - **Flips cost more than launches:** stuck within 15 s after 24% of flips against 14% of launches.
 - **Walls stop launches:** a robot hit near a wall is launched or flipped 0.38x [0.20, 0.57] as often as
   in the open.
@@ -47,24 +54,46 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
 - **One drive side goes down in 19% of robot-fights** (3 lb 13%, 12 lb 19%, 30 lb 24%). It comes back
   in a third of those and stays down to the end in half.
 - **Losing a side costs the fight:** those robots win 27%, against 59% with both sides working.
-- **Horizontal opponents take a side twice as often as verticals** (33% against 16%).
+- **Horizontal opponents take a side more often than verticals** (28% against 18% at 528 fights; 33%
+  against 16% at 315).
+- **Drive sides do not die at the hit.** In the 5 s before 140 drive-side losses a hit is found as
+  often as before random moments of the same robot-fight (42% against 42%, ratio 1.01 [0.86, 1.17]);
+  the same over 15 s, for big hits, for grinding contacts, and for side, front, rear or launch hits.
+  Losses are delayed, electrical or thermal more often than a direct blow: drive retention and motor
+  and ESC heat margin matter more than side plates.
 
-## Driving: what winners do (paired within fights, 208 fights)
+## Driving: what winners do (paired within fights, 526 fights, December 2026)
 
-| Habit | Winner does more, fights | p |
-|---|---|---|
-| Drives at the opponent | 120 of 176 | < 0.001 |
-| Spends less time at a wall | 123 of 182 | < 0.001 |
-| Holds the centre | 120 of 179 | < 0.001 |
-| Starts the hits | 93 of 146 | 0.001 |
-| Is faster | about 58% | 0.03 to 0.08 |
+| Habit | Winner does more | 3 lb | 12 lb | 30 lb |
+|---|---|---|---|---|
+| Drives at the opponent | 67% of fights | 70% | 67% | 63% |
+| Holds the centre | 67% | 67% | 67% | 66% |
+| Spends less time at a wall | 67% | 64% | 65% | 73% |
+| Faces the opponent (front known) | 68% | 81% | 68% | 46% (37 fights) |
+| Accelerates harder while driving free | 63% [59, 66] | none | 64% | 67% |
+| Arrives faster into hits | 58% | 61% | 61% | 49% |
+| Is faster (top speed) | 56% | 53% | 57% | 60% |
 
-- **The first 30 s does not separate winners.** Only driving at the opponent does. From 30 to 60 s,
-  centre, starting hits and driving at the opponent all separate.
-- **Winners land squarer:** when they drive in, the opponent sits a median 11° off their front, against
-  31° for losers.
-- **Confident nulls:** being hit side-on rather than face-on (dv ratio 0.94 [0.79, 1.12]), run-in speed
-  into a hit, and time back on the attack after a hard hit. Winning habits do not change by matchup.
+- **Acceleration beats top speed.** Measured only while the robot drives free (apart, no hit near),
+  the winner accelerates harder in 63% of fights, 58% even in the first 30 s, before damage. A robot's
+  top-speed habit from its other fights predicts nothing once both robots' strength is known. At 30 lb,
+  the speed reached 0.5 s from a standstill (from other fights) picks the winner 66% of the time. 3 lb
+  shows no effect. Gear and choose motors for acceleration, not top speed.
+- **Verticals turn about 40% slower with the weapon up:** p90 turn rate 3.1 rad/s with the weapon at
+  speed against 5.3 rad/s without, same robot, same fight (-1.34 [-1.89, -0.78] rad/s, 42 robot-fights).
+  Floor speed is unchanged. Horizontals show no drop (only 12 robot-fights). Turning does not cost the
+  weapon speed (0.1% below 5 rad/s).
+- **The first 30 s separates winners less.** Only driving at the opponent and acceleration do. From 30
+  to 60 s, centre, starting hits and driving at the opponent all separate.
+- **Winners land more of their hits square:** a larger share of the hits they drive in have the
+  opponent within 45° of their front (63% of 98 fights with fronts known). The median angle alone does
+  not separate them (26° against 32°, not significant).
+- **Confident nulls:** being hit side-on rather than face-on (dv ratio 0.94 [0.79, 1.12]); what a robot
+  does right after losing an exchange (re-engage, back off or circle: no difference to the next
+  exchange); herding opponents into corners (not a repeatable trait: odd against even fights rho -0.03,
+  and it does not predict the next win). Losers end up on the walls; it is a symptom, not a style.
+- **Walls stop launches, not finishes:** launches at a wall 0.48x [0.30, 0.72] as often; stops are not
+  rarer there.
 
 ## Matchups (all BrettZone results, 2023 to 2026, 5,839 fights)
 
@@ -83,6 +112,17 @@ Win chance for two equally strong robots (robot strength fitted per year):
 
 ## Weapons
 
+- **Bites move the target; glances barely do.** When the attacker's weapon loses 30% or more of its
+  energy, the target moves 2 m/s or more in 59% of hits, against 22% when it loses under 10% (+39
+  points [+13, +56] within the same attacker; 177 hits, 41 robots). The best are hits losing 10 to 30%
+  (74% move the target). Biting costs the attacker nothing visible: no weapon failure within 10 s after
+  any of 268 bites.
+- **Spin-up:** to be at 90% speed for the first contact in 90% of fights, reach 90% within 2.4 s
+  [2.1, 2.8] of the start at 3 lb, 2.1 s [1.95, 2.27] at 12 lb and **1.2 s [0.98, 1.55] at 30 lb**,
+  where a quarter of weapons are not at speed by first contact.
+- **Recovery:** after a hit drops the weapon below 90%, the next hit comes within 0.93 s in 10% of
+  cases. Today's weapons recover to 90% in a median 0.82 s.
+- **Weapons almost never hit slow:** the median hit lands at 97% of full speed; 3.5% land under 80%.
 - **Holding a weapon at speed is about 80% of its battery use.** p90 pack energy used: 16.5 Wh at 12 lb,
   58 Wh at 30 lb.
 - **Weapons fade 2.2% per minute** and drives 11% over a fight, without deciding it.

@@ -622,6 +622,14 @@ def cmd_worker(a, s):
     worker_main(a.root, pull=a.pull, poll_s=a.poll, parallel=a.parallel)
 
 
+def cmd_design(a, s):
+    import sqlite3
+    from . import design
+    con = sqlite3.connect(f"file:{Path(s.db_path).as_posix()}?mode=ro", uri=True, timeout=30)   # read only
+    for vs in (a.vs or [None]):
+        print(design.format_numbers(design.design_numbers(con, a.weight, vs or None)), end="\n\n")
+
+
 def cmd_summary(a, s):
     from . import store
     from .uncertainty import beta_interval
@@ -738,6 +746,10 @@ def main(argv=None):
     q.add_argument("--times", nargs="*", type=float, help="fight-clock seconds (default: hits found by `process`)")
     q.add_argument("--pad", type=float, default=0.6); q.add_argument("--cameras", nargs="*")
     q.add_argument("--out", default="roborcv_clips"); q.set_defaults(fn=cmd_clip)
+    q = sub.add_parser("design", help="design loads, failure rates and fight lengths for a weight class")
+    q.add_argument("--weight", type=int, required=True)
+    q.add_argument("--vs", nargs="*", help="opponent family or kind, e.g. vertical horizontal undercutter")
+    q.set_defaults(fn=cmd_design)
     q = sub.add_parser("summary"); q.add_argument("--robot"); q.add_argument("--weight", type=int)
     q.add_argument("--min-p", type=float, default=0.5); q.add_argument("--top", type=int, default=15)
     q.add_argument("--owners", help="CSV of weapon tone owner probabilities (fight_id, weapon, robot, p)")
