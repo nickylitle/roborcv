@@ -102,6 +102,27 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
 - **Walls stop launches, not finishes:** launches at a wall 0.48x [0.30, 0.72] as often; stops are not
   rarer there.
 
+## Undercutters: what winning ones do differently (168 robot-fights, 29 robots, December 2026)
+
+Same undercutter, its wins against its own losses (17 robots; 12 at 3 lb), Benjamini-Hochberg q:
+- **Drives at the opponent more:** closing share +5.5 points [2.4, 8.5] (q 0.03; 3 lb +6.9).
+- **Stays off the walls:** wall share -8.9 points [-14.8, -3.4] (3 lb -12.8 [-19.0, -6.5], q 0.008),
+  centre share +8.8 (3 lb +11.7, q 0.008), pinned share -11.2 points [-17.1, -5.6] (q 0.03).
+- **Fewer, chosen exchanges:** it starts more of them (+20 points [5, 34]) and has fewer hits a minute
+  (-2.0 [-4.0, 0.0]); neither passes the multiple-test correction.
+- **No difference:** top speed, sprint speed, acceleration, closing speed, hit speed, turn direction.
+- Losses come against stronger opponents (strength -0.86 lower in wins), and being at a wall or pinned
+  is partly the result of losing. Read these as what a winning fight looks like, not proven causes.
+
+Strong against weak undercutters (Bradley-Terry strength, 20 robots with 2+ measured fights):
+- **Stronger ones accelerate harder:** p90 acceleration rho +0.54 [+0.22, +0.79] (q 0.04, both event
+  halves agree). Top speed does not separate them (rho +0.06).
+- **At 3 lb, stronger ones are pinned less:** rho -0.62 [-0.81, -0.28] (q 0.004, 14 robots).
+
+**Weapon spin-up could not be compared yet.** Only 4 undercutters have their weapon tone confidently
+assigned (an undercutter usually fights another spinner, so the audio has two tones). 8 of the 168
+robot-fights are against a robot with no spinning weapon.
+
 ## Matchups (all BrettZone results, 2023 to 2026, 5,839 fights)
 
 Win chance for two equally strong robots (robot strength fitted per year):

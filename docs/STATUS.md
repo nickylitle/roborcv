@@ -879,6 +879,11 @@ without KO and tap-out finishes. Use about 20 N s for design.
   with each condition's noise floor removed in quadrature (an over-correction) the drop is 0.23 [-0.40,
   +0.85]. FINDINGS now says 10 to 25%, not 40%.
 
+- **Undercutters, winners against losers (8 Dec, `roborcv_data/stats/uc_compare.py`):** in FINDINGS. 189
+  queued undercutter fights were moved to the front (a2uc prefix); 168 robot-fights measured. Spin-up is
+  blocked on tone owners: 4 undercutters owned (owner fit threshold 0.9). Possible fix: give each robot's
+  tone across all its fights as a prior in the owner fit, or relax the threshold for this comparison.
+
 ### 11b. One drive side down, from motion (7 Dec; in the pipeline since 8 Dec, 15e3d69)
 
 `roborcv/driveside.py` and `scripts/drive_side.py` read from the exported floor tracks when a tank robot
