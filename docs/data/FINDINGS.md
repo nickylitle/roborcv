@@ -83,6 +83,10 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
   speed against 5.3 rad/s without, same robot, same fight (-1.34 [-1.89, -0.78] rad/s, 42 robot-fights).
   Floor speed is unchanged. Horizontals show no drop (only 12 robot-fights). Turning does not cost the
   weapon speed (0.1% below 5 rad/s).
+  **Read the absolute rates as upper limits.** They come from heading changes over 0.1 s, and a small
+  robot's heading scatters 10 to 23 degrees from frame to frame, which alone can read several rad/s. Over
+  0.5 s, where that noise mostly cancels, a 3 lb beater (Pinevictus) turns at a per-fight p90 of about
+  2.8 rad/s with its weapon up.
 - **The first 30 s separates winners less.** Only driving at the opponent and acceleration do. From 30
   to 60 s, centre, starting hits and driving at the opponent all separate.
 - **Winners land more of their hits square:** a larger share of the hits they drive in have the

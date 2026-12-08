@@ -865,6 +865,15 @@ at 3 lb, 0.43 at 12 lb, 0.44 at 30 lb). Long contacts cost only their time (12 l
 [0.81, 1.33]). The 11 N s doubling above is fragile: most redos put it at 15 to 20 N s, and it vanishes
 without KO and tap-out finishes. Use about 20 N s for design.
 
+- **Turn-rate noise (8 Dec, for RoborDriveSim's gyro check):** turn rates from 0.1 s heading steps carry
+  heading noise. Pinevictus's template angle against its direction of travel scatters 9.5 to 23 degrees
+  (robust sd; an upper bound, since it includes side-slip), a p90 floor of 4 to 9 rad/s per 0.1 s step.
+  In W-6 the template reads 6.7 rad/s p90 on runs whose path stays within 10 degrees over 0.3 s. Over
+  0.5 s windows (steps summed, so frame noise no longer adds per step): beater at speed, per-fight p90
+  median 2.8, max 5.1 (W-6), pooled p90 4.5, p99 7.0 rad/s; floor about 1 to 2 rad/s. Scripts
+  `roborcv_data/stats/pine_turn*.py`, `pine_heading_noise.py`. The class gyro drop (3.1 against 5.3) is
+  a paired difference, but noise that grows with weapon vibration would bias it: redo it on 0.5 s windows.
+
 ### 11b. One drive side down, from motion (7 Dec; in the pipeline since 8 Dec, 15e3d69)
 
 `roborcv/driveside.py` and `scripts/drive_side.py` read from the exported floor tracks when a tank robot
