@@ -166,6 +166,21 @@ Win chance for two equally strong robots (robot strength fitted per year):
   **One bite in five loses half the weapon's energy or more** (0.19 [0.12, 0.25]; 3 lb 0.21, 12 lb 0.15);
   losing three quarters (the speed halved) is rare. 30 lb is too uncertain to quote. Horizontal weapons
   may lose more (few readings). A weapon stopped outright counts as a failure, not here.
+- **Closing speed before a hit, for sizing bite.** The rate the centre-to-centre gap shrinks 0.3 to
+  0.1 s before each video hit (3,865 hits, 533 fights; sound-only hits and pushes left out; 90%
+  intervals over fights):
+
+  | Weight | p50 | p75 | p90 | p95 | p99 | Not closing |
+  |---|---|---|---|---|---|---|
+  | 3 lb | 0.79 m/s [0.75, 0.86] | 1.6 | 2.4 [2.3, 2.5] | 3.0 [2.8, 3.2] | 4.0 [3.8, 4.9] | 19% |
+  | 12 lb | 0.76 | 1.8 | 2.7 [2.6, 2.9] | 3.4 | 4.6 [4.2, 5.0] | 27% |
+  | 30 lb | 0.29 | 1.3 | 2.5 [2.2, 3.0] | 3.5 | 5.6 [4.9, 6.1] | 40% |
+
+  Bite per tooth is closing speed / (teeth × rev/s): a 2-tooth weapon at 12,000 rpm sees 6 mm at the
+  3 lb p90 and 10 mm at the p99. The p90 hardly changes with weight; the p99 grows with it. This is the
+  centres' speed, not the tooth's: a robot turning into the hit adds its turn rate times the weapon's
+  reach, and a hit time a few tenths off mixes in the approach. A slower-reading 0.5 to 0.1 s window
+  gives 3 lb p90 1.75 and p99 3.1.
 - **Spin-up:** to be at 90% speed for the first contact in 90% of fights, reach 90% within 2.4 s
   [2.1, 2.8] of the start at 3 lb, 2.1 s [1.95, 2.27] at 12 lb and **1.2 s [0.98, 1.55] at 30 lb**,
   where a quarter of weapons are not at speed by first contact.
