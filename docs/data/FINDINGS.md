@@ -119,9 +119,15 @@ Strong against weak undercutters (Bradley-Terry strength, 20 robots with 2+ meas
   halves agree). Top speed does not separate them (rho +0.06).
 - **At 3 lb, stronger ones are pinned less:** rho -0.62 [-0.81, -0.28] (q 0.004, 14 robots).
 
-**Weapon spin-up could not be compared yet.** Only 4 undercutters have their weapon tone confidently
-assigned (an undercutter usually fights another spinner, so the audio has two tones). 8 of the 168
-robot-fights are against a robot with no spinning weapon.
+**Strong undercutters spin up faster; their weapons are not faster.** Each spin-up to 90% of plateau
+is weighted by how likely its tone is the undercutter's (tone-owner fit), so uncertain owners count for
+less instead of being dropped (94 robot-fights, 24 robots):
+- Robot strength against its mean spin-up time: rho -0.54 [-0.82, -0.11] (both event halves -0.49 and
+  -0.43); **at 3 lb rho -0.71 [-0.89, -0.31]** (q 0.002, 12 robots).
+- 3 lb: the strongest third (ColdSnap, Zenith, John Undercutter, Murphys Law) reach 90% in a median
+  0.88 s, the weakest third 1.20 s.
+- Weapon pitch shows no link with strength (rho -0.18 [-0.57, +0.23]).
+- The same robot spins up no faster in its wins than in its losses: spin-up is the hardware, not the day.
 
 ## Matchups (all BrettZone results, 2023 to 2026, 5,839 fights)
 

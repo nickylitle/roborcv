@@ -881,8 +881,11 @@ without KO and tap-out finishes. Use about 20 N s for design.
 
 - **Undercutters, winners against losers (8 Dec, `roborcv_data/stats/uc_compare.py`):** in FINDINGS. 189
   queued undercutter fights were moved to the front (a2uc prefix); 168 robot-fights measured. Spin-up is
-  blocked on tone owners: 4 undercutters owned (owner fit threshold 0.9). Possible fix: give each robot's
-  tone across all its fights as a prior in the owner fit, or relax the threshold for this comparison.
+  blocked at the 0.9 owner threshold (4 undercutters). The owner fit already pools a robot's pitch over
+  its fights; it is honestly unsure (ColdSnap about 0.84 per fight). Done instead: each spin-up weighted by
+  its owner probability (p / (1 - p_background)), 94 robot-fights, 24 robots: strong undercutters spin up
+  faster (3 lb rho -0.71 [-0.89, -0.31]). Weighting by owner probability suits other per-robot weapon
+  numbers too (design.py uses the 0.9 cut).
 
 ### 11b. One drive side down, from motion (7 Dec; in the pipeline since 8 Dec, 15e3d69)
 
