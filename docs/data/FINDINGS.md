@@ -23,11 +23,16 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
   robot's body by a few joules at most.
 - **Where 3 lb hits land, and bite depth.** On robots whose front is known, 60% of hits land on the
   front, 31% on a side and **8% [7, 10] on the rear**, about 0.44 rear hits per robot per fight. Rear
-  hits close as fast as the rest (p90 2.4 m/s, no difference). If every weapon tip ran at 250 mph and
-  a bite were uniform from 0 to one revolution of closing (one tooth), with weapon diameters estimated
-  roughly from the video and the wiki (median 127 mm, p90 236 mm), a rear hit bites past 10 mm 2.6% of
-  the time: **a rear bite deeper than 11 mm comes in 1 fight in 100, deeper than 17 mm in 1 five-fight
-  event in 100.** Scripts: `roborcv_data/stats/bite_depth.py` (local).
+  hits close as fast as the rest (p90 2.4 m/s, no difference). Taking a bite as uniform from 0 to the
+  gap closed in one weapon revolution, with the revolution rate from the attacker's own tone just
+  before the hit (owned tones for 75% of bites, the robot's other hits or all 3 lb tones otherwise):
+  bite per hit p90 7.8 mm, p99 18 mm [17, 20]; a rear hit bites past 15 mm 2.4% of the time, so **a
+  rear bite deeper than 15 mm comes in 1 fight in 100, deeper than 28 mm in 1 five-fight event in 100.**
+  The weapon diameter does not enter the bite. Tip speeds from the top tone and a rough diameter
+  (video blob for horizontal blades, type ranges otherwise): median 202 mph; vertical spinners 225,
+  undercutters 235, eggbeaters, drums and beater bars 130 to 170 (or their diameters are larger than
+  assumed). 8 robots whose tone would put the tip above 400 mph are read as 2-tooth weapons. Scripts:
+  `roborcv_data/stats/bite_depth.py`, `bite_rpm.py`, `bite_diameters.py` (local).
 - **Weapons mostly glance off.** In 82% of measured hits the weapon loses under 3% of its speed. A
   weapon's tone dropping is not a measure of energy delivered, but it does say the weapon connected
   (see Weapons: bites).
