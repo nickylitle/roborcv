@@ -23,16 +23,22 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
   robot's body by a few joules at most.
 - **Where 3 lb hits land, and bite depth.** On robots whose front is known, 60% of hits land on the
   front, 31% on a side and **8% [7, 10] on the rear**, about 0.44 rear hits per robot per fight. Rear
-  hits close as fast as the rest (p90 2.4 m/s, no difference). Taking a bite as uniform from 0 to the
-  gap closed in one weapon revolution, with the revolution rate from the attacker's own tone just
-  before the hit (owned tones for 75% of bites, the robot's other hits or all 3 lb tones otherwise):
-  bite per hit p90 7.8 mm, p99 18 mm [17, 20]; a rear hit bites past 15 mm 2.4% of the time, so **a
-  rear bite deeper than 15 mm comes in 1 fight in 100, deeper than 28 mm in 1 five-fight event in 100.**
-  The weapon diameter does not enter the bite. Tip speeds from the top tone and a rough diameter
-  (video blob for horizontal blades, type ranges otherwise): median 202 mph; vertical spinners 225,
-  undercutters 235, eggbeaters, drums and beater bars 130 to 170 (or their diameters are larger than
-  assumed). 8 robots whose tone would put the tip above 400 mph are read as 2-tooth weapons. Scripts:
-  `roborcv_data/stats/bite_depth.py`, `bite_rpm.py`, `bite_diameters.py` (local).
+  hits close as fast as the rest (p90 2.4 m/s, no difference). Bite per tooth taken as uniform from 0
+  to the gap closed between two tooth strikes, the strike rate from the attacker's own tone just before
+  the hit (its tones at other hits, or all 3 lb tones, where it has none at that hit):
+
+  | Weapons taken as | Bite per hit p90 | p99 | Rear bite in 1 fight in 100 | in 1 five-fight event in 100 |
+  |---|---|---|---|---|
+  | 1 tooth (upper limit) | 7.0 mm | 16 mm | 14 mm | 25 mm |
+  | 2 teeth | 3.7 mm | 8.4 mm | 7 mm | 12 mm |
+
+  The deepest bites come from slow weapons: half of 1-tooth bites past 20 mm are big undercutters and
+  horizontals at 6,500 to 8,000 rpm closing at 2.5 to 4 m/s. Tip speeds from the top tone and a rough
+  diameter (video blob for horizontal blades, type ranges otherwise): median 202 mph; vertical spinners
+  225, undercutters 235. Tones putting a tip above 400 mph are read as 2-tooth strikes (8 robots);
+  tones putting it under 125 mph are not used (11 robots, mostly small weapons). The weapon diameter
+  does not enter the bite. Scripts: `roborcv_data/stats/bite_depth.py`, `bite_rpm.py`,
+  `closing_common.py` (local).
 - **Weapons mostly glance off.** In 82% of measured hits the weapon loses under 3% of its speed. A
   weapon's tone dropping is not a measure of energy delivered, but it does say the weapon connected
   (see Weapons: bites).
@@ -179,14 +185,16 @@ Win chance for two equally strong robots (robot strength fitted per year):
   losing three quarters (the speed halved) is rare. 30 lb is too uncertain to quote. Horizontal weapons
   may lose more (few readings). A weapon stopped outright counts as a failure, not here.
 - **Closing speed before a hit, for sizing bite.** The rate the centre-to-centre gap shrinks 0.3 to
-  0.1 s before each video hit (3,865 hits, 533 fights; sound-only hits and pushes left out; 90%
-  intervals over fights):
+  0.1 s before each video hit (3,862 hits, 532 fights; sound-only hits and pushes left out; 90%
+  intervals over fights). Where a robot's tracked position jumps in that window (102 hits, faster than
+  the class can drive), the gap's robust slope over 0.5 to 0.1 s is used; 3 hits stay too fast and are
+  dropped. Before this, the tails included jumps up to 19.5 m/s:
 
   | Weight | p50 | p75 | p90 | p95 | p99 | Not closing |
   |---|---|---|---|---|---|---|
-  | 3 lb | 0.79 m/s [0.75, 0.86] | 1.6 | 2.4 [2.3, 2.5] | 3.0 [2.8, 3.2] | 4.0 [3.8, 4.9] | 19% |
-  | 12 lb | 0.76 | 1.8 | 2.7 [2.6, 2.9] | 3.4 | 4.6 [4.2, 5.0] | 27% |
-  | 30 lb | 0.29 | 1.3 | 2.5 [2.2, 3.0] | 3.5 | 5.6 [4.9, 6.1] | 40% |
+  | 3 lb | 0.78 m/s [0.73, 0.84] | 1.6 | 2.35 [2.2, 2.5] | 2.9 [2.7, 3.1] | 3.85 [3.7, 4.0] | 19% |
+  | 12 lb | 0.75 | 1.7 | 2.6 [2.5, 2.8] | 3.25 | 4.2 [4.0, 4.5] | 27% |
+  | 30 lb | 0.25 | 1.3 | 2.45 [2.1, 2.8] | 3.4 | 4.8 [4.4, 5.3] | 41% |
 
   Bite per tooth is closing speed / (teeth × rev/s): a 2-tooth weapon at 12,000 rpm sees 6 mm at the
   3 lb p90 and 10 mm at the p99. The p90 hardly changes with weight; the p99 grows with it. This is the
