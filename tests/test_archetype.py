@@ -55,6 +55,8 @@ def test_the_row_wins_and_categories_only_fill_a_blank_row():
     assert classify("Overhead Spinner", ["Vertical Spinners"])[2] == "weapon row"
     assert classify("(TBA)", ["Drums"]) == ("vertical", "drum", "category")
     assert classify("(TBA)", []) == ("unknown", "unknown", "none")
+    assert classify("Undahcuttah", ["Vertical Spinners"])[:2] == ("horizontal", "undercutter")   # row beats a wrong category
+    assert classify("Vertical Disk Spinner")[:2] == ("vertical", "vertical spinner")      # Zenith (II), 2022
 
 
 class _Wiki:

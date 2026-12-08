@@ -28,10 +28,10 @@ _RULES = [
     (r"\bdrum", "vertical", "drum"),
     (r"be[ae]ter\s*bar|\bbe[ae]ter\b", "vertical", "beater bar"),
     (r"vertical|\bvert\b", "vertical", "vertical spinner"),
-    (r"under\s*-?\s*cutter", "horizontal", "undercutter"),
+    (r"under\s*-?\s*cutter|undah\s*-?\s*cuttah", "horizontal", "undercutter"),     # Zenith's row: "Undahcuttah"
     (r"mid\s*-?\s*cutter", "horizontal", "midcutter"),
     (r"overhead", "horizontal", "overhead spinner"),
-    (r"horizontal|\bhorz\b|bar spinner|disc spinner|disk spinner", "horizontal", "horizontal spinner"),
+    (r"horizontal|\bhorz\b|bar spinner|(?<!vertical )dis[ck] spinner", "horizontal", "horizontal spinner"),
     (r"flame|fire", "flame", "flamethrower"),
     (r"flipper|launcher|catapult", "flipper", "flipper"),
     (r"lifter|lift\b|forklift", "lifter", "lifter"),
