@@ -40,7 +40,10 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
   five-fight event, horizontal 18 or 10.5 mm, vertical 15 or 7.5 mm. Hits that visibly threw the struck
   robot (1.5 m/s or more) bite about 10% deeper at the tail. Script: `bite_split.py` (local).
   These are how far the tooth reaches into the armour, not how deep it cuts: the owner has not seen 3 lb
-  UHMW gouged anywhere near 15 mm, so most of a deep engagement goes into throwing the robot.
+  UHMW gouged anywhere near 15 mm, so most of a deep engagement goes into throwing the robot. The
+  deepest gouges the owner sees in 3 lb UHMW are about 6 to 7 mm and rare; matching "rare" to the
+  1-tooth vertical reach p99 of 13 mm, **a gouge is roughly half the reach** (one owner's experience,
+  not a measurement): the rear gouge reached in 1 fight in 100 is then about 5 mm, in 1 event about 7.5.
   The deepest bites come from slow weapons: half of 1-tooth bites past 20 mm are big undercutters and
   horizontals at 6,500 to 8,000 rpm closing at 2.5 to 4 m/s. Tip speeds from the top tone and a rough
   diameter (video blob for horizontal blades, type ranges otherwise): median 202 mph; vertical spinners
