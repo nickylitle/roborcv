@@ -152,22 +152,20 @@ Win chance for two equally strong robots (robot strength fitted per year):
   (74% move the target). Biting costs the attacker nothing visible: no weapon failure within 10 s after
   any of 268 bites.
 - **Energy a weapon loses per bite, as a distribution (design for the tail, not the average).** Of the
-  weapon tones heard at a hit, 29% [25, 33] show a real bite (over 5% of their energy lost); the rest
-  belong to the other robot or glanced. Among bites (1,787 readings at video hits, 2026 fights; random
-  moments with the robots apart give the chance falls, taken out):
+  weapon tones heard at a hit, 21% [17, 25] show a real bite (over 5% of their energy lost); the rest
+  belong to the other robot or glanced. Among bites (1,892 readings at video hits; the drop is searched
+  within 0.3 s of the hit, and chance falls, read at random moments with the robots apart, are taken out):
 
   | Energy lost per bite | p50 | p75 | p90 | p95 | p99 |
   |---|---|---|---|---|---|
-  | All weights | 0.32 [0.29, 0.36] | 0.44 | 0.56 [0.51, 0.61] | 0.61 | 0.73 [0.59, 0.81] |
-  | Speed kept | 0.83 | 0.75 | 0.66 | 0.62 | 0.52 |
-  | 3 lb | 0.32 | 0.45 | 0.56 | 0.58 | 0.66 [0.54, 0.85] |
-  | 12 lb | 0.30 | 0.43 | 0.53 | 0.61 | 0.75 [0.55, 0.77] |
+  | All weights | 0.33 [0.30, 0.39] | 0.46 | 0.56 [0.51, 0.61] | 0.61 | 0.66 [0.59, 0.76] |
+  | Speed kept | 0.82 | 0.74 | 0.66 | 0.62 | 0.58 |
+  | 3 lb | 0.32 | 0.47 | 0.57 | 0.63 | 0.67 [0.57, 0.85] |
+  | 12 lb | 0.32 | 0.44 | 0.55 | 0.61 | 0.65 [0.55, 0.76] |
 
-  **One bite in six loses half the weapon's energy or more** (0.17 [0.12, 0.24]; 3 lb 0.18, 12 lb 0.12);
-  about one in a hundred loses three quarters (the speed halves). 30 lb is too uncertain to quote.
-  Horizontal weapons (undercutters and horizontal spinners, 79 readings, nearly all 12 lb) may lose more:
-  p50 0.41 and p90 0.73 [0.41, 0.77], against verticals' 0.32 and 0.57 [0.50, 0.63]. A weapon stopped
-  outright counts as a failure, not here.
+  **One bite in five loses half the weapon's energy or more** (0.19 [0.12, 0.25]; 3 lb 0.21, 12 lb 0.15);
+  losing three quarters (the speed halved) is rare. 30 lb is too uncertain to quote. Horizontal weapons
+  may lose more (few readings). A weapon stopped outright counts as a failure, not here.
 - **Spin-up:** to be at 90% speed for the first contact in 90% of fights, reach 90% within 2.4 s
   [2.1, 2.8] of the start at 3 lb, 2.1 s [1.95, 2.27] at 12 lb and **1.2 s [0.98, 1.55] at 30 lb**,
   where a quarter of weapons are not at speed by first contact.

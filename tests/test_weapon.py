@@ -212,6 +212,15 @@ def test_pipeline_hook_and_storage(one, tmp_path):
     assert label == "A" and plateau == pytest.approx(210.0, rel=0.01) and len(store.samples_from_blob(f)) == len(one.timelines[0].t)
     taus = [r[0] for r in con.execute("SELECT tau_p50 FROM spinups ORDER BY t_start")]
     assert len(taus) == 3 and taus[0] == pytest.approx(0.7, rel=0.15)
+    # scripts/redo_weapon_drops.py rebuilds the per-hit weapon numbers from the stored timelines alone
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("redo", Path(__file__).parents[1] / "scripts" / "redo_weapon_drops.py")
+    redo = importlib.util.module_from_spec(spec); spec.loader.exec_module(redo)
+    before = dict(con.execute("SELECT hit_id || name, p50 FROM quantities WHERE name LIKE 'weapon_A.%'").fetchall())
+    assert redo.redo(con) == dict(fights=1, before=4, after=4, ratio_moved=0)
+    after = dict(con.execute("SELECT hit_id || name, p50 FROM quantities WHERE name LIKE 'weapon_A.%'").fetchall())
+    assert after.keys() == before.keys() and all(after[k] == pytest.approx(before[k], rel=0.01, abs=0.01) for k in before)   # timelines stored as float32
     con.close()
 
 
@@ -231,3 +240,16 @@ def test_visit_to_another_family_is_removed():
     g = f.copy()
     weapon._drop_visits(g, L, df)
     assert np.all(g == f)
+
+
+def test_a_fall_well_before_the_hit_is_not_its_drop():
+    """Falls unrelated to a hit come about 0.1 per second, so hit_drop only takes a fall starting within
+    0.3 s of the hit time; one 0.8 s earlier is left out and the two sides are compared at the hit."""
+    from roborcv.weapon import WeaponTimeline, hit_drop
+    t = np.arange(0, 20, 0.02)
+    for t_fall, sudden in ((9.2, False), (9.9, True)):
+        f = np.where(t < t_fall, 200.0, 160.0)
+        tl = WeaponTimeline(label="A", t=t, f=f, f_sd=np.full(len(t), 1.0), conf=np.ones(len(t)), plateau_hz=200.0)
+        d = hit_drop(tl, 10.0, n=100)
+        assert d["sudden"] is sudden
+        assert d["speed_ratio"].median == pytest.approx(1.0 if not sudden else 0.8, abs=0.03)

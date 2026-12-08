@@ -586,8 +586,14 @@ Studied 8 Dec over the n/o/p/e batches (451 fights, 1,814 heard-only hits, 41% o
     chance fall gets in often. Handled for the published distribution (FINDINGS, Weapons): hit_drop at
     random moments with the robots apart gives the chance readings (881; p95 0.33 of the energy), and
     P(own < x) = P(read < x) / P(chance < x) takes them out (`roborcv_data/stats/weapon_loss*.py`).
-    The per-hit `weapon_*.speed_ratio` in the database still includes them; a narrower search window
-    would fix it at the source but moves every stored hit (core, for the owner).
+    **Fixed at the source (8 Dec):** real drops start within -0.3 to +0.2 s of video hit times
+    (`roborcv_data/stats/drop_offsets.py`), so hit_drop now searches 0.3 s each side (was -1.2 to
+    +0.6 s). `scripts/redo_weapon_drops.py` recomputed the stored per-hit weapon numbers from the stored
+    timelines: 430 of 5,075 readings moved. Chance readings at p95 fell from 0.33 to 0.18 of the energy;
+    the published own-loss distribution barely moved (p90 0.56 both, p99 0.73 to 0.66), so the chance
+    correction was doing its job. No backup of the old rows was kept: rerun the script with the previous
+    weapon.py to get them back. Other results built on the old readings (bites moving the target) were
+    not redone.
 - Open (core, for the owner): the falls inside long contacts (62%). The only measurement there is the
   velocity jump at the fall from the resolver's in-contact positions, with the fall's audio time as the
   impact; drive forces act on both sides, and at 3 and 30 lb those falls are no more frequent than with

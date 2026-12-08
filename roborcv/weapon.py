@@ -512,11 +512,14 @@ def impacts(tl: WeaponTimeline, **kw) -> list[dict]:
     return [_measure(tl, a, b, **kw) for a, b in _drops(tl)]
 
 
-def hit_drop(tl: WeaponTimeline, t_hit: float, search_s: float = 0.6, **kw) -> dict:
+def hit_drop(tl: WeaponTimeline, t_hit: float, search_s: float = 0.3, **kw) -> dict:
     """Speed of one weapon just before and just after a hit at t_hit.
 
-    The drop is the largest sudden fall within search_s of t_hit (video hit times and the sound
-    differ by some tenths of a second); with no sudden fall the two sides are compared at t_hit.
+    The drop is the largest sudden fall starting within search_s of t_hit; with no sudden fall the two
+    sides are compared at t_hit. Real drops start within -0.3 to +0.2 s of video hit times (7,261
+    hit-weapons, roborcv_data/stats/drop_offsets.py); falls unrelated to the hit come about 0.1 per
+    second, so the window is kept that narrow (it was -1.2 to +0.6 s: about three chance falls in it for
+    each real one).
     Each side is the smooth run of the tone next to the drop, extrapolated to the drop time: before,
     a straight line through the last 0.3 s, which follows a weapon that is still spinning up; after,
     the climb law fitted to the climb that follows. The drop time is the last frame heard before the
@@ -529,7 +532,7 @@ def hit_drop(tl: WeaponTimeline, t_hit: float, search_s: float = 0.6, **kw) -> d
     silence longer than max_silence_s, or a free climb that reaches back to a standstill, leaves only
     the upper limit (status and notes start with "unresolved", as for the other hit numbers).
     Returns status "ok" with Quantity samples, or the reason the weapon could not be measured."""
-    near = [(a, b) for a, b in _drops(tl) if t_hit - 2 * search_s <= tl.t[a] <= t_hit + search_s and tl.t[b] >= t_hit - search_s]
+    near = [(a, b) for a, b in _drops(tl) if t_hit - search_s <= tl.t[a] <= t_hit + search_s]
     if near:
         return _measure(tl, *min(near, key=lambda d: tl.f[d[1]] / tl.f[d[0]]), **kw)
     k = np.nonzero(tl.heard)[0]                                    # no sudden fall: frames either side of t_hit
