@@ -21,6 +21,13 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
 - **Translational energy received** in resolved hits: 12 lb median 13 J (p90 58 J), 30 lb 15 J (104 J).
   Only about half of 12 lb hits and a quarter of 30 lb hits resolve, so a typical hit moves the struck
   robot's body by a few joules at most.
+- **Where 3 lb hits land, and bite depth.** On robots whose front is known, 60% of hits land on the
+  front, 31% on a side and **8% [7, 10] on the rear**, about 0.44 rear hits per robot per fight. Rear
+  hits close as fast as the rest (p90 2.4 m/s, no difference). If every weapon tip ran at 250 mph and
+  a bite were uniform from 0 to one revolution of closing (one tooth), with weapon diameters estimated
+  roughly from the video and the wiki (median 127 mm, p90 236 mm), a rear hit bites past 10 mm 2.6% of
+  the time: **a rear bite deeper than 11 mm comes in 1 fight in 100, deeper than 17 mm in 1 five-fight
+  event in 100.** Scripts: `roborcv_data/stats/bite_depth.py` (local).
 - **Weapons mostly glance off.** In 82% of measured hits the weapon loses under 3% of its speed. A
   weapon's tone dropping is not a measure of energy delivered, but it does say the weapon connected
   (see Weapons: bites).
