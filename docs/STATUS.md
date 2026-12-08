@@ -884,6 +884,25 @@ Cage 1 Ceiling at dec26pro (usual mount, rms 1.42) and at oct25 (rms 1.99, fitte
 limit; eye check good, so kept). Queued 8 Dec ahead of the 2024 batch: 188 of these Cage 2 fights (`q2*`,
 `q2b*`; the mar26 main event's id is `nhrl_mar26_3lb_`) and 43 jun26 and oct26 Cage 5 fights (`q3*`).
 
+**The other four Cage 2 Overheads (9 Dec, branch `cal-cage2-rest`), with no marks and no code change.**
+Their far floor edge is on the image's top border, so they were fitted with `camera.calibrate_from_print`
+against another view that shows the same floor print, then snapped to the two side edges:
+- apr26 and may26 (NHRL and octagon print) against the feb26 Overhead, `min_points=15` (the plain
+  floor gives few matches): [1.08, 0.00, 1.13] rms 0.79 px, agreement 0.74; [1.04, 0.01, 1.09] rms
+  1.11 px, agreement 0.75. Against mar26 instead the floor moves 4 to 5 cm (median), 17 cm at most:
+  the print is laid a little differently each event, so take that as the uncertainty.
+- may26pro (PRO TOUR print) against nov26pro: [0.93, -0.03, 1.01] rms 1.94 px (print and edge points
+  together), agreement 0.76.
+- dec26pro (WORLD CHAMPS, printed only there) against its own Blue-High edge fit, which the first pass
+  accepts: [1.14, 0.03, 1.14] rms 1.43 px, agreement 0.76. The Blue fitted back from this Overhead puts
+  the floor within 1 cm (median; 4 cm at most) of the Blue edge fit.
+Each checked top-down against its reference and by eye (outline on the side edges and the far corners).
+Low cameras through these Overheads, also checked: apr26 NE, may26 Blue and SW, may26pro NE, dec26pro
+Blue, NE, Red, SW. may26pro SW is not committed (its near right edge curls 50 px off at the image
+corner). Not automatic yet: calibrate-auto has no reference image from another event; a stored
+top-down print per floor design would make it so (proposal). All 3 lb Cage 2 2026 events now have an
+Overhead: 122 more decided fights (apr26 33, may26 43, may26pro 29, dec26pro 17).
+
 ### 13. Data from 2024 to mid 2025 (8 Dec)
 
 The matchup and exchange analyses ran out of fights (3 to 31 hits per matchup cell). `calibrate-auto` ran
