@@ -738,7 +738,8 @@ At 208 fights (end of the n-batch, 8 Dec, `roborcv_data/stats/driving_compare.py
 fight): winners drive at the opponent more in 120 of 176 fights, spend less time at a wall in 123 of
 182, hold the centre more in 120 of 179 (all p < 0.001) and start more of the hits in 93 of 146
 (p 0.001). Speed gives a small edge (winner faster in about 58%, p 0.03 to 0.08), stronger in fights won
-by horizontals (21 of 27). Acceleration and attack angle do not separate them. Weapon tones owned: 89
+by horizontals (21 of 27). Attack angle does not separate them. (Acceleration does once it is measured only
+while driving free: 63% of 438 fights, 8 Dec, `roborcv_data/stats/design_drive.md`; the old measure counted being hit.) Weapon tones owned: 89
 of 304.
 Opening against the rest (8 Dec, `scripts/driving_stats.py --window A B`, 237 fights): in the first 30 s
 winners and losers drive alike (only driving at the opponent leads, 99 of 164, p 0.01; centre 97 of 179
