@@ -567,8 +567,23 @@ Studied 8 Dec over the n/o/p/e batches (451 fights, 1,814 heard-only hits, 41% o
   plate, loud and slowing the weapon, with little momentum passed. The "excess over the background rate"
   above counts grinding as well as impacts, so 28% is an upper bound on impacts. The many upper limits
   among sound-found hits and the long contacts' velocity change matching no-hit contacts both fit it.
-  Possible split: an impact drops the tone in a step (within a revolution or two) with a sharp click;
-  grinding ramps it down over the contact.
+  Tried 7 Dec (`roborcv_data/stats/grind_*.py`, 6,129 falls, 860 weapon-fights):
+  - **Fall shape does not split them.** Falls at measured video hits, heard-only falls and falls with the
+    robots over 0.6 m apart look the same: about half within 0.14 s, half through a silence over 0.15 s,
+    median 0.86 of the speed before, no ramp before the drop (already 3% down: 4% at measured hits, 6 to
+    8% heard-only, 10% apart). The 20 ms frames of a 128 ms window cannot see a ramp shorter than that.
+  - **Grinding as steady drag is small.** Away from sudden falls the weapon gains 0.8 %/s [0.6, 1.1] less
+    speed together than apart (paired per weapon; 3 lb 0.7 [0.2, 1.4], 12 lb 1.1 [0.7, 1.4], 30 lb 0.3
+    [-0.3, 0.8]): about 1% over a typical 1.6 s contact, against about 13% for one sudden fall. The tone
+    is not masked more in contact (heard 2 points more often together).
+  - **Clicks are too rare to decide.** A confident click marks only 9% of clean video hits and 15% through
+    contacts.
+  - **What can split them:** the video, which the heard candidates now give for short contacts. A grind
+    reads as consistent with no change. Compare the share of sound-found hits left unresolved against video
+    hits once the worker has a few hundred (9 so far).
+  - **Side finding to check:** falls with the robots apart come 0.30 per second of tone and look exactly
+    like falls at hits, so a fall inside hit_drop's search window (0.6 s) can be chance about a third of
+    the time. Weapon speed lost per hit may include such falls.
 - Open (core, for the owner): the falls inside long contacts (62%). The only measurement there is the
   velocity jump at the fall from the resolver's in-contact positions, with the fall's audio time as the
   impact; drive forces act on both sides, and at 3 and 30 lb those falls are no more frequent than with
