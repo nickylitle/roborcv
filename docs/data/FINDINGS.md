@@ -32,6 +32,13 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
   | 1 tooth (upper limit) | 7.0 mm | 16 mm | 14 mm | 25 mm |
   | 2 teeth | 3.7 mm | 8.4 mm | 7 mm | 12 mm |
 
+  **Horizontal weapons bite deeper than vertical ones** (high-energy hits only, the attacker's weapon at
+  80% of its top speed or more; 4% of hits fall below that): horizontals spin slower (median 12,300 rpm
+  against 14,300). Per hit p99: horizontal 16 mm with 1 tooth, 9 mm with 2; vertical 13 and 6.5. Against
+  one kind of opponent a robot takes about 0.4 high-energy rear hits per fight, so the rear bite reached
+  1 fight in 100 is **horizontal 12 mm (1 tooth) or 7 mm (2 teeth), vertical 10 or 5 mm**; over a
+  five-fight event, horizontal 18 or 10.5 mm, vertical 15 or 7.5 mm. Hits that visibly threw the struck
+  robot (1.5 m/s or more) bite about 10% deeper at the tail. Script: `bite_split.py` (local).
   The deepest bites come from slow weapons: half of 1-tooth bites past 20 mm are big undercutters and
   horizontals at 6,500 to 8,000 rpm closing at 2.5 to 4 m/s. Tip speeds from the top tone and a rough
   diameter (video blob for horizontal blades, type ranges otherwise): median 202 mph; vertical spinners
