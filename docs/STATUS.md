@@ -52,6 +52,13 @@ not for small ones.
 
 ## Open problems, most valuable first
 
+**Paused 2026-12-08 (owner's request).** Last work: 3 lb closing speeds and bite depth (FINDINGS,
+Loads; scripts `roborcv_data/stats/closing_common.py`, `bite_rpm.py`, `bite_split.py`, local). Open
+there: the 8 robots whose tone puts the tip above 400 mph are read as 2-tooth, but nearly every 3 lb
+weapon is single-tooth, so their tone is probably a harmonic (bites twice as deep, mostly
+undercutters); gouge is about half the reach on the owner's memory, to be checked against measured
+gouges. The worker keeps running its queue.
+
 ### 1. Cameras disagree on velocity change
 
 Only 56% of camera pairs agree within their 90% intervals (b1+b2). The worst are Larg v Supernova,
