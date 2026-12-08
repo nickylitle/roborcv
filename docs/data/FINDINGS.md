@@ -39,6 +39,12 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
   earlier or not visible.
 - **Long contacts cost only their time.** A 12 lb contact of 2 s or more carries the same failure risk
   per second as the rest of the fight (ratio 1.03 [0.81, 1.33]).
+- **A big hit loads the attacker as much as the victim:** the robot that drove in takes 1.02x [0.94,
+  1.14] the impulse of the robot it hit (229 big hits). Yet it fails within 10 s only about half as
+  often (0.53x [0.32, 0.88]; a lead, partly because stronger robots start more hits). Where the load
+  enters matters more than its size.
+- **No "third hit on the same side" effect:** repeated hits on one face are not riskier than the same
+  number of hits spread around (0.89x [0.43, 1.75]).
 - **Flips cost more than launches:** stuck within 15 s after 24% of flips against 14% of launches.
 - **Walls stop launches:** a robot hit near a wall is launched or flipped 0.38x [0.20, 0.57] as often as
   in the open.
@@ -48,7 +54,13 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
 - **One drive side goes down in 19% of robot-fights** (3 lb 13%, 12 lb 19%, 30 lb 24%). It comes back
   in a third of those and stays down to the end in half.
 - **Losing a side costs the fight:** those robots win 27%, against 59% with both sides working.
-- **Horizontal opponents take a side twice as often as verticals** (33% against 16%).
+- **Horizontal opponents take a side more often than verticals** (28% against 18% at 528 fights; 33%
+  against 16% at 315).
+- **Drive sides do not die at the hit.** In the 5 s before 140 drive-side losses a hit is found as
+  often as before random moments of the same robot-fight (42% against 42%, ratio 1.01 [0.86, 1.17]);
+  the same over 15 s, for big hits, for grinding contacts, and for side, front, rear or launch hits.
+  Losses are delayed, electrical or thermal more often than a direct blow: drive retention and motor
+  and ESC heat margin matter more than side plates.
 
 ## Driving: what winners do (paired within fights, 526 fights, December 2026)
 
