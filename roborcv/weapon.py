@@ -591,10 +591,10 @@ class WeaponAnalysis:
 
 
 def analyse(x: np.ndarray, rate: int, t0: float, hit_times=(), t_from: float | None = -1.0,
-            t_to: float | None = None) -> WeaponAnalysis:
+            t_to: float | None = None, tls: list[WeaponTimeline] | None = None) -> WeaponAnalysis:
     """Timelines, per-hit speed drops, all sudden drops and spin-ups for one fight. t0 = fight-clock
-    time of sample 0."""
-    tls = timelines(x, rate, t0, t_from=t_from, t_to=t_to)
+    time of sample 0. tls: the timelines when already worked out (the hit times changed since)."""
+    tls = timelines(x, rate, t0, t_from=t_from, t_to=t_to) if tls is None else tls
     hits = [dict(t=float(th), weapons=[hit_drop(tl, float(th)) for tl in tls]) for th in hit_times]
     falls = [dict(d, hit_t=None) for tl in tls for d in impacts(tl)       # a wobble of the track is not a fall
              if "speed_ratio" not in d or d["speed_ratio"].pct(95) < 1.0]
