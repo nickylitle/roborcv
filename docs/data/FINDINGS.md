@@ -104,6 +104,10 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
 - **Flips cost more than launches:** stuck within 15 s after 24% of flips against 14% of launches.
 - **Walls stop launches:** a robot hit near a wall is launched or flipped 0.38x [0.20, 0.57] as often as
   in the open.
+- **3 lb throws are low:** in 129 fights with two high cameras (297 fight-minutes), a robot's centroid
+  rose 10 cm or more 284 times. Rise p50 0.21 m, p90 0.34 m, highest 0.54 m. Only 60 of these start
+  within -0.1 to +0.3 s of a video hit: 2.7% [1.9, 3.5] of hits lift a robot, 0.5% lift one 30 cm or
+  more. All lifts together come to 13% of video hits, or 0.48 per robot-minute (9 December).
 
 ## Drive sides
 
