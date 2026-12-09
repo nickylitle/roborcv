@@ -910,6 +910,28 @@ def test_worker_never_runs_a_job_twice(tmp_path, monkeypatch):
     assert beat["pid"] == os.getpid() and beat["stopped"]
 
 
+def test_worker_heartbeat_survives_a_locked_status_file(tmp_path, monkeypatch):
+    """Windows refuses to replace a file another program has open: the heartbeat retries, then skips."""
+    import json
+    from pathlib import Path
+    from roborcv import worker
+    calls = []
+    real = Path.replace
+
+    def locked(self, target, fail=[3]):
+        calls.append(1)
+        if fail[0]:
+            fail[0] -= 1
+            raise PermissionError("in use")
+        return real(self, target)
+    monkeypatch.setattr(Path, "replace", locked)
+    worker._beat(tmp_path, waiting=1)                       # locked 3 times, then written
+    assert len(calls) == 4 and json.loads((tmp_path / "worker_status.json").read_text())["waiting"] == 1
+    monkeypatch.setattr(Path, "replace", lambda self, target: (_ for _ in ()).throw(PermissionError("in use")))
+    worker._beat(tmp_path, waiting=2)                       # locked throughout: skipped, no error
+    assert json.loads((tmp_path / "worker_status.json").read_text())["waiting"] == 1
+
+
 def test_knocked_camera_is_turned_back_into_one_view():
     """A camera knocked 3 degrees mid-fight: the knock is found and its frames line up with the rest."""
     import cv2

@@ -144,7 +144,14 @@ def _beat(root: Path, **kw) -> None:
     worker from a stopped one)."""
     tmp = root / "worker_status.json.tmp"
     tmp.write_text(json.dumps(dict(pid=os.getpid(), time=_now(), unix=time.time(), **kw), indent=2), encoding="utf-8")
-    tmp.replace(root / "worker_status.json")
+    # Windows refuses the replace while another program has the status file open (someone reading it):
+    # try a few times, then skip this beat; the next one is 5 s away.
+    for _ in range(5):
+        try:
+            tmp.replace(root / "worker_status.json")
+            return
+        except PermissionError:
+            time.sleep(0.1)
 
 
 def default_parallel() -> int:
