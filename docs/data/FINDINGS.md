@@ -126,33 +126,36 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
 | Holds the centre | 67% | 67% | 67% | 66% |
 | Spends less time at a wall | 67% | 64% | 65% | 73% |
 | Faces the opponent (front known) | 68% | 81% | 68% | 46% (37 fights) |
-| Accelerates harder while driving free | 63% [59, 66] | 64% [60, 68]* | 64% | 67% |
+| Accelerates harder while driving free | 63% [59, 66] | 62% [58, 66]* | 64% | 67% |
 | Arrives faster into hits | 58% | 61% | 61% | 49% |
-| Is faster (top speed) | 56% | 57% [53, 61]* | 57% | 60% |
+| Is faster (top speed) | 56% | 56% [53, 60]* | 57% | 60% |
 
-\* 3 lb rerun on 587 fights (8 December); the earlier 3 lb sample (162 fights) showed no acceleration effect.
+\* 3 lb rerun on 587 fights, cut at the first lost drive side (9 December); the earlier 3 lb sample (162 fights) showed no acceleration effect.
 
 - **Acceleration beats top speed.** Measured only while the robot drives free (apart, no hit near),
   the winner accelerates harder in 63% of fights, 58% even in the first 30 s, before damage. A robot's
   top-speed habit from its other fights predicts nothing once both robots' strength is known. At 30 lb,
   the speed reached 0.5 s from a standstill (from other fights) picks the winner 66% of the time. 3 lb
   shows no effect. Gear and choose motors for acceleration, not top speed.
-- **3 lb, acceleration against top speed (587 fights, 8 December).** Free-driving acceleration (p90 of
+- **3 lb, acceleration against top speed (587 fights, 9 December).** Free-driving acceleration (p90 of
   the speed gained over 0.3 s) and top speed (p95), per robot per fight; the two go together
-  (correlation 0.82). In the fight itself, **the winner accelerates harder in 64% of fights** [60, 68]
-  and is faster in 57% [53, 61]. Fitted together, acceleration carries it and top speed adds nothing
-  (log-odds per standard deviation: acceleration +0.98 [+0.61, +1.40], top speed -0.25 [-0.61, +0.13]).
-  The bigger the edge, the more it wins: the robot accelerating 2x harder wins 72%, 1.5 to 2x 66%,
-  within 10% 52%. **Before any damage it still holds:** before the first hit that moves a robot 1 m/s
-  (median 18 s in), the harder accelerator wins 59% and the faster one 59% (about 480 fights each,
-  p < 0.001); in the first 30 s, acceleration 59%, top speed 56%. **But a robot's typical driving from its
-  other fights predicts nothing:** the habitually quicker robot wins 52% (acceleration) and 51% (top
-  speed) of 347 fights, and horizontal-blade robots win 46% whether they out-accelerate their opponent
-  or not. So what wins is how hard the robot is driven in that fight (the driver attacking, or a robot
-  that is already the stronger one), not the drivetrain's typical numbers. These are driven
-  accelerations, not the drivetrain's limit: a robot that could accelerate harder but is driven
-  cautiously reads low. Design reading: drivetrain punch is worth having only if the driver uses it to
-  attack; it does not win by itself. Script: `roborcv_data/stats/accel_speed.py` (local).
+  (correlation 0.81). **Each fight is cut at the first lost drive side on either robot** (159 of 587
+  fights, median 57 s in; from the robot's path and from drive-down events in video or commentary): a
+  robot on one side cannot accelerate, and losing a side lowers its chance anyway. Up to that point,
+  **the winner accelerates harder in 62% of fights** [58, 66] and is faster in 56% [53, 60]. Fitted
+  together, acceleration carries it and top speed adds nothing (log-odds per standard deviation:
+  acceleration +0.71 [+0.39, +1.06], top speed -0.06 [-0.38, +0.23]). The bigger the edge, the more it
+  wins: the robot accelerating 2x harder wins 69%, within 10% 57%. In the first 30 s, acceleration 59%,
+  top speed 56%; before the first hit that moves a robot 1 m/s (median 18 s in, uncut), both 59%.
+  **But a robot's typical driving from its other fights predicts little:** the habitually quicker robot
+  wins 51% (acceleration) and 53% (top speed) of 342 fights. Fitted together there is a weak hint for
+  habitual top speed (+0.34 [+0.04, +0.67]) and none for acceleration, but the plain comparison does
+  not show it, so treat it as noise until more fights come in. So what wins is how hard the robot is
+  driven in that fight (the driver attacking, or a robot that is already the stronger one), not the
+  drivetrain's typical numbers. These are driven accelerations, not the drivetrain's limit: a robot
+  that could accelerate harder but is driven cautiously reads low. Design reading: drivetrain punch is
+  worth having only if the driver uses it to attack; it does not win by itself. Script:
+  `roborcv_data/stats/accel_speed.py` (local).
 - **Verticals turn only a little slower with the weapon up, less than first reported.** Over 0.5 s
   windows (0.1 s steps carried too much heading noise), the p90 turn rate with the weapon at speed is
   0.60 rad/s [0.18, 1.03] lower than with it off, same robot, same fight (2.0 against 2.7 rad/s, 39
