@@ -34,8 +34,11 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
 
   **Horizontal weapons bite deeper than vertical ones** (587 fights, 3,873 hits; high-energy hits only,
   the attacker's weapon at 70% of its top speed or more, 3% fall below that): horizontals spin slower
-  (median 9,600 rpm against 14,000; tones that would put a tip above 400 mph are read as twice the
-  revolution rate). Per hit p99: horizontal 17 mm with 1 tooth, 8.6 with 2; vertical 13.3 and 6.7.
+  (median 11,500 rpm against 14,000; tones that would put a tip above 400 mph are read as twice the
+  revolution rate). Per hit p99: horizontal 16.8 mm with 1 tooth, 8.4 with 2; vertical 13.3 and 6.7.
+  (9 December: full-body drums, lifters and a full-body beater bar no longer count as horizontal; the
+  wiki's "full body spinner" covered them. The median horizontal rpm rose from 9,600; the rear reach
+  figures below did not move.)
   Against one kind of opponent a robot takes about 0.6 high-energy rear hits per fight (rear hits bite
   like the rest), so the rear reach in 1 fight in 100 is **vertical 12 mm (1 tooth, nearly every 3 lb
   weapon) or 6 mm (2 teeth), horizontal 15 or 7.5 mm**; over a five-fight event, vertical 16 or 8 mm,

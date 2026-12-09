@@ -59,8 +59,9 @@ Open: gouge is about half the reach on the owner's memory, to be checked against
 Normal to the rear plate (cosine of the heading difference, `bite_normal.py`): 1-tooth reach in 1
 event in 100 is about 11 mm for both weapon kinds, so about 6 mm of gouge. Only 59 and 34 clean rear rows.
 3 lb acceleration against top speed (`accel_speed.py`): in-fight acceleration picks the winner 64%,
-habitual drivetrain numbers nothing. Robot-type table mislabels Bee-Roll, Plot Twist and Chaunacops as
-horizontal (seen on video); the owner chose not to fix it yet.
+habitual drivetrain numbers nothing. Robot types (9 Dec): "full body spinner" from the wiki now splits by
+its weapon text (drum, lifter, beater bar are not horizontal; `bite_diameters.py`). Plot Twist and
+Chaunacops looked unlike horizontals on video but the wiki says undercutter and horizontal spinner: kept.
 
 ### 1. Cameras disagree on velocity change
 
