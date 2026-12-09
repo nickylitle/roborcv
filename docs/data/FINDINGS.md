@@ -47,6 +47,26 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
   1-tooth vertical reach p99 of 13 mm, **a gouge is roughly half the reach** (one owner's experience,
   not a measurement): against verticals the rear gouge reached in 1 fight in 100 is then about 6 mm, in
   1 event about 8; against horizontals 7.5 and 11.
+  **Bite normal to the rear plate** (the armour thickness that matters, 8 December). The tooth advances
+  along the attacker's heading, so the depth into a plate facing straight back is the bite times the
+  cosine of the angle between the two robots' headings (from the two bearings; rear hits where both
+  fronts are trusted and the attacker faces the struck robot: 59 against verticals, 34 against
+  horizontals). The median angle is 24 degrees for verticals and 42 for horizontals (mean cosine 0.77
+  and 0.66), so a rear hit is rarely square. Reach in 1 fight in 100 / 1 five-fight event in 100, same
+  rows both ways:
+
+  | Attacker, teeth | Along the attack | Normal to the rear plate |
+  |---|---|---|
+  | Vertical, 1 tooth | 9.5 / 12.8 mm | **7.9 [6.5, 8.9] / 11.0 [9.2, 11.9] mm** |
+  | Vertical, 2 teeth | 4.8 / 6.5 mm | 4.0 / 5.5 mm |
+  | Horizontal, 1 tooth | 10.4 / 16.0 mm | **7.6 [4.8, 9.5] / 11.4 [8.5, 12.3] mm** |
+  | Horizontal, 2 teeth | 5.2 / 7.9 mm | 3.8 / 5.6 mm |
+
+  The along-attack column is lower than the 12 and 15 mm above because these rows need both fronts
+  trusted and the attacker facing (fewer, cleaner rear hits). With a gouge about half the reach, the
+  rear gouge normal to the plate is about 4 mm in 1 fight in 100 and 5.5 to 6 mm in 1 event in 100,
+  against either kind of weapon: 10 mm rear UHMW keeps a wide margin. Few rows, so the horizontal tail
+  is loose. Script: `roborcv_data/stats/bite_normal.py` (local).
   The deepest bites come from slow weapons: half of 1-tooth bites past 20 mm are big undercutters and
   horizontals at 6,500 to 8,000 rpm closing at 2.5 to 4 m/s. Tip speeds from the top tone and a rough
   diameter (video blob for horizontal blades, type ranges otherwise): median 202 mph; vertical spinners
@@ -103,15 +123,33 @@ Impulse taken per hit, unresolved hits counted as limits (317 fights, 3,292 hits
 | Holds the centre | 67% | 67% | 67% | 66% |
 | Spends less time at a wall | 67% | 64% | 65% | 73% |
 | Faces the opponent (front known) | 68% | 81% | 68% | 46% (37 fights) |
-| Accelerates harder while driving free | 63% [59, 66] | none | 64% | 67% |
+| Accelerates harder while driving free | 63% [59, 66] | 64% [60, 68]* | 64% | 67% |
 | Arrives faster into hits | 58% | 61% | 61% | 49% |
-| Is faster (top speed) | 56% | 53% | 57% | 60% |
+| Is faster (top speed) | 56% | 57% [53, 61]* | 57% | 60% |
+
+\* 3 lb rerun on 587 fights (8 December); the earlier 3 lb sample (162 fights) showed no acceleration effect.
 
 - **Acceleration beats top speed.** Measured only while the robot drives free (apart, no hit near),
   the winner accelerates harder in 63% of fights, 58% even in the first 30 s, before damage. A robot's
   top-speed habit from its other fights predicts nothing once both robots' strength is known. At 30 lb,
   the speed reached 0.5 s from a standstill (from other fights) picks the winner 66% of the time. 3 lb
   shows no effect. Gear and choose motors for acceleration, not top speed.
+- **3 lb, acceleration against top speed (587 fights, 8 December).** Free-driving acceleration (p90 of
+  the speed gained over 0.3 s) and top speed (p95), per robot per fight; the two go together
+  (correlation 0.82). In the fight itself, **the winner accelerates harder in 64% of fights** [60, 68]
+  and is faster in 57% [53, 61]. Fitted together, acceleration carries it and top speed adds nothing
+  (log-odds per standard deviation: acceleration +0.98 [+0.61, +1.40], top speed -0.25 [-0.61, +0.13]).
+  The bigger the edge, the more it wins: the robot accelerating 2x harder wins 72%, 1.5 to 2x 66%,
+  within 10% 52%. **Before any damage it still holds:** before the first hit that moves a robot 1 m/s
+  (median 18 s in), the harder accelerator wins 59% and the faster one 59% (about 480 fights each,
+  p < 0.001); in the first 30 s, acceleration 59%, top speed 56%. **But a robot's typical driving from its
+  other fights predicts nothing:** the habitually quicker robot wins 52% (acceleration) and 51% (top
+  speed) of 347 fights, and horizontal-blade robots win 46% whether they out-accelerate their opponent
+  or not. So what wins is how hard the robot is driven in that fight (the driver attacking, or a robot
+  that is already the stronger one), not the drivetrain's typical numbers. These are driven
+  accelerations, not the drivetrain's limit: a robot that could accelerate harder but is driven
+  cautiously reads low. Design reading: drivetrain punch is worth having only if the driver uses it to
+  attack; it does not win by itself. Script: `roborcv_data/stats/accel_speed.py` (local).
 - **Verticals turn only a little slower with the weapon up, less than first reported.** Over 0.5 s
   windows (0.1 s steps carried too much heading noise), the p90 turn rate with the weapon at speed is
   0.60 rad/s [0.18, 1.03] lower than with it off, same robot, same fight (2.0 against 2.7 rad/s, 39

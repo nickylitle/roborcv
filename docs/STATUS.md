@@ -56,6 +56,11 @@ not for small ones.
 `roborcv_data/stats/closing_common.py`, `bite_rpm.py`, `bite_split.py`, local). Tones that would put a
 tip above 400 mph now count as twice the revolution rate (nearly every 3 lb weapon has one tooth).
 Open: gouge is about half the reach on the owner's memory, to be checked against measured gouges.
+Normal to the rear plate (cosine of the heading difference, `bite_normal.py`): 1-tooth reach in 1
+event in 100 is about 11 mm for both weapon kinds, so about 6 mm of gouge. Only 59 and 34 clean rear rows.
+3 lb acceleration against top speed (`accel_speed.py`): in-fight acceleration picks the winner 64%,
+habitual drivetrain numbers nothing. Robot-type table mislabels Bee-Roll, Plot Twist and Chaunacops as
+horizontal (seen on video); the owner chose not to fix it yet.
 
 ### 1. Cameras disagree on velocity change
 
