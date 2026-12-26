@@ -114,14 +114,6 @@ class FightRecord:
     def fight_id(self) -> str:
         return f"{self.tournament_id}/{self.game_id}"
 
-    def fight_start_unix(self) -> float | None:
-        """Best estimate of the fight start on the UTC clock used in recording file names."""
-        if self.fight_start_offset is not None:
-            starts = [r.file_start_unix for r in self.recordings if r.file_start_unix]
-            if starts:
-                return min(starts) + float(self.fight_start_offset)
-        return self.start_unix
-
 
 def _f(x, default=None):
     try:

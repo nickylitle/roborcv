@@ -37,14 +37,6 @@ class ToneTrack:
     def duration(self) -> float:
         return self.end - self.start
 
-    def end_trend(self, span_s: float = 1.0) -> float:
-        """Relative frequency slope (1/s) over the last span_s: negative = spinning down."""
-        m = self.t >= self.end - span_s
-        if m.sum() < 3:
-            return 0.0
-        p = np.polyfit(self.t[m] - self.t[m][0], np.log(self.f[m]), 1)
-        return float(p[0])
-
     def rpm(self, teeth: int) -> np.ndarray:
         return self.f * 60.0 / teeth
 
@@ -176,15 +168,3 @@ def weapon_tones(x: np.ndarray, rate: int, t0: float = 0.0, **kw) -> tuple[Spect
     spec = spectrogram(x, rate, t0)
     tracks = [tr for tr in link_tracks(spec, pick_peaks(spec, **kw)) if not is_background_tone(tr)]
     return spec, group_harmonics(tracks)
-
-
-def spin_down_events(tracks: list[ToneTrack], min_duration_s: float = 3.0, slope_thresh: float = -0.15):
-    """Long tones that end while falling in frequency: candidate 'weapon stopped' times."""
-    ev = []
-    for tr in tracks:
-        if tr.harmonic != 1 or tr.duration < min_duration_s:
-            continue
-        s = tr.end_trend()
-        if s < slope_thresh:
-            ev.append(dict(t=tr.end, f_last=float(tr.f[-1]), slope=s, group=tr.group))
-    return ev

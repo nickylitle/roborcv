@@ -95,11 +95,6 @@ class Quantity:
         out.update(mean=self.mean, sd=self.sd, n=int(f.size), n_bad=int(self.samples.size - f.size))
         return out
 
-    def fmt(self, digits: int = 3) -> str:
-        s = self.summary()
-        return (f"{self.name} = {s['p50']:.{digits}g} {self.unit} "
-                f"[90%: {s['p5']:.{digits}g} to {s['p95']:.{digits}g}]")
-
 
 @dataclass
 class FusionResult:

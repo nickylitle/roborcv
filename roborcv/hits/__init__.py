@@ -24,5 +24,5 @@ from .model import (V_PLAUSIBLE_MPS, MIN_SPAN_S, UNRESOLVED_NOTE, NOT_VALID_NOTE
                     _metres_per_px)
 from .segments import ACCEL_SD, ACCEL_DRIFT, _segment_fit, _velocity_draws, consistent_views, SPIKE_M, _spikes
 from .flight import flight_z, flight_fit
-from .fit import fit_hit, set_footprints
+from .fit import fit_hit
 from .find import harmonize_identities, hit_candidates, contact_gap

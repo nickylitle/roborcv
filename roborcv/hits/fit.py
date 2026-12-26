@@ -373,8 +373,3 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
     _judge(res, robot, vel, flights, views, hi, max_contact_s)
     res.diagnostics.update(cameras=cams, n_draws=D)
     return res
-
-
-def set_footprints(robot_fp: Sequence[tuple[float, float] | None], res: HitResult) -> None:  # pragma: no cover
-    """Placeholder kept for API stability."""
-    return None

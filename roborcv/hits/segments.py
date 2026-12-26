@@ -6,23 +6,6 @@ import numpy as np
 from .. import config
 from ..uncertainty import mass_samples, sample
 
-
-def _design(tau: np.ndarray, order: int) -> np.ndarray:
-    return np.stack([tau ** k for k in range(order + 1)], axis=1)
-
-
-def _wls(tau: np.ndarray, y: np.ndarray, w: np.ndarray, order: int):
-    """Weighted polynomial fit of a 2-D trajectory. Returns coefficients (order+1, 2), cov of b, chi2, dof."""
-    A = _design(tau, order)
-    Aw = A * np.sqrt(w)[:, None]
-    yw = y * np.sqrt(w)[:, None]
-    coef, *_ = np.linalg.lstsq(Aw, yw, rcond=None)
-    res = yw - Aw @ coef
-    chi2 = float((res ** 2).sum())
-    dof = max(2 * (len(tau) - (order + 1)), 0)
-    cov_unit = np.linalg.pinv(Aw.T @ Aw)
-    return coef, cov_unit, chi2, dof
-
 ACCEL_SD = 8.0     # m/s2: away from contact only the floor pushes a robot, and tyres grip at about 1 g
 # The acceleration is not constant over a segment: driving, wheel scrub and spin change it, and each camera's
 # blob centroid wanders slowly with the robot's look. Both bend the path smoothly, so the quadratic absorbs
