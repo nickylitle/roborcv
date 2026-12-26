@@ -151,6 +151,9 @@ About 11 mm of reach and 6 mm of gouge in 1 event in 100. To be checked against 
 
 ## For the bug sweep
 
+`scripts/sweep.ps1` has a fresh AI check every few functions and write tests, in its own copy of the repo. It
+reports and fixes nothing. Its reports still need checking before anything is changed.
+
 Seen while reorganizing (26 Dec) and left alone, so the move changes no number:
 
 1. `scripts/redo_weapon_drops.py:63` calls `config.data_dir()`, which does not exist: it crashes when no
