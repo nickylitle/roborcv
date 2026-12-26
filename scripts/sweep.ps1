@@ -12,6 +12,7 @@ if (-not (Test-Path $work)) { git worktree add -b sweep $work main; if ($LASTEXI
 Set-Location $work
 New-Item -ItemType Directory -Force sweep, tests\sweep | Out-Null
 $env:ROBORCV_WORKERS = "2"
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false     # else signs in the reports come out garbled
 $pyb = $py -replace '\\', '/'
 
 # the jobs: "file|name|functions", at most $PerAI functions each, in file order
@@ -38,18 +39,30 @@ foreach ($job in $todo) {
     if ($Max -and $done -ge $Max) { break }
     $file, $name, $funcs = $job.Split('|')
     $prompt = @"
-Check these functions in $file for bugs: $funcs
+# Goal
+Find the real bugs in these functions of ${file}: $funcs
+A real bug is a wrong result or a crash on input that a caller can really send.
 
-For each one: read it, its docstring and its callers (Grep). Work out what should go in and come out. Test normal
-input, then the edges its callers can really produce: empty arrays, NaN, one element, wrong order, zero, None.
-Write the tests in tests/sweep/test_$name.py and run them, and nothing else, with:
-$pyb -m pytest -q -p no:cacheprovider tests/sweep/test_$name.py
-Use small made-up inputs. No network, no video, no files outside a temporary folder. Start no other program.
-If a test fails, decide whether the test or the function is wrong, and correct the test if it is the test.
-Do not change any file but that test file. Do not fix bugs. Mark a test that shows a real bug with
-@pytest.mark.xfail(strict=True, reason="...").
+# Context
+- roborcv measures robot fights from video and sound. People design robots with its numbers, so a number that is
+  wrong without any warning is worse than a crash.
+- A function's docstring says what should go in and come out. Its callers show what it really gets.
+- Other AIs check the other functions. Yours are only the ones listed above.
 
-Answer in this form and nothing else, one line per function, then the bugs, worst first:
+# Rules
+- Read each function, its docstring and its callers (Grep) before you test it.
+- Test normal input, then the edges its callers can produce: empty arrays, NaN, one element, wrong order, zero, None.
+- Write the tests in tests/sweep/test_$name.py and change no other file. Do not fix bugs.
+- Run those tests, and nothing else, with:
+  $pyb -m pytest -q -p no:cacheprovider tests/sweep/test_$name.py
+- Use small made-up inputs. No network, no video, no files outside a temporary folder. Start no other program.
+- If a test fails, decide whether the test or the function is wrong. If it is the test, correct the test.
+- Mark a test that shows a real bug with @pytest.mark.xfail(strict=True, reason="...").
+
+# Done when
+- Every function listed has tests and a verdict. Use "unclear" if you cannot tell, and say why.
+- The last test run has no failures: every test passes, or is an xfail that shows a real bug.
+- Your answer has this form and nothing else, one line per function, then the bugs, worst first:
 name: ok | BUG | unclear - what was checked, in a few words
 ## Bugs
 file:line - what is wrong, the input that shows it, whether a caller can really send that, how it could change a result
