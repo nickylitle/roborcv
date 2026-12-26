@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -9,6 +10,7 @@ import numpy as np
 
 from ..api import FightRecord, Recording
 from ..camera import Calibration, backproject
+from ..events import Event
 from ..hits import ROBOT_RADIUS_M
 from ..track import TrackResult
 
@@ -36,7 +38,7 @@ class FightResult:
     record: FightRecord
     tracks: dict[str, TrackResult] = field(default_factory=dict)
     hits: list[dict] = field(default_factory=list)
-    events: list[events.Event] = field(default_factory=list)
+    events: list[Event] = field(default_factory=list)
     tones: list = field(default_factory=list)
     weapons: Any = None                               # weapon.WeaponAnalysis (speed timelines, spin-ups)
     spectrogram: Any = None
@@ -48,6 +50,38 @@ class FightResult:
     heights: Any = None                               # (2,) each robot's height (m) from the low cameras
     lifts: list = field(default_factory=list)         # two-camera lifts (high_lifts), found before the floor check
     contacts: list = field(default_factory=list)      # every contact the resolver worked through, measured or not
+
+
+@dataclass
+class FightRun:
+    """One fight while it is processed: what was asked for, what was found, and time spent per stage."""
+    rec: FightRecord
+    sources: list[CameraSource]
+    s: Any                       # config.Settings
+    audio_source: str | None
+    specs: tuple                 # each robot's config.RobotSpec, or None
+    scale: float                 # image scale of the whole-fight tracking
+    post_s: float                # seconds kept after the fight ends
+    fine: bool
+    contact: bool
+    out: FightResult
+    wc: int                      # weight class (lb)
+    cage: dict
+    floor_m: tuple[float, float]
+    dur: float                   # length of the fight (s)
+    z_nom: float                 # height assumed for a robot's centroid (m)
+    audio_job: Any = None        # future of media.read_audio: (rate, samples, start time)
+    audio: tuple | None = None   # its result, once the hit stages have read it
+    spent: dict[str, float] = field(default_factory=dict)
+    clock: float = field(default_factory=time.perf_counter)
+
+    def lap(self, stage: str) -> None:
+        """Add the time since the last call to this stage, for the log."""
+        now = time.perf_counter()
+        self.spent[stage] = self.spent.get(stage, 0.0) + now - self.clock
+        self.clock = now
+
+
 KNOCK_S = 0.15       # around a knock the picture shakes and the turned-back view is not yet right
 
 

@@ -15,10 +15,12 @@ Files:
   heading.py     Turn headings to each robot's front.
   lifts.py       Robots lifted off the floor, seen by two high cameras.
   heard.py       Hits and weapon speeds from the audio.
-  process.py     process_fight: one fight from recordings to results.
+  process.py     process_fight: one fight from recordings to results, stage by stage.
+  hitstage.py    Its hit stages: candidates, 4K windows, contacts, impact times, fits.
+  evidence.py    Its event stage: every source's evidence of failures and fight events.
 """
 # Every name other code uses, so `from roborcv.pipeline import X` works wherever X lives.
-from .model import (log, ROBOT_AREA_M2, ROBOT_SIZE_M, HOUSE_AREA_M2, CameraSource, FightResult, KNOCK_S, steady,
+from .model import (log, ROBOT_AREA_M2, ROBOT_SIZE_M, HOUSE_AREA_M2, CameraSource, FightResult, FightRun, KNOCK_S, steady,
                     floor_track, floor_xy, start_positions, P_NAMES, identity_risk, ANCHOR_PREFERENCE, reference_track)
 from .parallel import pool_size, run_parallel
 from .knocks import keyframe_samples, block_backgrounds, Stabilizer, _jumps, stabilize, check_bump
@@ -30,4 +32,5 @@ from .through import through_contact, after_contact, impact_window, touch_time
 from .heading import FRONT_SURE, forward_heading
 from .lifts import FLIGHT_SURE_M, _rays, triangulate, high_lifts, flag_launches
 from .heard import heard_falls, heard_candidates, HEARD_SHOVE_WHY, distrust_heard_shove, heard_hits, _weapon_analysis
-from .process import _fit_job, process_fight
+from .hitstage import _fit_job
+from .process import process_fight
