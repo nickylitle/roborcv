@@ -23,7 +23,6 @@ def _wls(tau: np.ndarray, y: np.ndarray, w: np.ndarray, order: int):
     cov_unit = np.linalg.pinv(Aw.T @ Aw)
     return coef, cov_unit, chi2, dof
 
-
 ACCEL_SD = 8.0     # m/s2: away from contact only the floor pushes a robot, and tyres grip at about 1 g
 # The acceleration is not constant over a segment: driving, wheel scrub and spin change it, and each camera's
 # blob centroid wanders slowly with the robot's look. Both bend the path smoothly, so the quadratic absorbs

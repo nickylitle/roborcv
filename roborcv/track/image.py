@@ -91,7 +91,6 @@ def foreground(frame: np.ndarray, bg: np.ndarray, mask: np.ndarray | None, k_sig
     fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
     return fg.astype(bool), thr
 
-
 _BLURRED: dict = {}
 
 

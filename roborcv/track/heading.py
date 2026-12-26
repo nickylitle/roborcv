@@ -131,7 +131,6 @@ def headings(patch: np.ndarray, n_ang: int = 72, max_shift: int = 5, min_conf: f
         return theta, conf, look
     return theta, conf
 
-
 PATCH_N = 48      # heading patch size (pixels); it spans 3 robot radii, so about 1 cm per pixel at 12 lb
 
 

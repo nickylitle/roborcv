@@ -42,7 +42,6 @@ def _complete_corners(corners: np.ndarray, edge_points) -> np.ndarray:
         out[c] = p[:2] / p[2]
     return out
 
-
 _GRAD: list = [None, None, None, None]     # the last image snap_edge_points read, its blur and gradient
 
 

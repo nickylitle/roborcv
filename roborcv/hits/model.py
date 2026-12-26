@@ -9,7 +9,6 @@ import numpy as np
 from ..camera import Calibration, backproject
 from ..uncertainty import Quantity
 
-
 V_PLAUSIBLE_MPS = 20.0
 MIN_SPAN_S = 0.025        # a segment's frames must span more than one frame time to give a velocity
 UNRESOLVED_NOTE = "unresolved: consistent with no change, read p95 as an upper limit"

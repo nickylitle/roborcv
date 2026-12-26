@@ -32,7 +32,6 @@ def lab_hist(lab: np.ndarray, pix: np.ndarray, bins: int = 8) -> np.ndarray:
     h = np.bincount(idx, minlength=bins ** 3).astype(float) + 1e-3
     return h / h.sum()
 
-
 _AB_EDGES = np.array([0, 108, 120, 128, 136, 148, 256])     # fine bins near neutral grey, where most robot colours sit
 _L_EDGES = np.array([0, 85, 170, 256])
 SIG_BINS = (len(_L_EDGES) - 1) * (len(_AB_EDGES) - 1) ** 2   # 108
