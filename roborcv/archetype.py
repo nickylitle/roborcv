@@ -66,9 +66,11 @@ class Archetype:
 
     @property
     def spinner(self) -> bool:
+        """Does its weapon spin (and so make a tone)?"""
         return self.family in SPINNERS
 
     def describe(self) -> str:
+        """One line for people: name, kind, and what the wiki said."""
         if self.family == "unknown":
             return f"{self.name}: archetype unknown" + (f" (wiki page {self.page})" if self.page else " (no wiki page)")
         said = self.weapon_text if self.source == "weapon row" else ", ".join(self.categories)
@@ -171,4 +173,5 @@ def lookup(name: str, wiki: Wiki | None = None, refresh: bool = False) -> Archet
 
 
 def as_dict(a: Archetype) -> dict:
+    """The archetype as plain values, ready for JSON."""
     return dict(asdict(a), categories=list(a.categories), spinner=a.spinner)

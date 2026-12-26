@@ -41,6 +41,7 @@ def stored_hits(con, fight_id: str, names) -> list[tuple[float, bool, str]]:
 
 
 def stored_events(con, fight_id: str) -> list[tuple[str, str, float, float, float]]:
+    """A fight's events from the database: (kind, robot or "?", start s, end s, probability), by start."""
     return [(k, r or "?", float(a), float(b), float(p)) for k, r, a, b, p in con.execute(
         "SELECT kind, robot, t_start, t_end, probability FROM events WHERE fight_id = ? ORDER BY t_start", (fight_id,))]
 

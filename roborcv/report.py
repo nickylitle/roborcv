@@ -115,6 +115,8 @@ def _blue_cmap():
 
 def plot_spectrogram(spec, tracks, path, title: str, markers: list[tuple[float, str]] | None = None,
                      fmax: float = 2200.0, t_range: tuple[float, float] | None = None) -> None:
+    """Save a picture of a spectrogram with its tones drawn on it. markers: (time s, label) lines. fmax in
+    Hz, t_range in s."""
     import matplotlib.pyplot as plt
     _style()
     fig, ax = plt.subplots(figsize=(13, 5.2), dpi=130)

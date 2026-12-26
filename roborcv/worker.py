@@ -69,6 +69,8 @@ def _git(repo: Path, *args: str, timeout: int = 120) -> subprocess.CompletedProc
 
 
 def run_job(job: dict, root: Path, repo: Path, pull_log: str, timeout_s: int, workers: int | None = None) -> dict:
+    """Run one checked job as `python -m roborcv.cli` and return its status (exit code, times, code
+    version). Output and log.txt go to outbox/<id>; a job over timeout_s is killed."""
     out = root / "outbox" / job["id"]
     out.mkdir(parents=True, exist_ok=True)
     status = dict(id=job["id"], cmd=job["cmd"], args=job.get("args", []), started=_now())
@@ -163,6 +165,8 @@ def default_parallel() -> int:
 
 def main(root: str, pull: bool = False, poll_s: float = 5.0, timeout_s: int = 3 * 3600, once: bool = False,
          parallel: int | None = None) -> None:
+    """Run jobs from root/inbox until stopped (once: until the inbox is empty). pull: update the code
+    between jobs. parallel: fights at a time (None: from the CPU count)."""
     import traceback
     from concurrent.futures import ThreadPoolExecutor
     rootp = Path(root).expanduser()

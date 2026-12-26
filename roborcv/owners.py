@@ -47,6 +47,7 @@ SQ2PI = np.sqrt(2 * np.pi)
 
 
 def clean(name) -> str:
+    """A robot name reduced to lower-case letters and digits, to compare spellings."""
     return re.sub(r"[^a-z0-9]", "", str(name).lower())
 
 
@@ -172,6 +173,7 @@ class Sampler:
 
     # -- a robot's tone: posterior on the grid, and the density of one more tone
     def add(self, i, sign):
+        """Count tone i towards its owner's tones (sign +1) or take it out again (-1)."""
         r, e = self.z[i], self.D["E"][i]
         x = self.D["y"][i] - OFF[self.k[i]]
         g = self.st[r].setdefault(e, [0, 0.0, 0.0])
@@ -181,6 +183,7 @@ class Sampler:
         self.cache.pop(r, None)
 
     def q(self, r):
+        """Robot r's own tone given the tones it owns now: probability of each GRID point."""
         if r not in self.cache:
             lg = self.D["lp"][r].copy()
             for n_, S, Q in self.st[r].values():
@@ -212,6 +215,8 @@ class Sampler:
         return np.log((1 - self.pib[d]) / nc) + (np.log(self.rho) if same else 0.0)
 
     def total_lprior(self, pib, rho):
+        """Log prior of all owners at once, for background rates pib (one per duration bin) and
+        same-robot weight rho."""
         D, z = self.D, self.z
         nc = self.h[D["A"]] + self.h[D["B"]]
         pb = pib[D["dur"]]
@@ -225,6 +230,7 @@ class Sampler:
 
     # -- moves
     def tone(self, i):
+        """Draw a new owner and fold for tone i, given every other tone."""
         D = self.D
         if self.z[i] >= 0:
             self.add(i, -1)
@@ -241,6 +247,7 @@ class Sampler:
             self.add(i, +1)
 
     def lmarg(self, i, c):
+        """Log likelihood of tone i if robot c made it, summed over folds (c < 0: background)."""
         if c < 0:
             return self.D["logg_y"][i]
         e, y = self.D["E"][i], self.D["y"][i]

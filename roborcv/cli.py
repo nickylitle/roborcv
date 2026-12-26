@@ -39,6 +39,7 @@ def _local(local_dir: str | None, t: str, g: str, camera: str) -> str | None:
 
 
 def cmd_archetype(a, s):
+    """Print the wiki archetype of each robot named."""
     from .archetype import Wiki, lookup
     wiki = Wiki(s)
     for n in a.robots:
@@ -46,6 +47,7 @@ def cmd_archetype(a, s):
 
 
 def cmd_fights(a, s):
+    """List an event's fights."""
     from .api import BrettZone
     bz = BrettZone(s)
     data = bz.tournament_fights(a.tournament)
@@ -55,6 +57,7 @@ def cmd_fights(a, s):
 
 
 def cmd_calibrate(a, s):
+    """Calibrate one camera by clicking on the floor corners and edges."""
     from .api import BrettZone
     from .camera import LENS_IPHONE_15_PRO_ULTRAWIDE, calibrate, click_calibration_points
     from .media import sample_frames
@@ -102,6 +105,8 @@ def pick_audio_source(rec, local_dir, t, g, small: bool = False) -> str | None:
 
 
 def cmd_process(a, s):
+    """Measure one fight: find its videos and calibrations, run process_fight, save and report the
+    results."""
     from .api import BrettZone
     from .autocal import REPO_CALIB_DIR, find_calibration
     from .camera import Calibration, plausible_camera
@@ -199,6 +204,7 @@ def cmd_clip(a, s):
 
 
 def cmd_export(a, s):
+    """Write a processed fight out again as files."""
     from .export import export_fight
     export_fight(s, a.tournament, a.game, Path(a.out))
 
@@ -443,11 +449,13 @@ def cmd_rpm(a, s):
 
 
 def cmd_worker(a, s):
+    """Run the job runner (docs/WORKER.md)."""
     from .worker import main as worker_main
     worker_main(a.root, pull=a.pull, poll_s=a.poll, parallel=a.parallel)
 
 
 def cmd_design(a, s):
+    """Print design loads for a weight class."""
     import sqlite3
     from . import design
     con = sqlite3.connect(f"file:{Path(s.db_path).as_posix()}?mode=ro", uri=True, timeout=30)   # read only
@@ -456,6 +464,7 @@ def cmd_design(a, s):
 
 
 def cmd_summary(a, s):
+    """Print pooled numbers across the stored fights."""
     from . import store
     from .uncertainty import beta_interval
     con = store.connect(s.db_path)
@@ -512,6 +521,7 @@ def cmd_owners(a, s):
 
 
 def cmd_validate(a, s):
+    """Measure synthetic fights with known truth and print how well the intervals hold it."""
     from . import validate
     trials = [validate.run_trial(100 + i, real_noise=a.real_noise) for i in range(a.trials)]
     for k, v in validate.coverage_report(trials).items():
@@ -520,6 +530,7 @@ def cmd_validate(a, s):
 
 
 def main(argv=None):
+    """The roborcv command."""
     p = argparse.ArgumentParser(prog="roborcv", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--data", default=None, help="data directory (default ./roborcv_data)")
     p.add_argument("-v", "--verbose", action="store_true")

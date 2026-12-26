@@ -124,6 +124,9 @@ def _worst(rows: np.ndarray) -> np.ndarray:
 
 
 def design_numbers(con: sqlite3.Connection, weight: int, vs: str | None = None, family=_family) -> dict:
+    """What a robot of this weight class (lb) takes in a fight, from the results database: hits, launches,
+    failures, fight lengths. vs: only against this archetype family. Each number is (value, low, high), a
+    90% interval from resampling whole fights; NaN when there is no data."""
     rfs = robot_fights(con, weight, vs, family)
     fights = {r["fight_id"] for r in rfs}
     out = dict(weight=int(weight), vs=vs or "any", fights=len(fights), robot_fights=len(rfs))
@@ -169,6 +172,7 @@ def design_numbers(con: sqlite3.Connection, weight: int, vs: str | None = None, 
 
 
 def format_numbers(d: dict) -> str:
+    """design_numbers as text for people."""
     f = lambda t, u="": f"{t[0]:.3g}{u} [{t[1]:.3g}, {t[2]:.3g}]" if np.isfinite(t[0]) else "n/a"
     r = lambda t: f"{t[0]:.0%} [{t[1]:.0%}, {t[2]:.0%}]" if np.isfinite(t[0]) else "n/a"
     lines = [f"{d['weight']} lb against {d['vs']}: {d['fights']} fights, {d['robot_fights']} robot-fights"]

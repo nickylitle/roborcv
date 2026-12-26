@@ -39,6 +39,7 @@ class TrackResult:
     meta: dict = field(default_factory=dict)
 
     def save(self, path) -> None:
+        """Write the track as a compressed .npz (the fields above, by name)."""
         np.savez_compressed(path, camera=self.camera, t=self.t, uv=self.uv, area=self.area, merged=self.merged,
                             missing=self.missing, theta=self.theta, elong=self.elong, footprint=self.footprint,
                             activity=self.activity, fire_px=self.fire_px, smoke_px=self.smoke_px,
@@ -59,6 +60,7 @@ class TrackResult:
 
     @classmethod
     def load(cls, path) -> "TrackResult":
+        """Read what save wrote. Arrays that older files lack come back as None or NaN."""
         z = np.load(path, allow_pickle=False)
         tr = cls(str(z["camera"]), z["t"], z["uv"], z["area"], z["merged"], z["missing"], z["theta"], z["elong"],
                  z["footprint"], z["activity"], z["fire_px"], z["smoke_px"], z["fire_xy"], z["n_other"],

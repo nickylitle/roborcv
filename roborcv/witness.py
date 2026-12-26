@@ -44,6 +44,7 @@ class Witness:
     notes: list[str] = field(default_factory=list)
 
     def swap(self, mask: np.ndarray) -> None:
+        """Trade the two robots in the frames of mask (F,), in place."""
         for a in (self.seen, self.z_top, self.z_bot, self.sig, self.wall_m):
             a[mask] = a[mask][:, ::-1].copy()
 

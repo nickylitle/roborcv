@@ -68,28 +68,35 @@ class Quantity:
 
     @property
     def finite(self) -> np.ndarray:
+        """The samples that are numbers."""
         s = self.samples
         return s[np.isfinite(s)]
 
     def pct(self, q: float) -> float:
+        """The q-th percentile (q from 0 to 100), NaN with no usable sample."""
         f = self.finite
         return float(np.percentile(f, q)) if f.size else float("nan")
 
     @property
     def median(self) -> float:
+        """Middle of the samples."""
         return self.pct(50)
 
     @property
     def mean(self) -> float:
+        """Average of the samples."""
         f = self.finite
         return float(f.mean()) if f.size else float("nan")
 
     @property
     def sd(self) -> float:
+        """Standard deviation of the samples."""
         f = self.finite
         return float(f.std(ddof=1)) if f.size > 1 else float("nan")
 
     def summary(self) -> dict[str, float]:
+        """Percentiles (p5, p50, p95, ...), mean, sd, and how many samples were usable (n) or not
+        (n_bad)."""
         f = self.finite
         out = {f"p{q:g}".replace(".", "_"): (float(np.percentile(f, q)) if f.size else float("nan")) for q in PCTS}
         out.update(mean=self.mean, sd=self.sd, n=int(f.size), n_bad=int(self.samples.size - f.size))
@@ -144,6 +151,7 @@ def beta_interval(k: int, n: int, level: float = 0.90) -> tuple[float, float, fl
 
 
 def coverage(truth: Iterable[float], lows: Iterable[float], highs: Iterable[float]) -> float:
+    """Share of true values inside their intervals. A 90% interval should give about 0.9."""
     t, lo, hi = (np.asarray(list(x), dtype=float) for x in (truth, lows, highs))
     ok = np.isfinite(t) & np.isfinite(lo) & np.isfinite(hi)
     return float(np.mean((t[ok] >= lo[ok]) & (t[ok] <= hi[ok]))) if ok.any() else float("nan")

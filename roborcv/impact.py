@@ -32,6 +32,7 @@ class Impact:
 
     @property
     def confident(self) -> bool:
+        """Is the click clear enough to time the hit with?"""
         return self.conf >= CONFIDENT
 
 

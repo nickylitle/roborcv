@@ -36,6 +36,8 @@ class BrettZone:
         return self.s.cache_dir / f"{safe}.json"
 
     def get(self, path: str, refresh: bool = False) -> Any:
+        """JSON at an API path, e.g. "/tournaments", from the cache on disk unless refresh. Waits
+        between real requests; raises on an HTTP error."""
         cp = self._cache_path(path)
         if cp.exists() and not refresh:
             return json.loads(cp.read_text(encoding="utf-8"))
@@ -52,27 +54,34 @@ class BrettZone:
 
     # archive endpoints
     def tournaments(self, refresh=False):
+        """Every tournament on BrettZone."""
         return self.get("/tournaments", refresh)
 
     def tournament_fights(self, t, refresh=False):
+        """The fights of tournament t, e.g. "nhrl_oct26_12lb": a dict with a "fights" list."""
         return self.get(f"/tournaments/{t}/fights", refresh)
 
     def fight(self, t, g, refresh=False):
+        """One fight: tournament t, game g (e.g. "W-11")."""
         return self.get(f"/tournaments/{t}/fights/{g}", refresh)
 
     def video_feeds(self, t, g, refresh=False):
+        """The fight's recordings, with the address of each video."""
         return self.get(f"/video-feeds/fight/{t}/{g}", refresh)
 
     def stats(self, t, g, refresh=False):
+        """The match record: win method, judges' decision, times."""
         return self.get(f"/stats/fight/{t}/{g}", refresh)
 
     def moments(self, t, g, refresh=False):
+        """Moments marked by BrettZone (knockouts, launches, fires), or None if there are none."""
         try:
             return self.get(f"/moments/fight/{t}/{g}", refresh)
         except Exception:
             return None
 
     def transcript(self, t, g, refresh=False):
+        """The commentary as timed lines, or None if there is none."""
         try:
             return self.get(f"/transcripts/fight/{t}/{g}", refresh)
         except Exception:
@@ -112,6 +121,7 @@ class FightRecord:
 
     @property
     def fight_id(self) -> str:
+        """The name of the fight in the database: "tournament/game"."""
         return f"{self.tournament_id}/{self.game_id}"
 
 
@@ -124,6 +134,8 @@ def _f(x, default=None):
 
 def build_record(fight: dict, feeds: dict | None = None, stats: dict | None = None,
                  moments: dict | None = None, transcript: dict | None = None) -> FightRecord:
+    """One FightRecord from the raw API answers. Robots are ordered by BrettZone slot; anything not given
+    or not known stays None or empty."""
     fi = fight.get("fight", fight)
     p = [fi["player1"], fi["player2"]]
     p.sort(key=lambda x: int(x.get("slotIdx", 0)))

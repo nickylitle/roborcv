@@ -45,6 +45,8 @@ CREATE INDEX IF NOT EXISTS e_kind ON events(kind);
 
 
 def connect(path: str | Path) -> sqlite3.Connection:
+    """Open the results database, making it or adding newer columns if needed. Writes to the file: open it
+    read-only yourself for analysis."""
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     # The worker writes while analyses and the data publisher read: in WAL mode readers never block a
     # write, and a writer waits up to 2 min for another writer instead of failing at once.
@@ -63,6 +65,7 @@ def _blob(x: np.ndarray) -> bytes:
 
 
 def samples_from_blob(b: bytes) -> np.ndarray:
+    """Monte Carlo samples as stored in the database (float32, read-only)."""
     return np.frombuffer(b, dtype=np.float32)
 
 

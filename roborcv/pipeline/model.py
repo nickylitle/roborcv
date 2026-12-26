@@ -100,6 +100,8 @@ def floor_track(tr: TrackResult, cal, z: float) -> tuple[np.ndarray, np.ndarray,
 
 
 def floor_xy(res: TrackResult, cal: Calibration, z: float) -> np.ndarray:
+    """Both robots' floor positions (F, 2, 2) in metres from a track, taking their centroids at height z
+    (m). NaN where not seen."""
     out = np.full(res.uv.shape, np.nan)
     for s in range(2):
         ok = np.isfinite(res.uv[:, s]).all(1)

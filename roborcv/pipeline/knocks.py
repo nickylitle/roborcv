@@ -59,12 +59,14 @@ class Stabilizer:
 
     @property
     def cal(self) -> Calibration:
+        """The calibration of the view every frame is turned into."""
         return self.cals[self.ref]
 
     def __getstate__(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if k != "_maps"} | {"_maps": {}}   # rebuilt on use
 
     def stretch(self, t: float) -> int:
+        """Which stretch between knocks the time t (s) falls in."""
         return int(np.searchsorted(self.cuts, t, side="right"))
 
     def _map(self, i: int, w: int, h: int) -> tuple[np.ndarray, np.ndarray]:
@@ -78,6 +80,8 @@ class Stabilizer:
         return self._maps[key]
 
     def warp(self, t: float, frame: np.ndarray) -> np.ndarray:
+        """The frame taken at time t (s) as the camera would have seen it in the reference stretch.
+        Black where it saw nothing."""
         i = self.stretch(t)
         if i == self.ref:
             return frame

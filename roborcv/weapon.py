@@ -177,10 +177,12 @@ class WeaponTimeline:
 
     @property
     def heard(self) -> np.ndarray:
+        """Frames (n,) where the weapon is heard."""
         return np.isfinite(self.f)
 
     @property
     def seconds_on(self) -> float:
+        """Total seconds the weapon is heard."""
         return float(self.heard.sum() * (self.t[1] - self.t[0])) if len(self.t) > 1 else 0.0
 
 

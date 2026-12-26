@@ -147,6 +147,8 @@ def _median_mad_hist(h: np.ndarray) -> tuple[float, float]:
 
 
 def blobs(fg: np.ndarray, min_area: float, max_pixels: int = 1500, offset=(0, 0)) -> list[Blob]:
+    """Connected regions of the mask fg (H, W) of at least min_area pixels. Each keeps at most max_pixels
+    of its pixels, evenly picked; offset (x, y) is added to every position."""
     n, lab, st, cen = cv2.connectedComponentsWithStats(fg.astype(np.uint8), connectivity=8)
     out = []
     for i in range(1, n):

@@ -78,6 +78,7 @@ class Event:
     evidence: list[Evidence] = field(default_factory=list)
 
     def to_dict(self) -> dict:
+        """The event and its evidence as plain values, ready for JSON."""
         return dict(kind=self.kind, slot=self.slot, t_start=self.t_start, t_end=self.t_end,
                     probability=self.probability,
                     evidence=[dict(source=e.source, kind=e.kind, t=e.t, slot=e.slot, strength=e.strength,
@@ -103,6 +104,8 @@ def _who(text: str, names: Sequence[str]) -> int | None:
 
 
 def transcript_evidence(lines: Iterable[dict], names: Sequence[str]) -> list[Evidence]:
+    """Votes from the commentary. lines: dicts with "text" and "t0" (s). names: both robots, by slot.
+    Strength -1 is a vote against ("still spinning")."""
     out = []
     last_slot, last_t = None, -1e9
     for ln in lines:
@@ -125,6 +128,7 @@ def transcript_evidence(lines: Iterable[dict], names: Sequence[str]) -> list[Evi
 
 
 def moment_evidence(moments: Iterable[dict], names: Sequence[str]) -> list[Evidence]:
+    """Votes from BrettZone's marked moments: dicts with kind, t (s), label and player."""
     out = []
     for m in moments:
         kind = _MOMENT_KIND.get(m.get("kind", ""), None)
@@ -140,6 +144,8 @@ def moment_evidence(moments: Iterable[dict], names: Sequence[str]) -> list[Evide
 
 
 def stats_evidence(win_method: str, winner_slot: int | None, t_end: float | None) -> list[Evidence]:
+    """A vote from the official result at t_end (s): the loser was knocked out or tapped out. Empty for a
+    judges' decision."""
     out = []
     if winner_slot is None or t_end is None:
         return out

@@ -118,6 +118,8 @@ def run_contact_trial(seed: int, weight_class: int = 12, push_s: float = 0.6, wi
 
 
 def coverage_report(trials: list[dict]) -> dict:
+    """Per quantity, over the trials of run_trial: how often the 90% interval holds the truth, the median
+    error and width relative to the truth, and the mean error in sd."""
     rep = {}
     for qn in QUANTITIES:
         rows = [t[qn] for t in trials if qn in t and np.isfinite(t[qn]["p5"])]

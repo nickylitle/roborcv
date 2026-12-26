@@ -48,6 +48,7 @@ def _rodrigues(r: np.ndarray) -> np.ndarray:
 
 
 def rotation_to_rvec(R: np.ndarray) -> np.ndarray:
+    """Rotation matrix (3, 3) to rotation vector (3,) in radians."""
     import cv2
     rv, _ = cv2.Rodrigues(np.asarray(R, dtype=float))
     return rv.ravel()
@@ -114,6 +115,7 @@ def undistort_normalized(theta: np.ndarray, uv: np.ndarray, cx: float, cy: float
 
 
 def camera_center(theta: np.ndarray) -> np.ndarray:
+    """Where the camera is (..., 3), metres in the cage frame, from its parameters theta (..., 9)."""
     theta = np.asarray(theta, dtype=float)
     R = rodrigues(theta[..., 3:6])
     return -np.einsum("...ji,...j->...i", R, theta[..., 6:9])
@@ -122,10 +124,13 @@ def camera_center(theta: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------- floor geometry
 
 def floor_corners(L: float, W: float) -> np.ndarray:
+    """The four floor corners (4, 3) in metres of an L x W floor centred on the origin, counter-clockwise
+    from (-, -)."""
     return np.array([[-L / 2, -W / 2, 0], [L / 2, -W / 2, 0], [L / 2, W / 2, 0], [-L / 2, W / 2, 0]], float)
 
 
 def floor_edges(L: float, W: float) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The four floor edges as (corner, next corner), in the order of floor_corners."""
     c = floor_corners(L, W)
     return [(c[i], c[(i + 1) % 4]) for i in range(4)]
 
@@ -152,10 +157,12 @@ class Calibration:
 
     @property
     def cx(self) -> float:
+        """Image centre, x (pixels)."""
         return (self.width - 1) / 2.0
 
     @property
     def cy(self) -> float:
+        """Image centre, y (pixels)."""
         return (self.height - 1) / 2.0
 
     def scaled(self, width: int, height: int) -> "Calibration":
@@ -172,19 +179,26 @@ class Calibration:
                            self.rms_px * s, self.n_points, self.reference_frame, self.created, self.notes)
 
     def sample_theta(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        """n draws (n, 9) of the camera parameters from their uncertainty."""
         return rng.multivariate_normal(self.theta, self.cov, size=n, method="eigh")
 
     def to_floor(self, uv: np.ndarray, z: float = 0.0) -> np.ndarray:
+        """Pixels (N, 2) to cage points (N, 3) in metres, on the plane at height z. A pixel looking above the
+        horizon gives a point behind the camera, not NaN."""
         return backproject(self.theta, uv, z, self.cx, self.cy)
 
     def to_image(self, X: np.ndarray) -> np.ndarray:
+        """Cage points (N, 3) in metres to pixels (N, 2)."""
         return project(self.theta, np.asarray(X, float), self.cx, self.cy)
 
     @property
     def center(self) -> np.ndarray:
+        """Where the camera is (3,), metres in the cage frame."""
         return camera_center(self.theta)
 
     def floor_polygon_px(self, inset_m: float = 0.0, n_per_edge: int = 24) -> np.ndarray:
+        """The floor's outline in pixels (4 * n_per_edge, 2), pulled in by inset_m metres. Many points
+        per edge, because the lens bends straight lines."""
         L, W = self.floor_m
         pts = []
         for a, b in floor_edges(L - 2 * inset_m, W - 2 * inset_m):
@@ -233,6 +247,7 @@ class Calibration:
 
     # -- persistence
     def save(self, path: str | Path) -> None:
+        """Write it as YAML."""
         d = dict(camera=self.camera, cage=self.cage, width=self.width, height=self.height,
                  theta=[float(x) for x in self.theta], cov=[[float(x) for x in r] for r in self.cov],
                  floor_m=[float(x) for x in self.floor_m], rms_px=float(self.rms_px), n_points=int(self.n_points),
@@ -242,6 +257,7 @@ class Calibration:
 
     @classmethod
     def load(cls, path: str | Path) -> "Calibration":
+        """Read what save wrote."""
         d = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
         return cls(d["camera"], str(d["cage"]), int(d["width"]), int(d["height"]),
                    np.array(d["theta"], float), np.array(d["cov"], float), tuple(d["floor_m"]),
@@ -278,6 +294,8 @@ def rotate_world(cal: "Calibration", quarter_turns: int) -> "Calibration":
 
 
 def is_high_camera(camera: str) -> bool:
+    """Is this one of the cameras looking down on the floor (overhead or ceiling), which measure
+    velocities?"""
     from ..config import short_camera_name
     return short_camera_name(camera) in ("Ceiling-High", "Overhead-High", "Overhead")
 

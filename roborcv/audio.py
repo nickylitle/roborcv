@@ -27,17 +27,21 @@ class ToneTrack:
 
     @property
     def start(self) -> float:
+        """Time of its first point (s)."""
         return float(self.t[0])
 
     @property
     def end(self) -> float:
+        """Time of its last point (s)."""
         return float(self.t[-1])
 
     @property
     def duration(self) -> float:
+        """Seconds from first to last point."""
         return self.end - self.start
 
     def rpm(self, teeth: int) -> np.ndarray:
+        """Weapon speed at each point (rev/min) if the tone sounds once per tooth."""
         return self.f * 60.0 / teeth
 
 
@@ -52,6 +56,8 @@ class Spectrogram:
 
 def spectrogram(x: np.ndarray, rate: int, t0: float = 0.0, nperseg: int = 8192, hop: int = 2048,
                 fmax: float = 8000.0) -> Spectrogram:
+    """Loudness (dB) per frequency and time of the samples x (N,) at rate Hz, up to fmax Hz. t0: time of
+    the first sample (s)."""
     f, t, Z = signal.stft(x, fs=rate, window="hann", nperseg=nperseg, noverlap=nperseg - hop,
                           boundary=None, padded=False)
     keep = f <= fmax
@@ -88,6 +94,9 @@ def pick_peaks(spec: Spectrogram, fmin: float = 60.0, fmax: float = 6000.0, prom
 
 def link_tracks(spec: Spectrogram, peaks, max_rel_jump: float = 0.035, max_gap: int = 2,
                 min_len_s: float = 0.6) -> list[ToneTrack]:
+    """Join each frame's peaks into tones that change smoothly. peaks: per frame, a list of (frequency Hz,
+    its sd, signal to noise). A tone may jump by max_rel_jump of its frequency per frame and vanish for
+    max_gap frames; those shorter than min_len_s are dropped. Sorted by start."""
     active: list[dict] = []
     done: list[dict] = []
     for j, pk in enumerate(peaks):
@@ -165,6 +174,8 @@ def is_background_tone(tr: ToneTrack, mains_hz: float = 60.0) -> bool:
 
 
 def weapon_tones(x: np.ndarray, rate: int, t0: float = 0.0, **kw) -> tuple[Spectrogram, list[ToneTrack]]:
+    """The spectrogram of x and the tones in it that could be weapons (steady background hum left out),
+    with harmonics grouped. kw goes to pick_peaks."""
     spec = spectrogram(x, rate, t0)
     tracks = [tr for tr in link_tracks(spec, pick_peaks(spec, **kw)) if not is_background_tone(tr)]
     return spec, group_harmonics(tracks)

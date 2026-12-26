@@ -15,11 +15,13 @@ DATA_DIR = Path(__file__).parent / "data"
 
 @lru_cache(maxsize=1)
 def league() -> dict[str, Any]:
+    """The league facts in data/nhrl.yaml: weight classes, cages, cameras, priors."""
     with open(DATA_DIR / "nhrl.yaml", "r", encoding="utf-8") as fh:
         return yaml.safe_load(fh)
 
 
 def class_limit_kg(weight_class: int) -> float:
+    """Weight limit in kg of a class given in lb."""
     return float(league()["weight_classes"][int(weight_class)]["limit_kg"])
 
 
@@ -58,6 +60,7 @@ def camera_role(camera: str) -> str:
 
 
 def short_camera_name(camera: str) -> str:
+    """Camera name without its cage: "Cage-2-Overhead-High" to "Overhead-High"."""
     parts = camera.split("-")
     if len(parts) > 2 and parts[0].lower() == "cage" and parts[1].isdigit():
         return "-".join(parts[2:])
@@ -120,20 +123,25 @@ class Settings:
 
     @property
     def db_path(self) -> Path:
+        """The SQLite results."""
         return self.data_dir / "roborcv.sqlite"
 
     @property
     def cache_dir(self) -> Path:
+        """Saved API answers."""
         return self.data_dir / "api_cache"
 
     @property
     def calib_dir(self) -> Path:
+        """Calibrations made on this computer."""
         return self.data_dir / "calibrations"
 
     @property
     def tracks_dir(self) -> Path:
+        """Saved tracks, one file per fight and camera."""
         return self.data_dir / "tracks"
 
     def ensure_dirs(self) -> None:
+        """Make the data folders that are missing."""
         for d in (self.data_dir, self.cache_dir, self.calib_dir, self.tracks_dir, self.data_dir / "figures"):
             d.mkdir(parents=True, exist_ok=True)

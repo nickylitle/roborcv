@@ -43,6 +43,8 @@ class SynthRobot:
     drift: np.ndarray | None = None    # (K, 3) tau, dx, dy: departure from the smooth motion (drift_path)
 
     def state(self, t: np.ndarray | float, t_hit: float):
+        """True centre (n, 2) in metres and heading (n,) in radians at times t (s), for a hit at
+        t_hit."""
         tau = np.atleast_1d(np.asarray(t, float) - t_hit)
         p = np.empty((tau.size, 2))
         yaw = np.empty(tau.size)
@@ -89,15 +91,19 @@ class SynthCamera:
 
     @property
     def cx(self):
+        """Image centre, x (pixels)."""
         return (self.width - 1) / 2
 
     @property
     def cy(self):
+        """Image centre, y (pixels)."""
         return (self.height - 1) / 2
 
 
 def look_at_camera(name: str, C, target, f: float, k1: float, k2: float, width: int, height: int,
                    roll_deg: float = 0.0, **kw) -> SynthCamera:
+    """A synthetic camera at C looking at target (both (3,), metres in the cage frame). f: focal length in
+    pixels; k1, k2: lens distortion."""
     C = np.asarray(C, float)
     z = np.asarray(target, float) - C
     z /= np.linalg.norm(z)
@@ -239,6 +245,8 @@ def render_frames(cam: SynthCamera, bg: np.ndarray, robots: list[SynthRobot], t_
 
 
 def simulated_clicks(cam: SynthCamera, floor_m, rng, sd=1.5, n_edge=5):
+    """What a person marking the floor would click: corners (4, 2) and n_edge points along each edge, in
+    pixels with sd noise."""
     L, W = floor_m
     corners = project(cam.theta, floor_corners(L, W), cam.cx, cam.cy) + rng.normal(0, sd, (4, 2))
     c = floor_corners(L, W)
@@ -356,6 +364,8 @@ class SynthPathRobot:
     keys: np.ndarray            # (K, 4)
 
     def state(self, t, t_hit=0.0):
+        """True centre (n, 2) in metres and heading (n,) in radians at times t (s), between the path's
+        key points."""
         t = np.atleast_1d(np.asarray(t, float))
         k = self.keys
         p = np.stack([np.interp(t, k[:, 0], k[:, 1]), np.interp(t, k[:, 0], k[:, 2])], 1)
