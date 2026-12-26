@@ -23,20 +23,12 @@ from pathlib import Path
 import numpy as np
 
 from . import config
+from .config import event_key
 
 
 def _record(bz, t, g):
     from .api import build_record
     return build_record(bz.fight(t, g), bz.video_feeds(t, g), bz.stats(t, g), bz.moments(t, g), bz.transcript(t, g))
-
-
-def event_key(tournament_id: str, cage: str) -> str:
-    """Calibrations are shared by every fight in the same cage at the same event."""
-    base = tournament_id
-    for suf in ("_3lb", "_12lb", "_30lb", "_fs"):
-        if base.endswith(suf):
-            base = base[: -len(suf)]
-    return f"{base}_cage{cage}"
 
 
 def _local(local_dir: str | None, t: str, g: str, camera: str) -> str | None:
@@ -88,19 +80,6 @@ def cmd_calibrate(a, s):
     print(f"saved {out}  rms {cal.rms_px:.2f} px  camera at {np.round(cal.center, 2)} m")
 
 
-REPO_CALIB_DIR = Path(__file__).resolve().parents[1] / "calibrations"
-
-
-def find_calibration(s, key: str, camera: str) -> Path | None:
-    """Calibrations shipped in the repo (checked, shared through git) win; otherwise a local one made
-    on this machine (calibrate-auto, or clicks)."""
-    for base in (REPO_CALIB_DIR, s.calib_dir):
-        p = base / key / f"{camera}.yaml"
-        if p.exists():
-            return p
-    return None
-
-
 def pick_audio_source(rec, local_dir, t, g, small: bool = False) -> str | None:
     """First fixed camera (preferred ones first) whose audio track is not silent. Some cameras record
     a silent track; the program feed has commentary over the arena sound, so it is never used here."""
@@ -124,7 +103,9 @@ def pick_audio_source(rec, local_dir, t, g, small: bool = False) -> str | None:
 
 def cmd_process(a, s):
     from .api import BrettZone
+    from .autocal import REPO_CALIB_DIR, find_calibration
     from .camera import Calibration, plausible_camera
+    from .export import export_fight, save_windows
     from .pipeline import CameraSource, process_fight
     from . import store, report
     bz = BrettZone(s)
@@ -217,167 +198,9 @@ def cmd_clip(a, s):
     print(f"done: {total / 1e6:.0f} MB in {out}")
 
 
-def save_windows(path: Path, res) -> None:
-    """What each hit was fitted from, for checking it later without the video: the contact gap and every
-    camera's window of both robots (frame times, pixel centroids, usable frames, the image size). Keys are
-    "<t>.gap" and "<t>.<camera>.t / .uv / .good / .wh", t the hit time to the millisecond. Every contact
-    the resolver worked through, measured or not: "contact@<gap start>.span / .t / .xy / .yaw / .ok / .sizes"
-    (floor positions in metres, both robots in slot order)."""
-    arrs = {}
-    for c in getattr(res, "contacts", []):
-        for f, v in c.items():
-            arrs[f"contact@{c['gap'][0]:.3f}.{'span' if f == 'gap' else f}"] = np.asarray(v)   # not ".gap": that marks a hit
-    for h in res.hits:
-        if "views" not in h:
-            continue
-        k = f"{h['t']:.3f}"
-        arrs[f"{k}.gap"] = np.asarray(h["result"].gap, float)
-        for a, b in zip(*h["views"]):          # each camera's two robots
-            c = f"{k}.{a.camera}"
-            arrs[f"{c}.t"], arrs[f"{c}.uv"] = a.t, np.stack([a.uv, b.uv], 1)
-            arrs[f"{c}.good"], arrs[f"{c}.wh"] = np.stack([a.good, b.good], 1), np.array([a.calib.width, a.calib.height])
-            if a.theta is not None and b.theta is not None:      # headings (for the contact view: box yaw)
-                arrs[f"{c}.theta"] = np.stack([a.theta, b.theta], 1)
-    if arrs:
-        np.savez_compressed(path, **arrs)
-
-
-def export_fight(s, tournament: str, game: str, out: Path, res=None) -> None:
-    """Results only (no video): summary.json, quantity samples (npz), tracks (npz), figures."""
-    import shutil
-    from . import store
-    out.mkdir(parents=True, exist_ok=True)
-    con = store.connect(s.db_path)
-    fid = f"{tournament}/{game}"
-    cols = [d[1] for d in con.execute("PRAGMA table_info(fights)")]
-    row = con.execute("SELECT * FROM fights WHERE fight_id = ?", (fid,)).fetchone()
-    summary = dict(fight=dict(zip(cols, row)) if row else None, hits=[], events=[])
-    if row:                                      # what kind of weapon each robot has, from the NHRL wiki
-        from .archetype import Wiki, as_dict, lookup
-        f = dict(zip(cols, row))
-        summary["robots"] = [as_dict(lookup(f[k], Wiki(s))) for k in ("slot0", "slot1") if f.get(k)]
-    samples = {}
-    for hid, t, dv, cams, b0, b1, valid, flags, contact_s, identity_p, per_view in con.execute(
-            "SELECT hit_id, t, coarse_dv, cameras, birge_slot0, birge_slot1, valid, flags, contact_s, identity_p, per_view "
-            "FROM hits WHERE fight_id = ? ORDER BY t", (fid,)):
-        qs = {}
-        for name, slot, unit, p5, p50, p95, mean, sd, blob, notes in con.execute(
-                "SELECT name, slot, unit, p5, p50, p95, mean, sd, samples, notes FROM quantities WHERE hit_id = ?", (hid,)):
-            key = f"slot{slot}.{name}" if slot is not None else name
-            qs[key] = dict(unit=unit, p5=p5, p50=p50, p95=p95, mean=mean, sd=sd, notes=notes or "")
-            samples[f"hit{hid}.{key}"] = store.samples_from_blob(blob).astype(np.float32)
-        summary["hits"].append(dict(hit_id=hid, t=t, coarse_dv=dv, cameras=json.loads(cams), birge=[b0, b1],
-                                    valid=bool(valid), flags=json.loads(flags or "[]"), contact_s=contact_s,
-                                    identity_p=identity_p, per_view=json.loads(per_view or "{}"), quantities=qs))
-    for kind, slot, robot, t0, t1, p, ev in con.execute(
-            "SELECT kind, slot, robot, t_start, t_end, probability, evidence_json FROM events WHERE fight_id = ? "
-            "ORDER BY t_start", (fid,)):
-        summary["events"].append(dict(kind=kind, slot=slot, robot=robot, t_start=t0, t_end=t1, probability=p,
-                                      evidence=json.loads(ev)))
-    wa = getattr(res, "weapons", None)           # each weapon tone, and loudness evidence of whose it is
-    if wa is not None:
-        from .weapon import families
-        loud = {r["weapon"]: r for r in getattr(wa, "loudness", [])}
-        summary["weapons"] = [dict(fam, loudness=loud.get(fam["weapon"])) for fam in families(wa.timelines)]
-    own = {}
-    for label, robot, p, pb in con.execute("SELECT label, robot, p, p_background FROM weapon_owners WHERE fight_id = ?",
-                                           (fid,)):
-        own.setdefault(label, dict(background=pb))[robot] = p
-    if own:                                      # from the last `roborcv owners` fit
-        summary["weapon_owners"] = own
-    (out / "summary.json").write_text(json.dumps(summary, indent=1, default=float), encoding="utf-8")
-    if samples:
-        np.savez_compressed(out / "samples.npz", **samples)
-    for f in [*s.tracks_dir.glob(f"{tournament}__{game}__*.npz"), *s.tracks_dir.glob(f"{tournament}__{game}__*.calib.yaml")]:
-        shutil.copy(f, out / f.name)
-    for f in (s.data_dir / "figures").glob(f"{tournament}__{game}*"):
-        shutil.copy(f, out / f.name)
-    if res is not None:
-        from . import report
-        (out / "report.txt").write_text(report.fight_text(res), encoding="utf-8")
-
-
 def cmd_export(a, s):
+    from .export import export_fight
     export_fight(s, a.tournament, a.game, Path(a.out))
-
-
-def mount_calibrations(camera: str, skip_key: str = "", root: Path | None = None, floor_m=None) -> list:
-    """[(event key, Calibration)] checked fits of this camera at other events. A high camera with fewer
-    than two of its own borrows the same camera of the other cages of its size: every cage of a size
-    has its Overhead on the same mount (the 3 lb Cage 2, 5 and 6 Overheads sit within 0.3 m of each
-    other). floor_m (the cage's size) turns that on. Low cameras are not pooled: their corners differ
-    between cages."""
-    from .camera import Calibration, is_high_camera
-    root = root or REPO_CALIB_DIR
-    cs = [(p.parent.name, Calibration.load(p)) for p in sorted(root.glob(f"*/{camera}.yaml")) if p.parent.name != skip_key]
-    if len(cs) < 2 and floor_m is not None and is_high_camera(camera):
-        cs = [(p.parent.name, c) for p in sorted(root.glob(f"*/Cage-*-{config.short_camera_name(camera)}.yaml"))
-              if p.parent.name != skip_key and np.allclose((c := Calibration.load(p)).floor_m, floor_m)]
-    return cs
-
-
-def usual_camera_center(camera: str, skip_key: str = "", root: Path | None = None, floor_m=None):
-    """Median position of a camera across the checked calibrations of other events (the cage cameras
-    stay on the same mounts, within about 0.25 m, from event to event; see mount_calibrations). None
-    with fewer than two."""
-    cs = [c.center for _, c in mount_calibrations(camera, skip_key, root, floor_m)]
-    return np.median(cs, axis=0) if len(cs) >= 2 else None
-
-
-def calibrate_camera(tries: list, camera: str, cage: str, floor_m: tuple, marks: dict | None, key: str,
-                     ref: tuple | None = None):
-    """calibrate-auto for one camera: tries = [(label, image)], robot-free median first. Returns
-    (calibration or None, info, image used). The first fit that passes every check wins, so views that
-    fit already fit as before. After the floor edges of each image:
-      * a high camera: each image again with the floor colour fitted for uneven light
-        (camera.floor_region), then the checked fits of its usual mount re-fitted to this view's edges
-        (camera.calibrate_from_mount);
-      * a low camera, given ref = (calibration, image) of a high camera of the same fight: its floor
-        print matched to the high camera's (camera.calibrate_from_print). A low camera's edge fit must
-        also agree with that print: its far edges can land on the skirt's outer face."""
-    from .camera import (auto_calibrate, calibrate_from_marks, calibrate_from_mount, calibrate_from_print,
-                         floor_image, is_high_camera, plausible_camera, print_agreement)
-    cal, info, img = None, {}, tries[-1][1]
-    reasons = []
-    high = is_high_camera(camera)
-    starts = mount_calibrations(camera, key, floor_m=floor_m)
-    usual = np.median([c.center for _, c in starts], axis=0) if len(starts) >= 2 else None
-    if marks is not None:
-        attempts = [(lb + " (repo marks)", im, lambda im: calibrate_from_marks(im, camera, cage, floor_m, marks))
-                    for lb, im in tries]
-    else:
-        attempts = [(lb, im, lambda im: auto_calibrate(im, camera, cage, floor_m)) for lb, im in tries]
-        if high:
-            attempts += [(lb + " (uneven light)", im,
-                          lambda im: auto_calibrate(im, camera, cage, floor_m, uneven_light=True)) for lb, im in tries]
-            if starts:
-                attempts.append((tries[0][0] + " (usual mount)", tries[0][1],
-                                 lambda im: calibrate_from_mount(im, camera, starts)))
-        elif ref is not None:
-            attempts.append((tries[0][0] + f" (floor print, {ref[0].camera})", tries[0][1],
-                             lambda im: calibrate_from_print(im, camera, ref[0], ref[1])))
-    ref_top = floor_image(ref[0], ref[1]) if ref is not None and not high and marks is None else None
-    for label, im, fit in attempts:
-        c_, i_ = fit(im)
-        if c_ is not None and not plausible_camera(c_, floor_m):
-            i_ = dict(i_, reason=f"implausible camera position {np.round(c_.center, 1).tolist()}")
-            c_ = None
-        if c_ is not None and usual is not None and np.linalg.norm(c_.center - usual) > 0.6:
-            i_ = dict(i_, reason=f"camera at {np.round(c_.center, 2).tolist()}, "
-                                 f"{np.linalg.norm(c_.center - usual):.2f} m from its usual mount")
-            c_ = None
-        if c_ is not None and ref_top is not None and "floor print" not in label:
-            agree = print_agreement(c_, im, *ref_top)
-            if agree < 0.5:
-                i_ = dict(i_, reason=f"floor print disagrees with {ref[0].camera} (agreement {agree:.2f})")
-                c_ = None
-        reasons.append(f"{label}: {i_.get('reason') or 'ok'}")
-        if c_ is not None:
-            cal, info, img = c_, dict(i_, image=label), im
-            break
-        info = i_
-    info["tries"] = reasons
-    return cal, info, img
 
 
 def cmd_calibrate_auto(a, s):
@@ -387,6 +210,7 @@ def cmd_calibrate_auto(a, s):
     the export folder too (for the worker, the job's outbox)."""
     import cv2
     from .api import BrettZone
+    from .autocal import REPO_CALIB_DIR, calibrate_camera
     from .camera import floor_corners, is_high_camera
     from .media import median_image, sample_frames
     bz = BrettZone(s)
@@ -497,8 +321,9 @@ def cmd_overlay(a, s):
     """Diagnostic video of a processed fight: one camera's stretch with tracks, headings, hits and events
     drawn on it, plus a CSV of every frame's numbers."""
     from .api import BrettZone
+    from .autocal import find_calibration
     from .camera import Calibration
-    from .pipeline import ROBOT_RADIUS_M
+    from .hits import ROBOT_RADIUS_M
     from .track import TrackResult
     from . import overlay, store
     rec = _record(BrettZone(s), a.tournament, a.game)

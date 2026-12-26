@@ -64,6 +64,15 @@ def short_camera_name(camera: str) -> str:
     return camera
 
 
+def event_key(tournament_id: str, cage: str) -> str:
+    """Calibrations are shared by every fight in the same cage at the same event."""
+    base = tournament_id
+    for suf in ("_3lb", "_12lb", "_30lb", "_fs"):
+        if base.endswith(suf):
+            base = base[: -len(suf)]
+    return f"{base}_cage{cage}"
+
+
 @dataclass
 class RobotSpec:
     """Optional known facts about a robot. Anything left as None falls back to priors."""

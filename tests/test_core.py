@@ -1278,7 +1278,7 @@ def test_contact_ends_when_one_robot_is_seen_alone_again():
 def test_hit_windows_are_saved_for_later_checks(tmp_path):
     """Each hit's gap and every camera's window of both robots go to one npz, keyed by hit time and camera."""
     from types import SimpleNamespace
-    from roborcv.cli import save_windows
+    from roborcv.export import save_windows
     from roborcv.hits import HitResult, ViewTrack
     cal = SimpleNamespace(width=1920, height=1080)
     t = np.arange(5) / 60
@@ -1514,7 +1514,7 @@ def test_track_export_keeps_how_each_front_was_decided(tmp_path):
 
 def test_auto_calibration_is_checked_against_where_the_camera_usually_sits():
     from roborcv.camera import Calibration
-    from roborcv.cli import usual_camera_center
+    from roborcv.autocal import usual_camera_center
     cam = "Cage-1-Ceiling-High"
     usual = usual_camera_center(cam, skip_key="nhrl_oct26_cage1")
     own = Calibration.load(f"calibrations/nhrl_oct26_cage1/{cam}.yaml").center
@@ -1677,9 +1677,9 @@ def test_a_view_whose_floor_runs_into_the_glass_is_fitted_from_its_usual_mount(t
     # finds two edges; checked fits of the same mount, turned and re-fitted to the edges, find it.
     # Cage 5's Overhead has one checked fit of its own, so it borrows the other 3 lb cages' Overheads
     from roborcv.camera import calibrate_from_mount
-    from roborcv.cli import mount_calibrations, usual_camera_center
+    from roborcv.autocal import mount_calibrations, usual_camera_center
     import shutil
-    from roborcv.cli import REPO_CALIB_DIR
+    from roborcv.autocal import REPO_CALIB_DIR
     small = (2.4384, 2.4384)
     root = tmp_path / "calibrations"        # a fixed set, so later checked fits do not change the test
     for key, cam in (("nhrl_dec25_cage2", "Cage-2"), ("nhrl_dec25_cage6", "Cage-6"), ("nhrl_jun26_cage6", "Cage-6"),

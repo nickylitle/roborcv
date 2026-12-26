@@ -21,6 +21,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .config import event_key
+
 GAP_S = 0.25        # longest gap in a robot's track that is bridged by a straight line (s)
 SPAN_S = 0.1        # velocity is the position change from this long before to this long after (s)
 NEAR_M = 0.5        # centroids closer than this are "near" (m)
@@ -330,15 +332,6 @@ def last_driven(t, vel, slot: int, t1: float, min_speed: float = 0.3, min_s: flo
         else:
             run0 = None
     return float(last)
-
-
-def event_key(tournament_id: str, cage) -> str:
-    """Calibration folder of a fight (the rule in cli.event_key)."""
-    base = tournament_id
-    for suf in ("_3lb", "_12lb", "_30lb", "_fs"):
-        if base.endswith(suf):
-            base = base[: -len(suf)]
-    return f"{base}_cage{cage}"
 
 
 def load_fight(export_dir, calib_root=None) -> dict | None:
