@@ -15,8 +15,8 @@ The evidence comes from the fixed cage cameras (tracking, calibrated per event),
 (weapon tones, impact clicks) and BrettZone itself (win method, AI key moments, announcer transcripts).
 Commentary and AI moments count as weighted votes, never as ground truth.
 
-How the numbers and their uncertainties are made: [`docs/DESIGN.md`](docs/DESIGN.md). Where the work
-stands and what is open: [`docs/STATUS.md`](docs/STATUS.md).
+A flow chart of one fight from video to results: [`docs/MAP.md`](docs/MAP.md). How the numbers and their
+uncertainties are made: [`docs/DESIGN.md`](docs/DESIGN.md). What is open: [`docs/STATUS.md`](docs/STATUS.md).
 
 ## Set up
 
@@ -98,8 +98,7 @@ A Claude chat can also run roborcv on your computer through a job runner: see
 - **Spin change:** about 0.2 rad/s error.
 - **Weapon speed from audio:** works best when one weapon tone is clear. Big hits often silence the
   tone, which gives a limit rather than a value.
-- **Open problems** (cameras disagreeing on real hits, whose weapon each tone is, uncalibrated 3 lb low
-  cameras): [`docs/STATUS.md`](docs/STATUS.md).
+- **Open problems** (wide intervals on real hits, whose weapon each tone is, uncalibrated 3 lb low cameras): [`docs/STATUS.md`](docs/STATUS.md).
 
 ## Data source
 

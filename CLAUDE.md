@@ -3,7 +3,8 @@
 roborcv measures NHRL fights from BrettZone video and audio: hit physics (velocity change, impulse,
 energy, spin change), failure modes, robot identity, and weapon speed from sound. Every number comes
 with an uncertainty distribution. Start with `README.md` (what it does, commands) and `docs/DESIGN.md`
-(the measurement and uncertainty model). **Current state and open work: `docs/STATUS.md`.**
+(the measurement and uncertainty model). **Open work: `docs/STATUS.md`.** How each
+problem was studied: `docs/HISTORY.md`.
 
 ## Ground rules
 
@@ -47,23 +48,43 @@ roborcv validate --trials 10                                     # synthetic fig
 
 ## Where things are
 
+`docs/MAP.md` has a flow chart of one fight from video to results, and the objects passed between steps.
+Folders are packages: import from the package (`from roborcv.hits import fit_hit`), not from its files.
+
 | Module | What it does |
 |---|---|
-| `pipeline.py` | One fight end to end: cameras, tracking, hits, events, audio |
-| `track.py` | Per-camera robot tracker; skips repeated frames |
-| `hits.py` | Hit fit: Monte Carlo velocity change, impulse, energy, spin, launches |
+| `cli.py` | The commands: arguments and printing only |
+| `api.py`, `media.py` | BrettZone records; video frames and audio |
+| `camera/` | `model` (Calibration, projection, lens), `fit` (from marks), `auto` (from detected edges), `floorprint` (from the floor's print), `moved` (knocked cameras) |
+| `autocal.py`, `crosscal.py` | Which calibration a camera uses; cameras checked and timed against each other |
+| `track/` | One camera's robot tracker: `tracker` (RobotTracker), `image` (blobs, foreground), `looks` (colours), `heading`, `result` (TrackResult) |
+| `hits/` | One hit: `find` (candidates), `segments` (motion before and after), `flight` (launch arcs), `fit` (fit_hit), `model` (ViewTrack, HitResult, limits) |
+| `pipeline/` | One fight end to end: `process` (the stages in order), `hitstage` (hits), `evidence` (events), and one file per check or step |
 | `contact.py` | Robots resolved through a contact (oriented boxes from all views) |
 | `identity.py` | Which robot is which, with the chance the names are swapped |
 | `witness.py` | Low cameras: robot heights, launches |
-| `camera.py` | Calibration, projection, lens model |
 | `weapon.py`, `audio.py` | Weapon speed timelines, speed lost per hit, spin-ups; tones |
 | `impact.py` | Impact time of each hit from its click in the audio; audio-to-video offset |
-| `events.py` | Failure modes and fight events from all evidence |
-| `driveside.py` | One drive side down and back up, from the robot's path |
+| `events.py`, `driveside.py` | Failure modes and fight events from all evidence; one drive side down |
 | `owners.py` | Whose weapon is each tone: one fit across all fights (`roborcv owners`) |
-| `store.py`, `ask.py` | SQLite results; questions across fights |
+| `store.py`, `export.py`, `report.py` | SQLite results; export folder; text and figures |
+| `ask.py`, `design.py`, `behaviour.py` | Questions, design loads and driving numbers across fights |
 | `synth.py`, `validate.py` | Synthetic fights with ground truth; coverage checks |
+| `worker.py` | The owner's job runner (`docs/WORKER.md`) |
 | `calibrations/` | Camera calibrations per event and cage |
+
+| To change | Open |
+|---|---|
+| Which moments count as hits | `hits/find.py`; those found by sound: `pipeline/heard.py` |
+| Velocity change, impulse, energy or spin | `hits/fit.py`, `hits/segments.py` |
+| When a number is ruled unresolved or not valid | `hits/model.py`, `_judge` in `hits/fit.py` |
+| Robots swapped, lost or following the wrong thing | `_match` in `track/tracker.py`, then `identity.py`, `pipeline/checks.py` |
+| Robots swapped only around a hit | `pipeline/windows.py` |
+| A camera that is off or was knocked | `autocal.py`, `camera/auto.py`; knocked: `pipeline/knocks.py` |
+| Launches | `hits/flight.py`, `witness.py`, `pipeline/lifts.py` |
+| Weapon speed | `weapon.py`; whose weapon: `owners.py` |
+| Failures, fire, knockouts | `events.py`, `pipeline/evidence.py` |
+| A new stored or exported number | `store.py`, `export.py`, `docs/data/COLUMNS.md` |
 
 ## Reading results
 
@@ -90,5 +111,6 @@ roborcv validate --trials 10                                     # synthetic fig
 ## Changing things
 
 - Keep changes small, and add a test in `tests/` for any new behaviour.
-- For anything that touches `hits.py`, also run the synthetic validation and check that the 90%
+- Tests are one file per module: `tests/test_hits.py` for `hits/`.
+- For anything that touches `hits/`, also run the synthetic validation and check that the 90%
   intervals still cover the truth about 90% of the time.

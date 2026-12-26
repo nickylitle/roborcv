@@ -3,7 +3,7 @@
 A two-sided (tank) drive moves forward at v = (vL + vR) / 2 and turns at w = (vR - vL) / B. With one side
 dead the robot can only pivot about that side: |v| = |w| B / 2, so every stretch of travel is a tight arc
 of radius about B / 2 and it can no longer drive straight. Headings are too sparse and too often a half
-turn out on real tracks to read v and w apart (STATUS 7b), so the detector reads the path: how fast the
+turn out on real tracks to read v and w apart (HISTORY 7b), so the detector reads the path: how fast the
 direction of travel turns at a given speed, i.e. the turn radius of each 0.3 s step of travel, in units
 of the robot's half width. Which side is dead, whether the robot is upside down (that swaps the sides as
 seen from above) and whether its front is known do not change a turn radius, so none of them is needed;
@@ -18,7 +18,7 @@ anticlockwise or clockwise; immobile), smoothed forward and backward, so a side 
 back any number of times. The two one-side states stand for the way the pivots mostly turn (forward on
 the working side turns one way, reverse the other), not for which side is dead. Steps in contact with the other robot, just after a hit, on a flickering track or with no
 position say nothing. Meltybrains translate with no tank kinematics: they are not judged.
-How far to trust it: docs/STATUS.md, section 11b.
+How far to trust it: docs/HISTORY.md, section 11b.
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ ABSTAIN = ("meltybrain", "multibot")   # no single tank drive to judge
 # anywhere (two normals). One side down pivots on a radius near the half width (the centroid sits a
 # little off the dead wheel) and cannot drive straight; a share of its steps are anything (slides,
 # pushes). Fitted with the noise model on comfortable winners and on stretches the commentary calls
-# one-side driving (STATUS 11b).
+# one-side driving (HISTORY 11b).
 X_GRID = np.linspace(-1.0, 3.0, 81)
 BOTH = ((0.11, -0.35, 0.23), (0.89, 0.87, 0.66))      # (weight, mean, sd)
 ONE_MU, ONE_SD, ONE_MIX = 0.15, 0.47, 0.9
