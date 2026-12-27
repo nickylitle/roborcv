@@ -74,3 +74,16 @@ def test_overlay_fills_a_blurred_fast_robots_heading_from_its_travel():
     assert np.allclose(np.cos(out[rev, 0]), 1, atol=1e-6)               # reversing: still points at the front
     assert np.isnan(out[t > 2.8, 0]).all()                              # too slow, and over 1 s from a reading
     assert np.isnan(out[:, 1]).all()                                     # never read: no front to keep
+
+
+def test_stored_hits_show_each_robots_measured_velocity_change():
+    from roborcv import store
+    from roborcv.overlay import stored_hits
+    con = store.connect(":memory:")
+    for hid, slot, notes in ((1, 0, ""), (1, 1, "unresolved"), (2, 0, "not valid: in the air")):
+        con.execute("INSERT OR IGNORE INTO hits (hit_id, fight_id, t, valid) VALUES (?, 'f', ?, 1)", (hid, 10.0 * hid))
+        con.execute("INSERT INTO quantities (fight_id, hit_id, slot, name, p5, p50, p95, notes) "
+                    "VALUES ('f', ?, ?, 'dv', 1.0, 2.0, 3.0, ?)", (hid, slot, notes))
+    assert stored_hits(con, "f", ("Red", "Blue")) == [
+        (10.0, True, "Red: dv 2.00 [1.00, 3.00] m/s   Blue: dv < 3.00 m/s"),
+        (20.0, True, "Red: not valid   Blue: not measured")]

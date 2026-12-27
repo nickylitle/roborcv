@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import zlib
 from dataclasses import asdict, dataclass
 
 from . import config
@@ -31,7 +32,8 @@ _RULES = [
     (r"under\s*-?\s*cutter|undah\s*-?\s*cuttah", "horizontal", "undercutter"),     # Zenith's row: "Undahcuttah"
     (r"mid\s*-?\s*cutter", "horizontal", "midcutter"),
     (r"overhead", "horizontal", "overhead spinner"),
-    (r"horizontal|\bhorz\b|bar spinner|(?<!vertical )dis[ck] spinner", "horizontal", "horizontal spinner"),
+    # a bar or disk spinner is horizontal unless the row says otherwise ("Vertical Split Disk Spinner")
+    (r"horizontal|\bhorz\b|^(?!.*(?:vert|be[ae]ter)).*(?:bar|dis[ck]) spinner", "horizontal", "horizontal spinner"),
     (r"flame|fire", "flame", "flamethrower"),
     (r"flipper|launcher|catapult", "flipper", "flipper"),
     (r"lifter|lift\b|forklift", "lifter", "lifter"),
@@ -82,7 +84,9 @@ def classify(weapon_text: str | None, categories=()) -> tuple[str, str, str]:
     t = (weapon_text or "").strip().lower()
     if t and t not in ("(tba)", "tba", "n/a", "?", "unknown"):
         hits = [(fam, kind) for pat, fam, kind in _RULES if re.search(pat, t)]
-        if "modular" in t or {"vertical", "horizontal"} <= {f for f, _ in hits}:    # weapons swapped between fights
+        fams = {f for f, _ in hits}
+        # weapons swapped between fights; a meltybrain with modular teeth is still a meltybrain
+        if ("modular" in t and fams != {"meltybrain"}) or {"vertical", "horizontal"} <= fams:
             kinds = [k for k in dict.fromkeys(k for _, k in hits) if k != "spinner"] or ["spinner"]
             return "modular", "modular: " + ", ".join(kinds), "weapon row"
         if hits:
@@ -108,6 +112,15 @@ def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
+def _missing_other(data: dict, title: str) -> bool:
+    """Does this cached answer say "no such page" about another title? Windows file names ignore case, wiki
+    titles do not: the answer saved for Bluecheese must not hide the page BlueCheese."""
+    q = data.get("query", {})
+    pages = q.get("pages", [])
+    asked = {p.get("title") for p in pages} | {r["from"] for r in q.get("normalized", [])}
+    return any(p.get("missing") for p in pages) and title not in asked
+
+
 class Wiki:
     """The few wiki API calls the lookup needs, each answer cached on disk."""
 
@@ -119,6 +132,9 @@ class Wiki:
     def _get(self, params: dict, refresh: bool = False) -> dict:
         key = re.sub(r"[^A-Za-z0-9._-]+", "_", "_".join(f"{k}-{v}" for k, v in sorted(params.items())))[:180]
         cp = self.dir / f"{key}.json"
+        title = params.get("titles")
+        if title and cp.exists() and _missing_other(json.loads(cp.read_text(encoding="utf-8")), title):
+            cp = self.dir / f"{key}.{zlib.crc32(title.encode()):08x}.json"
         if cp.exists() and not refresh:
             return json.loads(cp.read_text(encoding="utf-8"))
         import requests

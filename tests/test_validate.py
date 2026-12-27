@@ -35,3 +35,40 @@ def test_synthetic_wander_matches_the_measured_one():
     dp = synth.drift_path(rng, 12.0, 16.5)
     k = np.flatnonzero(dp[:, 0] == 0.0)[0]
     assert np.allclose(dp[k, 1:], 0.0) and np.allclose(dp[k + 1, 1:], 0.0, atol=1e-6) and np.allclose(dp[k - 1, 1:], 0.0, atol=1e-6)
+
+
+def test_trials_expect_the_overhead_camera_at_its_own_height(monkeypatch):
+    """The 12 lb cage's camera hangs at 2.6 m: a 1.3 m prior would bend the calibration."""
+    from roborcv import validate
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def grab(*a, height_prior_m=None, **k):
+        seen.append(height_prior_m)
+        raise Stop
+    monkeypatch.setattr(validate, "calibrate", grab)
+    for wc, z in ((3, 1.30), (12, 2.6)):
+        with pytest.raises(Stop):
+            validate.run_trial(1, weight_class=wc, cameras=["Overhead-High"])
+        assert abs(seen[-1][0] - z) < 0.1
+
+
+def test_contact_trial_survives_a_contact_that_cannot_be_measured(monkeypatch):
+    """The resolver writes the reason in the fight's notes: the trial's stand-in for a fight needs them."""
+    from roborcv import pipeline, validate
+    monkeypatch.setattr(pipeline, "through_contact", lambda views, wins, swaps, gap, out, *a: out.notes.append("why"))
+    assert "gap" in validate.run_contact_trial(2, push_s=0.1, width=480, height=270, n_draws=50, window=0.3)
+
+
+def test_the_nearer_robot_is_drawn_over_the_farther_one():
+    from roborcv import synth
+    cam = synth.standard_cameras((2.4384, 2.4384), 320, 180)[1]                       # a corner camera, looking along +x +y
+    cam.noise_sd = cam.jitter_sd = 0.0
+    bg = synth.render_background(cam, (2.4384, 2.4384))
+    near, far = (synth.SynthPathRobot(0.22, 0.18, 0.2, 1.33, col, col, np.array([[0.0, p, p, 0.0], [1.0, p, p, 0.0]]))
+                 for col, p in (((40, 40, 210), 0.0), ((210, 160, 40), 0.12)))
+    shots = [next(iter(synth.render_frames(cam, bg, r, 0.0, 0.1, 0.1, np.random.default_rng(0))))[1]
+             for r in ((near, far), (far, near))]
+    assert (shots[0] == shots[1]).all()

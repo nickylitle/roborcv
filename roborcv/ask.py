@@ -30,12 +30,18 @@ def find_robot_fights(bz, robot: str, weight_class: int | None = None, max_fight
     want = _norm(robot)
     data = bz.tournaments()
     items = data.get("tournaments", data) if isinstance(data, dict) else data
+
+    def date(it):       # the list comes in no date order; an event still open ends in year 0000
+        if isinstance(it, str):
+            return ""
+        end = it.get("endTime") or "0"
+        return it.get("createTime") or "" if end.startswith("0") else end
     ids = []
-    for it in items:
+    for it in sorted(items, key=date, reverse=True):
         tid = it if isinstance(it, str) else (it.get("id") or it.get("tournamentID") or it.get("tournament_id"))
         if not tid:
             continue
-        if weight_class and not str(tid).endswith(f"_{weight_class}lb"):
+        if weight_class and not re.search(rf"_{weight_class}lb_?$", str(tid)):      # one event is nhrl_mar26_12lb_
             continue
         ids.append(str(tid))
     out = []
@@ -93,16 +99,19 @@ def fight_weapon_tones(rec, audio_path: str, offset_s: float, duration_s: float,
     spec, tones = audio_mod.weapon_tones(x, sr, ta - offset_s)
     fams = []
     grid = np.arange(0.0, duration_s, 0.1)
-    for f0 in dominant_fundamentals(tones, 0.0, duration_s, n_max=n_max):
+    f0s = dominant_fundamentals(tones, 0.0, duration_s, n_max=n_max)
+    # each tone track counts for one family only, the one with the nearest harmonic (the stronger on a tie):
+    # otherwise the faster weapon's tone also reads as the slower one at full speed
+    home = [min((round(abs(np.log(np.median(tr.f) / (h * f0))), 3), i, h) for i, f0 in enumerate(f0s) for h in (1, 2, 3))[1:]
+            for tr in tones] if f0s else []
+    for i, f0 in enumerate(f0s):
         # every point of the fundamental (or of h x fundamental, divided back) near this family
-        pts, sds = [], []
-        for tr in tones:
-            for h in (1, 2, 3):
-                r = tr.f / (h * f0)
-                m = (r > 0.6) & (r < 1.15) & (tr.t >= 0) & (tr.t <= duration_s)
-                if m.sum() >= 3:
-                    pts.append(tr.f[m] / h)
-                    sds.append(tr.f_sd[m] / h)
+        pts = []
+        for tr, (fam, h) in zip(tones, home):
+            r = tr.f / (h * f0)
+            m = (r > 0.6) & (r < 1.15) & (tr.t >= 0) & (tr.t <= duration_s)
+            if fam == i and m.sum() >= 3:
+                pts.append(tr.f[m] / h)
         if not pts:
             continue
         f = np.concatenate(pts)
@@ -124,21 +133,18 @@ def attribute(per_fight: list[FightTones], rel_tol: float = 0.12) -> list[dict]:
     groups: list[dict] = []
     for i, fam in sorted(cands, key=lambda c: -c[1]["seconds_on"]):
         f = fam["full_hz"]
-        placed = False
-        for g in groups:
-            ref = g["ref_hz"]
-            for k in (1.0, 2.0, 0.5):
-                if abs(f * k / ref - 1.0) < rel_tol:
-                    if i not in g["fights"]:
-                        g["fights"][i] = dict(fam, full_hz=f * k, full_lo_hz=fam["full_lo_hz"] * k,
-                                              full_hi_hz=fam["full_hi_hz"] * k, folded=k)
-                    g["raw"].setdefault(i, []).append(f)
-                    placed = True
-                    break
-            if placed:
-                break
-        if not placed:
+        # the nearest group, not the first one in reach
+        near = min(((abs(np.log(f * k / g["ref_hz"])), j, k) for j, g in enumerate(groups) for k in (1.0, 2.0, 0.5)
+                    if abs(f * k / g["ref_hz"] - 1.0) < rel_tol), key=lambda c: c[0], default=None)
+        if near is None:
             groups.append(dict(ref_hz=f, fights={i: dict(fam, folded=1.0)}, raw={i: [f]}))
+            continue
+        _, j, k = near
+        g = groups[j]
+        if i not in g["fights"]:
+            g["fights"][i] = dict(fam, full_hz=f * k, full_lo_hz=fam["full_lo_hz"] * k,
+                                  full_hi_hz=fam["full_hi_hz"] * k, folded=k)
+        g["raw"].setdefault(i, []).append(f)
     groups.sort(key=lambda g: (-len(g["fights"]), -sum(x["seconds_on"] for x in g["fights"].values())))
     return groups
 

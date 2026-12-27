@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .camera import backproject, project, rotation_to_rvec, floor_corners
+from .camera import backproject, camera_center, project, rotation_to_rvec, floor_corners
 
 # Measured on the n batch's 4K hit windows (about 95 fights, 12 and 30 lb; overhead against ceiling, robust):
 # one camera's centroid wander grows from 2.5 mm over 33 ms to 9.8 mm over 0.27 s, which two first-order
@@ -220,6 +220,7 @@ def render_frames(cam: SynthCamera, bg: np.ndarray, robots: list[SynthRobot], t_
     wander: sd of a slow error in where this camera sees each robot, as a fraction of the robot's length
     (WANDER_SD; 0 = none). Real blob centroids wander with the robot's look (shadows, its weapon, the side
     it shows): a different wander per camera and robot (centroid_wander)."""
+    C = camera_center(cam.theta)[:2]
     n0 = int(np.floor((t_start + cam.clock_offset) * cam.fps))
     n1 = int(np.ceil((t_end + cam.clock_offset) * cam.fps))
     offs = [centroid_wander(rng, n1 - n0 + 1, cam.fps, wander * r.L) if wander else np.zeros((n1 - n0 + 1, 2))
@@ -232,7 +233,8 @@ def render_frames(cam: SynthCamera, bg: np.ndarray, robots: list[SynthRobot], t_
         for k in range(n_sub):
             img = bg.copy()
             dt_exp = (k + 0.5) / n_sub * cam.exposure - cam.exposure / 2
-            for r, o in zip(robots, off):
+            # the farther robot first, so that the nearer one covers it
+            for r, o in sorted(zip(robots, off), key=lambda ro: -np.linalg.norm(ro[0].state(t_fight, t_hit)[0][0] - C)):
                 p0, _ = r.state(t_fight, t_hit)
                 row = project(cam.theta, np.array([[p0[0, 0], p0[0, 1], r.H / 2]]), cam.cx, cam.cy)[0, 1]
                 tr = t_fight + (np.clip(row, 0, cam.height) / cam.height) * cam.readout + dt_exp

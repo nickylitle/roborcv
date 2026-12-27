@@ -25,13 +25,16 @@ _FONT = cv2.FONT_HERSHEY_SIMPLEX
 def stored_hits(con, fight_id: str, names) -> list[tuple[float, bool, str]]:
     """(time, valid, one line per robot) for each hit saved by `process`."""
     out = []
-    for hid, t, valid, flags in con.execute("SELECT hit_id, t, valid, flags FROM hits WHERE fight_id = ? ORDER BY t", (fight_id,)):
+    dv = {(hid, slot): row for hid, slot, *row in con.execute(
+        "SELECT hit_id, slot, p5, p50, p95, notes FROM quantities WHERE name = 'dv' AND fight_id = ?", (fight_id,))}
+    for hid, t, valid in con.execute("SELECT hit_id, t, valid FROM hits WHERE fight_id = ? ORDER BY t", (fight_id,)):
         parts = []
         for s in range(2):
-            row = con.execute("SELECT p5, p50, p95, notes FROM quantities WHERE hit_id = ? AND name = ?",
-                              (hid, f"slot{s}.dv")).fetchone()
+            row = dv.get((hid, s))
             if row is None or row[1] is None or not np.isfinite(row[1]):
                 parts.append(f"{names[s]}: not measured")
+            elif "not valid" in (row[3] or ""):
+                parts.append(f"{names[s]}: not valid")
             elif "unresolved" in (row[3] or ""):
                 parts.append(f"{names[s]}: dv < {row[2]:.2f} m/s")
             else:

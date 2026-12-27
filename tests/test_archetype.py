@@ -72,3 +72,34 @@ def test_lookup_gives_unknown_rather_than_a_guess():
     assert (a.page, a.family, a.kind, a.spinner) == ("Blue Cheese", "vertical", "beater bar", True)
     b = lookup("Nobody", _Wiki())
     assert b == Archetype("Nobody") and not b.spinner and "no wiki page" in b.describe()
+
+
+def test_a_vertical_disk_or_bar_spinner_and_a_meltybrain_with_modular_teeth_are_not_modular():
+    assert classify("Vertical Split Disk Spinner")[:2] == ("vertical", "vertical spinner")
+    assert classify("Vertical Beater Bar Spinner")[:2] == ("vertical", "beater bar")
+    assert classify("Meltybrain with Modular Tooth Configurations")[:2] == ("meltybrain", "meltybrain")
+    assert classify("Disk Spinner")[0] == "horizontal" and classify("Drum or undercutter")[0] == "modular"
+
+
+def test_a_missing_page_saved_for_another_spelling_does_not_hide_the_page(tmp_path, monkeypatch):
+    """Windows file names ignore case, so both titles share one cache file name; here the file is shared by hand."""
+    import json
+    import requests
+    from types import SimpleNamespace
+    from roborcv import config
+    from roborcv.archetype import Wiki
+    pages = {"BlueCheese": dict(title="BlueCheese", revisions=[dict(slots=dict(main=dict(content="x")))])}
+    asked = []
+
+    def get(url, params, **k):
+        asked.append(params["titles"])
+        page = pages.get(params["titles"], dict(title=params["titles"], missing=True))
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: dict(query=dict(pages=[page])))
+    monkeypatch.setattr(requests, "get", get)
+    w = Wiki(config.Settings(data_dir=tmp_path), 0)
+    assert w.page("Bluecheese") is None
+    f = next(w.dir.glob("*.json"))
+    f.with_name(f.name.replace("Bluecheese", "BlueCheese")).write_text(json.dumps(json.loads(f.read_text())))
+    for _ in range(2):
+        assert w.page("BlueCheese")["title"] == "BlueCheese" and w.page("Bluecheese") is None
+    assert asked == ["Bluecheese", "BlueCheese"]                         # each asked for once

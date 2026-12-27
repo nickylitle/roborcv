@@ -22,9 +22,9 @@ FAILURES = ("weapon_down", "drive_down", "immobile")
 FINISHES = ("KO", "TKO", "TO")
 
 
-def _family(name: str) -> tuple[str, str]:
+def _family(name: str, wiki=None) -> tuple[str, str]:
     from . import archetype
-    a = archetype.lookup(name)
+    a = archetype.lookup(name, wiki)
     return a.family, a.kind
 
 
@@ -58,7 +58,8 @@ def _slot_by_tone(fid, evidence_json, tone_owner, names) -> int | None:
 
 
 def _boot(values_by_unit: list, stat, n: int = 400, seed: int = 0) -> tuple[float, float, float]:
-    """stat over all units, and its 90% interval resampling whole units (robot-fights)."""
+    """stat over all units, and its 90% interval resampling whole units (robot-fights). A resample whose
+    stat falls among the limits is below every measured value; an end that lands there is NaN."""
     if not values_by_unit:
         return np.nan, np.nan, np.nan
     rng = np.random.default_rng(seed)
@@ -66,7 +67,10 @@ def _boot(values_by_unit: list, stat, n: int = 400, seed: int = 0) -> tuple[floa
     est = stat(flat(values_by_unit))
     idx = rng.integers(0, len(values_by_unit), (n, len(values_by_unit)))
     reps = [stat(flat([values_by_unit[i] for i in row])) for row in idx]
-    return float(est), float(np.nanpercentile(reps, 5)), float(np.nanpercentile(reps, 95))
+    with np.errstate(invalid="ignore"):
+        ends = np.percentile(np.where(np.isnan(reps), -np.inf, reps), (5, 95))
+    lo, hi = np.where(np.isfinite(ends), ends, np.nan)
+    return float(est), float(lo), float(hi)
 
 
 def robot_fights(con: sqlite3.Connection, weight: int, vs: str | None = None, family=_family) -> list[dict]:
@@ -102,6 +106,15 @@ def _taken(con, rfs: list, name: str) -> list:
         if v is not None and np.isfinite(v):
             got[(fid, slot)].append((float(v), float(cens)))
     return [np.array(got[k], float).reshape(-1, 2) for k in sorted(keys)]
+
+
+def usable_hits(con, name: str, weight: int | None = None, robot: str | None = None) -> np.ndarray:
+    """Rows of (value, is_limit) for quantity `name` over every usable hit, of one weight class or robot
+    (its BrettZone clean name) if given."""
+    rfs = [dict(fight_id=fid, slot=s) for fid, wc, *clean in con.execute(
+               "SELECT fight_id, weight_class, slot0_clean, slot1_clean FROM fights") for s in range(2)
+           if weight in (None, wc) and robot in (None, clean[s])]
+    return np.concatenate([np.zeros((0, 2)), *_taken(con, rfs, name)])
 
 
 def censored_quantile(rows: np.ndarray, q: float) -> float:
@@ -173,7 +186,8 @@ def design_numbers(con: sqlite3.Connection, weight: int, vs: str | None = None, 
 
 def format_numbers(d: dict) -> str:
     """design_numbers as text for people."""
-    f = lambda t, u="": f"{t[0]:.3g}{u} [{t[1]:.3g}, {t[2]:.3g}]" if np.isfinite(t[0]) else "n/a"
+    low = lambda v: f"{v:.3g}" if np.isfinite(v) else "below the limits"
+    f = lambda t, u="": f"{t[0]:.3g}{u} [{low(t[1])}, {t[2]:.3g}]" if np.isfinite(t[0]) else "n/a"
     r = lambda t: f"{t[0]:.0%} [{t[1]:.0%}, {t[2]:.0%}]" if np.isfinite(t[0]) else "n/a"
     lines = [f"{d['weight']} lb against {d['vs']}: {d['fights']} fights, {d['robot_fights']} robot-fights"]
     if not d["robot_fights"]:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import synth
-from .camera import calibrate
+from .camera import calibrate, camera_center
 from .hits import ViewTrack, contact_gap, fit_hit, harmonize_identities
 from .track import RobotTracker, run_tracker
 
@@ -31,7 +31,7 @@ def run_trial(seed: int, width: int = 960, height: int = 540, weight_class: int 
     for cam in cams:
         corners, edges = synth.simulated_clicks(cam, floor, rng)
         cal = calibrate(cam.name, "sim", cam.width, cam.height, floor, corners, edges,
-                        height_prior_m=(1.30, 0.15) if "Overhead" in cam.name else None)
+                        height_prior_m=(float(camera_center(cam.theta)[2]), 0.15) if "Overhead" in cam.name else None)
         bg = synth.render_background(cam, floor)
         t0 = -window
         start = np.array([r.state(t0, 0.0)[0][0] for r in robots]) + rng.normal(0, 0.02, (2, 2))
@@ -70,7 +70,6 @@ def run_contact_trial(seed: int, weight_class: int = 12, push_s: float = 0.6, wi
     way a fight is: each camera's hit window tracked and its contact kept, then (with contact) both robots
     resolved through the contact from every camera at once and the impact put where their boxes touch."""
     from types import SimpleNamespace
-    from .camera import camera_center
     from .pipeline import ContactGrab, through_contact, touch_time
     rng = np.random.default_rng(seed)
     floor = (2.4384, 2.4384) if weight_class == 3 else (4.8768, 4.8768)
@@ -102,7 +101,7 @@ def run_contact_trial(seed: int, weight_class: int = 12, push_s: float = 0.6, wi
     swaps = harmonize_identities(views, [gap[0], gap[1]], z=z)
     t_impact = None
     if contact and wins:
-        out = SimpleNamespace(anchor=views[0][0].camera, tracks={}, heights=np.full(2, np.nan))
+        out = SimpleNamespace(anchor=views[0][0].camera, tracks={}, heights=np.full(2, np.nan), notes=[])
         touch = through_contact(views, wins, swaps, gap, out, weight_class, z)
         if touch:
             gap, t_impact = touch[:2], touch_time(touch[:2], touch)

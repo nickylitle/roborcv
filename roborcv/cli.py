@@ -52,8 +52,8 @@ def cmd_fights(a, s):
     bz = BrettZone(s)
     data = bz.tournament_fights(a.tournament)
     for f in data.get("fights", []):
-        print(f"{f['id']:24s} {f.get('cage', ''):8s} {f['player1']:>22s} v {f['player2']:<22s} "
-              f"{f.get('winAnnotation', ''):4s} cams={f.get('cams')}")
+        print(f"{f['id']:24s} {f.get('cage') or '':8s} {f['player1']:>22s} v {f['player2']:<22s} "
+              f"{f.get('winAnnotation') or '':4s} cams={f.get('cams')}")
 
 
 def cmd_calibrate(a, s):
@@ -341,7 +341,9 @@ def cmd_overlay(a, s):
         return 1
     r = cams[0]
     tr = TrackResult.load(s.tracks_dir / f"{a.tournament}__{a.game}__{r.camera}.npz")
-    calp = find_calibration(s, event_key(a.tournament, rec.cage), r.camera)
+    calp = s.tracks_dir / f"{a.tournament}__{a.game}__{r.camera}.calib.yaml"      # the one its track was made with
+    if not calp.exists():
+        calp = find_calibration(s, event_key(a.tournament, rec.cage), r.camera)
     if calp is None:
         print(f"no calibration for {r.camera}")
         return 1
@@ -458,14 +460,17 @@ def cmd_design(a, s):
     """Print design loads for a weight class."""
     import sqlite3
     from . import design
+    from .archetype import Wiki
+    wiki = Wiki(s)
     con = sqlite3.connect(f"file:{Path(s.db_path).as_posix()}?mode=ro", uri=True, timeout=30)   # read only
     for vs in (a.vs or [None]):
-        print(design.format_numbers(design.design_numbers(con, a.weight, vs or None)), end="\n\n")
+        d = design.design_numbers(con, a.weight, vs or None, family=lambda n: design._family(n, wiki))
+        print(design.format_numbers(d), end="\n\n")
 
 
 def cmd_summary(a, s):
     """Print pooled numbers across the stored fights."""
-    from . import store
+    from . import design, store
     from .uncertainty import beta_interval
     con = store.connect(s.db_path)
     for kind in ("weapon_down", "fire", "immobile", "knockout", "drive_down"):
@@ -476,12 +481,14 @@ def cmd_summary(a, s):
         for robot, (k, n) in rows[: a.top]:
             r, lo, hi = beta_interval(k, n)
             print(f"{kind:12s} {robot:24s} {k}/{n} fights  rate {r:.2f} [90%: {lo:.2f} to {hi:.2f}]")
+    # every usable hit, as `roborcv design` counts them: the ones too small to resolve are upper limits
     for name in ("ke_total_delivered", "impulse", "dv"):
-        ss = store.pooled_samples(con, name, a.robot, a.weight)
-        if ss:
-            med = np.array([np.median(x) for x in ss])
-            print(f"{name}: {len(ss)} robot-hits, median of medians {np.median(med):.3g}, "
-                  f"90% of hit medians in [{np.percentile(med, 5):.3g}, {np.percentile(med, 95):.3g}]")
+        rows = design.usable_hits(con, name, a.weight, a.robot and a.robot.lower())
+        if len(rows):
+            q = [design.censored_quantile(rows, p) for p in (50, 5, 95)]
+            med, lo, hi = (f"{v:.3g}" if np.isfinite(v) else "below the limits" for v in q)
+            print(f"{name}: {len(rows)} robot-hits, {rows[:, 1].mean():.0%} of them unresolved (counted as upper "
+                  f"limits), median {med}, 90% of hits in [{lo}, {hi}]")
     # weapon numbers per robot, from tones whose owner is known: the last `roborcv owners` fit, or a CSV
     owner_p = store.read_owner_probs(a.owners) if a.owners else store.owner_probs(con)
     if owner_p:

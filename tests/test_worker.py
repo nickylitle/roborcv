@@ -107,7 +107,8 @@ def test_worker_timeout_stops_the_whole_job(tmp_path):
 
 
 def test_worker_runs_fights_at_low_priority(tmp_path, monkeypatch):
-    """A job runs below normal priority, so the computer's owner keeps a responsive machine."""
+    """A job runs below normal priority, so the computer's owner keeps a responsive machine, and prints
+    UTF-8, so a robot name with an unusual letter does not stop it."""
     import os
     import subprocess
     from roborcv import worker
@@ -123,6 +124,7 @@ def test_worker_runs_fights_at_low_priority(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "_git", lambda *a: subprocess.CompletedProcess(a, 0, "abc", ""))
     monkeypatch.setattr(worker.subprocess, "Popen", FakeProc)
     worker.run_job({"id": "j0", "cmd": "process", "args": ["a", "b"]}, tmp_path, tmp_path, "", 10)
+    assert seen["env"]["PYTHONIOENCODING"] == "utf-8"
     if os.name == "nt":
         assert seen["creationflags"] & subprocess.BELOW_NORMAL_PRIORITY_CLASS
     elif worker.shutil.which("nice"):

@@ -181,7 +181,8 @@ def pooled_weapon(con: sqlite3.Connection, owner_p: dict | None = None, min_p: f
                   weight_class: int | None = None) -> dict:
     """Weapon numbers per robot from the tones it owns with probability at least min_p. owner_p as from
     read_owner_probs; by default the weapon_owners table. Energy lost per hit leaves out unresolved drops
-    (upper limits). Returns {robot: dict(ke_lost_fraction=[(p50, owner p)], spinup_t90_s=[(p50, owner p)])}."""
+    (upper limits) and a drop already counted at another hit. Returns
+    {robot: dict(ke_lost_fraction=[(p50, owner p)], spinup_t90_s=[(p50, owner p)])}."""
     owner_p = owner_probs(con) if owner_p is None else owner_p
     wc = {r[0]: r[1] for r in con.execute("SELECT fight_id, weight_class FROM fights")}
     out: dict = {}
@@ -196,7 +197,7 @@ def pooled_weapon(con: sqlite3.Connection, owner_p: dict | None = None, min_p: f
 
     for fid, name, p50, notes in con.execute(
             "SELECT fight_id, name, p50, notes FROM quantities WHERE name LIKE 'weapon_%.ke_lost_fraction'"):
-        if "unresolved" not in (notes or ""):
+        if "unresolved" not in (notes or "") and "same drop as" not in (notes or ""):
             add(fid, name.split(".")[0][len("weapon_"):], "ke_lost_fraction", p50)
     for fid, label, t90 in con.execute("SELECT fight_id, label, t90_p50 FROM spinups"):
         add(fid, label, "spinup_t90_s", t90)
@@ -204,18 +205,26 @@ def pooled_weapon(con: sqlite3.Connection, owner_p: dict | None = None, min_p: f
 
 
 def event_rates(con: sqlite3.Connection, kind: str, min_p: float = 0.5, weight_class: int | None = None):
-    """Per robot: fights with a qualifying event / fights processed."""
+    """Per robot: fights with a qualifying event / fights processed. A weapon_down heard in the audio names
+    no robot: it counts for the owner of the falling tone, as in design.design_numbers."""
+    from .design import _key, _slot_by_tone, _tone_owners
     sql = "SELECT fight_id, slot0_clean, slot1_clean FROM fights"
     args: list = []
     if weight_class:
         sql += " WHERE weight_class = ?"
         args.append(int(weight_class))
     fights = list(con.execute(sql, args))
-    hit = {(r[0], r[1]) for r in con.execute("SELECT fight_id, robot FROM events WHERE kind = ? AND probability >= ?",
-                                               (kind, min_p))}
+    names = {(fid, s): _key(n) for fid, *clean in fights for s, n in enumerate(clean)}
+    owners = _tone_owners(con)
+    hit = set()
+    for fid, slot, ev in con.execute("SELECT fight_id, slot, evidence_json FROM events WHERE kind = ? AND "
+                                     "probability >= ?", (kind, min_p)):
+        if slot is None and kind == "weapon_down":
+            slot = _slot_by_tone(fid, ev, owners, names)
+        hit.add((fid, slot))
     tally: dict[str, list[int]] = {}
     for fid, a, b in fights:
-        for robot in (a, b):
+        for s, robot in enumerate((a, b)):
             k, n = tally.get(robot, [0, 0])
-            tally[robot] = [k + int((fid, robot) in hit), n + 1]
+            tally[robot] = [k + int((fid, s) in hit), n + 1]
     return tally
