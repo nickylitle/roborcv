@@ -47,7 +47,8 @@ The cameras agree and the intervals hold. Two thirds of fitted robot-hits read "
   repeats the last to 0.3 px.
 - **Contacts not measured through** hold most gold misses. The resolver's touch and parting should not hang
   on which frames pair up, and two hits must not take the same touch.
-- **Hits over 7 m/s mostly rest on one camera**, so nothing checks them. Read the far tail with care.
+- **Hits over 7 m/s mostly rest on one camera** (88% at 3 lb, 74% at 12 lb, 89% at 30 lb), so nothing checks
+  them. With two or more cameras the 1 in 100 total energy is 41, 224 and 890 J, with all hits 110, 455 and 1,600 J.
 - **Two cameras that disagree with no third:** `hits.consistent_views` keeps the more informative one. That
   is overconfident.
 - **A robot in the air over the other** has its blob counted as the other's (Larg v Supernova, 53.34 s).
@@ -149,6 +150,15 @@ and 3 lb Cage 2 at mar25, may25 and june25.
   to 51 mm on the floor. Only processing them again corrects their positions (7 to 15 minutes each).
 - **Hits with a throw measured in 3-D (139) and those of 223 hits without a stored calibration** keep their old
   frames and contact (HISTORY, "Which frames and which contact"). Processing the fight again corrects them.
+- **49 fights gave wrong numbers for reasons only their video can correct** (HISTORY, "Clocks, sizes and events"):
+  camera clocks, a track on the bigger robot, names, crashes. The owner has the list. Do not process
+  nhrl_apr26_3lb W-1 or nhrl_may26pro_12lb EX-217845360a594244 again: their good second camera would be dropped.
+- **The exports in the outbox still hold the hits and events from before the December corrections.** Before the
+  driving tables or the public data are made again, write each newest export again with `roborcv export` (no
+  video). Three InT⌀lerance fights (nhrl_sep24_3lb) have no export at all.
+- **`nhrl_nov26pro_30lb` EX-bb9fc35020b84e78 has a bad ceiling calibration**: its robots measure 5 to 15 m2 there.
+- **Fire seen by one camera alone counts as probability 0.5**, so counting events of 0.5 or more overstates fires.
+- **Where a robot vanished** is taken from its last clean frame, not the tracker's own hold position.
 - The public data still has total energies without spin and the hits before that fix, until the next publish.
 
 ### 16. 3 lb bite depth

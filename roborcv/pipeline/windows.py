@@ -50,6 +50,8 @@ def fine_views(src: CameraSource, url: str, coarse: TrackResult, t_hit: float, w
         return None
     tr = RobotTracker(cal_f, bg, start, ROBOT_AREA_M2[weight_class], centroid_z=z, blur_sigma=1.5 / scale)
     tr.max_area_m2 = coarse.meta.get("max_area_m2", tr.max_area_m2)
+    if "first_areas" in coarse.meta:      # each robot's own size, under the name it has now
+        tr.first_areas = [list(coarse.meta["first_areas"][k]) for k in coarse.source[0]]
     frames = ((t - src.offset_s, stab.warp(t, f) if stab is not None else f)
               for t, f in iter_frames(url, t_hit - window + src.offset_s, t_hit + window + src.offset_s, scale=scale,
                                       keep=True))

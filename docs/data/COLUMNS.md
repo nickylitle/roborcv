@@ -191,7 +191,8 @@ the loser's last drive. Shares are fractions from 0 to 1.
 
 ## driving_hits.csv
 
-One row per robot per valid hit: the run-in.
+One row per robot per valid hit: the run-in. In a fight won by knockout, TKO or tap-out, hits count up to 2 s
+after the loser's last drive.
 
 | Column | Unit | Meaning |
 |---|---|---|
@@ -206,7 +207,8 @@ One row per robot per valid hit: the run-in.
 | `wall_m` | m | distance to the nearest wall at touch |
 | `at_wall` | 0/1 | within 0.3 m of a wall |
 | `pinned` | 0/1 | at the wall with the opponent on the open side |
-| `dv_p50`, `opp_dv_p50` | m/s | median velocity change of this robot and of the opponent |
+| `dv_p50`, `opp_dv_p50` | m/s | median velocity change of this robot and of the opponent; empty when not measured or not valid |
+| `dv_unresolved`, `opp_dv_unresolved` | 0/1 | 1 if that change is too small to tell from none; empty where there is no value |
 | `identity_p` | 0 to 1 | as in `hits.csv` |
 
 ## drive_side.csv

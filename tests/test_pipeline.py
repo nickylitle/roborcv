@@ -1,5 +1,6 @@
 """Tests of roborcv/pipeline/."""
 import numpy as np
+import pytest
 
 from roborcv import synth
 from roborcv.camera import calibrate
@@ -663,3 +664,34 @@ def test_a_robot_resting_against_a_lost_one_is_not_called_immobile():
         return {e.slot for e in _track_evidence(run) if e.kind == "immobile"}
     assert still(0.2) == set()
     assert still(1.0) == {0, 1}
+
+
+def test_a_hit_window_keeps_each_robots_own_size_limit(monkeypatch):
+    """The close-up windows took the bigger robot's limit for both, so the smaller one's track could take the
+    house bot there. After the names are swapped, each limit follows its robot."""
+    from types import SimpleNamespace
+    from roborcv.pipeline import windows
+    from roborcv.track import TrackResult
+    rng = np.random.default_rng(4)
+    cam = synth.standard_cameras(FLOOR, 640, 360, rng)[0]
+    cal = calibrate(cam.name, "sim", 640, 360, FLOOR, *synth.simulated_clicks(cam, FLOOR, rng))
+    t, z = np.arange(60) / 60, np.zeros((60, 2))
+    uv = np.stack([cal.to_image(np.tile([0.0, y, 0.04], (60, 1))) for y in (-0.5, 0.5)], 1)
+    tr = TrackResult(cam.name, t, uv, z + 1, z > 0, z > 0, z, z + 1, np.zeros((60, 2, 2)), z, z[:, 0], z[:, 0],
+                     z * np.nan, z[:, 0], 640, 360,
+                     meta=dict(calib=cal, bgs=[(0.5, np.zeros((360, 640, 3), np.uint8))], max_area_m2=1.0,
+                               first_areas=[[0.05] * 20, [0.4] * 20]))
+    monkeypatch.setattr(windows, "video_info", lambda url: SimpleNamespace(width=640, height=360))
+    got = []
+
+    def stop(frames, tracker, *a, **k):
+        got.append([tracker._size_limit(s) for s in range(2)])
+        raise RuntimeError
+    monkeypatch.setattr(windows, "run_tracker", stop)
+    src = SimpleNamespace(offset_s=0.0, recording=SimpleNamespace(camera=cam.name))
+    for swap in (False, True):
+        tr.swap_slots(np.full(60, swap))
+        with pytest.raises(RuntimeError):
+            windows.fine_views(src, "", tr, 0.5, 12)
+    assert got[0][0] < 0.5 and got[0][1] == 1.0
+    assert got[1] == got[0][::-1]

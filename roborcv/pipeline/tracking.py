@@ -81,7 +81,7 @@ def track_camera(src: CameraSource, weight_class: int, t_start: float, t_end: fl
                     stab_notes=stab_notes, own_bgs=own,
                     knocks=[c - src.offset_s for c in stab.cuts] if stab is not None else [],
                     colour_refs=[int(n) for n in tr.ref_n], looks_views=n_looks, look_sigs=tr.ref_sigs,
-                    max_area_m2=tr.max_area_m2)
+                    max_area_m2=tr.max_area_m2, first_areas=tr.first_areas)
     return res
 
 NO_PICTURE = "no picture: every keyframe is flat"

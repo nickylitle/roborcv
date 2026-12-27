@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import sys
 import types
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,6 +32,7 @@ from roborcv.pipeline import evidence, pick_anchor
 from roborcv.track import TrackResult
 
 BEFORE = "6857e62"                  # the last commit without the fixes
+WORKERS = 8                         # processes, about a second of work a fight
 POST_S = 20.0                       # commentary is read up to this long after the fight (FightRun.post_s)
 TRACK_KINDS = ("immobile", "stuck_on_rail", "unstick")
 SHOWN = ("weapon_down", "fire", "immobile", "stuck_on_rail", "unstick", "drive_down", "knockout", "launch", "pin")
@@ -104,8 +106,9 @@ def part(v) -> str:
     return "track" if v.source == "vision" and v.kind in TRACK_KINDS else "rest"
 
 
-def redo_fight(db: Path, row, stored: list, tones: list, count) -> list:
-    """One fight's corrected events (the stored ones when they cannot be rebuilt)."""
+def redo_fight(db: Path, row, stored: list, tones: list) -> tuple[list, dict]:
+    """One fight's corrected events (the stored ones when they cannot be rebuilt), and what was counted."""
+    count = collections.Counter()
     _, tour, game, wc, dur, *names = row
     have = collections.defaultdict(list)
     for e in stored:
@@ -120,7 +123,7 @@ def redo_fight(db: Path, row, stored: list, tones: list, count) -> list:
     codes = [k for k in (0, 1) if fits(k, {**have, "said": made["said"][k]})]
     if not codes:
         count["fights left as they are: commentary or moments not the ones used"] += 1
-        return stored
+        return stored, count
     use = {**have, "said": made["said"][1]}
     made["audio"] = [m.audio_evidence(tones, dur) if tones else [] for m, _ in CODE]
     made["track"] = track_votes(db.parent / "tracks", tour, game, wc, dur)
@@ -129,7 +132,7 @@ def redo_fight(db: Path, row, stored: list, tones: list, count) -> list:
             use[p] = made[p][1]
         elif have[p] or made[p]:
             count[f"fights keeping their stored {p} votes"] += 1
-    return events.combine(sum(use.values(), []))
+    return events.combine(sum(use.values(), [])), count
 
 
 def event_ids(con: sqlite3.Connection) -> dict:
@@ -154,9 +157,13 @@ def redo(con: sqlite3.Connection, db: Path) -> tuple[list, dict]:
         tone_ids[fid].append(tone_id)
     fights = con.execute("SELECT fight_id, tournament_id, game_id, weight_class, duration_s, slot0, slot1, slot0_clean, "
                          "slot1_clean FROM fights ORDER BY fight_id").fetchall()
-    for *row, clean0, clean1 in fights:
+    with ProcessPoolExecutor(WORKERS) as pool:
+        jobs = [pool.submit(redo_fight, db, row[:-2], rows[row[0]], [read_tone(con, i) for i in tone_ids[row[0]]])
+                for row in fights]
+        done = [j.result() for j in jobs]
+    for (*row, clean0, clean1), (new, counted) in zip(fights, done):
         fid, stored = row[0], rows[row[0]]
-        new = redo_fight(db, row, stored, [read_tone(con, i) for i in tone_ids[fid]], count)
+        count.update(counted)
         count["fights"] += 1
         for k, evs in enumerate((stored, new)):
             for e in evs:
@@ -191,7 +198,7 @@ if __name__ == "__main__":
     copy = db.with_name(f"events_before_{dt.date.today()}.sqlite")
     if not dry and copy.exists():
         raise SystemExit(f"{copy} exists already: an earlier run's backup. Move it first.")
-    changes, count = redo(con, db)         # about a second a fight, before the database is locked for writing
+    changes, count = redo(con, db)         # the slow part, before the database is locked for writing
     if not dry and changes:
         print("backed up", backup(con, copy), "events")
         with con:                          # all of it or none of it

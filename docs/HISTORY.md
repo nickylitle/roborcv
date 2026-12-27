@@ -1079,6 +1079,36 @@ Where both robots are measured before and after (183 hits), their impulses oppos
 | 12 lb | 20, 114, 530 | 22, 110, 449 |
 | 30 lb | 39, 303, 1570 | 40, 310, 1590 |
 
+## Clocks, sizes and events (26 December 2026)
+
+The rest of the sweep's bugs that touch the data. Only the events could be corrected without video.
+
+- **Clocks.** The search for a camera's lag stopped at 2.5 s, and some cameras run 2.6 to 3.4 s apart: four fights
+  were stored at the limit. It now goes to 4 s, and a best match at the end counts as not found. On 295 stored
+  two-camera fights 273 keep their lag. A camera with no clock is now left out: 16 stored fights, and 141 low
+  cameras, were used as if their clock were right. The wider search loses two good clocks (nhrl_apr26_3lb W-1,
+  nhrl_may26pro_12lb EX-217845360a594244).
+- **Refined cameras** had an impossible covariance in 283 of 288 cases, which gave a scale uncertainty of
+  1.6% (median). It is 0.5% now, near the 0.7% estimated from the floor grid.
+- **Reading floor edges between pixels** was tried and taken out: better on drawn floors (0.60 to 0.44 mm),
+  but on real frames a Cage 6 camera moved 13 mm and fitted worse.
+- **Sizes.** Learning a far bigger robot raised the size limit for both robots, so the smaller one's track could
+  take the bigger one or the house bot. Each robot's own size before the first contact now bounds it, in the 4K
+  windows too. Replayed on stored sizes, not on video: the real big robots lose no clean frames.
+- **Events.** One weapon heard as two tones, and one fire flickering, had counted as several votes. Names in
+  marked moments and commentary, "can't spin up" and a parked house bot were misread. `scripts/redo_events.py`
+  rebuilds stored events, and only where the old code gives back what is stored. Events of 0.5 or more:
+
+| | before | after |
+|---|---|---|
+| weapon down | 340 | 85 |
+| fire | 4,314 | 3,591 |
+| immobile | 695 | 695 (121 go, 121 new) |
+| unstick | 2,117 | 2,087 |
+| knockout | 626 | 624 |
+
+Weapon down now needs a second source beside the sound, so 85 is a low count, not the true number.
+
 ## Gold set
 
 `gold/larg_supernova/`: 520 blind labels and a hand-checked overhead track for Larg v Supernova, with
