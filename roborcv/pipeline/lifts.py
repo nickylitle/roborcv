@@ -65,7 +65,7 @@ def high_lifts(out: "FightResult", min_rise_m: float = 0.10, max_miss_m: float =
 def flag_launches(out: "FightResult", min_p: float = 0.5, pad_s: float = 1.0, loose_s: float = 3.0) -> None:
     """A robot thrown into the air moves out of the floor plane, so a floor-plane fit of that hit is
     wrong in an unknown direction. Hits near a launch that the evidence supports are marked invalid
-    (kept and shown, never pooled). Near means within pad_s of a lift the cameras saw, or within loose_s
+    (kept and shown, never pooled), except how high it flew: the low cameras measure that off the floor. Near means within pad_s of a lift the cameras saw, or within loose_s
     of a commentary or AI-moment claim that no seen lift explains (their times are loose). One event can
     gather several throws over 15 s, and the robots are on the floor in between."""
     rec = out.record
@@ -86,4 +86,4 @@ def flag_launches(out: "FightResult", min_p: float = 0.5, pad_s: float = 1.0, lo
                 flown = h["result"].diagnostics.get("flight", {})
                 for slot in ([e.slot] if e.slot is not None else [0, 1]):   # the robot that stayed down still counts
                     if f"slot{slot}" not in flown:                         # its flight was fitted: measured in 3-D
-                        drop_robot(h["result"], slot, why)
+                        drop_robot(h["result"], slot, why, keep=("launch_height", "ke_launch"))

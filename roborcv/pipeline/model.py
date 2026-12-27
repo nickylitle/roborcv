@@ -11,17 +11,28 @@ import numpy as np
 from ..api import FightRecord, Recording
 from ..camera import Calibration, backproject
 from ..events import Event
-from ..hits import ROBOT_RADIUS_M
+from ..hits import ROBOT_RADIUS_M, ROBOT_SIZE_M
 from ..track import TrackResult
 
 log = logging.getLogger("roborcv")
 
 ROBOT_AREA_M2 = {3: 0.04, 12: 0.10, 30: 0.22}
-ROBOT_SIZE_M = {3: (0.22, 0.18), 12: (0.38, 0.30), 30: (0.55, 0.45)}      # typical footprint (L, W)
 # blobs bigger than this are the house bot (Fluffy / Flo footprint ~0.32 m2). The 3 lb house bot (the
 # "BRETT" box) is a tall box: from the low 3 lb overhead its blob reads 0.36 to 0.53 m2 of floor while it
 # drives, against 0.05 to 0.07 m2 for a beetle and about 0.15 m2 for two in contact
 HOUSE_AREA_M2 = {3: 0.20, 12: 0.24, 30: 0.40}
+
+
+
+def robot_size(tr: TrackResult | None, slot: int, wc: int) -> tuple[float, float]:
+    """A robot's (length, width) on the floor (m): the median over its clean frames in this track, or its
+    class's typical size with fewer than 30 of them."""
+    if tr is not None:
+        fp = tr.footprint[:, slot][~tr.missing[:, slot] & ~tr.merged[:, slot]]
+        fp = fp[np.isfinite(fp).all(1)]
+        if len(fp) >= 30:
+            return tuple(float(x) for x in np.median(fp, 0))
+    return ROBOT_SIZE_M[wc]
 
 
 @dataclass

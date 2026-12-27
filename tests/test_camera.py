@@ -238,3 +238,30 @@ def test_a_view_whose_floor_runs_into_the_glass_is_fitted_from_its_usual_mount(t
     assert np.linalg.norm(cal.center - true.center) < 0.15
     far = np.array([[-1.2192, -1.2192, 0], [-1.2192, 1.2192, 0]])   # where the seen edges meet
     assert np.abs(cal.to_image(far) - true.to_image(far)).max() < 4.0
+
+
+def test_bump_check_follows_the_bent_floor_edge():
+    """The lens bends the floor's edges. On a picture this camera really takes, the bump check finds no turn;
+    on one taken after a 1 degree turn, it finds that turn."""
+    from pathlib import Path
+    import cv2
+    from roborcv.camera import Calibration, camera_center, floor_corners, refine_from_edges, rodrigues, rotation_to_rvec
+    path = Path(__file__).parents[1] / "calibrations/nhrl_dec26pro_cage2/Cage-2-Overhead-High.yaml"
+    cal = Calibration.load(path).scaled(640, 360)
+    c = floor_corners(*cal.floor_m)
+
+    def picture(cam):
+        line = np.concatenate([a + np.linspace(0, 1, 100)[:, None] * (b - a) for a, b in zip(c, np.roll(c, -1, 0))])
+        # drawn 8 times bigger and averaged down: fillPoly grows a shape by half a pixel
+        img = np.full((8 * 360, 8 * 640, 3), 40, np.uint8)
+        cv2.fillPoly(img, [np.round((cam.to_image(line) + 0.5) * 8 - 0.5).astype(np.int32)], (170, 170, 170))
+        return cv2.GaussianBlur(cv2.resize(img, (640, 360), interpolation=cv2.INTER_AREA), (3, 3), 0)
+
+    _, still = refine_from_edges(cal, picture(cal))
+    assert still["rotation_deg"] < 0.05 and still["rms_before_px"] < 0.5, still
+    turned = Calibration.load(path).scaled(640, 360)
+    R = rodrigues(np.radians([0.6, 0.8, 0.0])) @ rodrigues(cal.theta[3:6])
+    turned.theta[3:6], turned.theta[6:9] = rotation_to_rvec(R), -R @ camera_center(cal.theta)
+    new, info = refine_from_edges(cal, picture(turned))
+    assert new is not None and abs(info["rotation_deg"] - 1.0) < 0.05, info
+    assert np.abs(new.to_image(c) - turned.to_image(c)).max() < 0.7

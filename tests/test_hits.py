@@ -224,3 +224,40 @@ def test_stray_frame_check_keeps_a_fair_last_frame_of_a_scattered_segment():
                      [56.188, 2.80, 1.94], [56.202, 2.88, 1.92], [56.235, 2.83, 1.98], [56.302, 3.55, 2.28]])
     assert not _spikes(larg[:, 0], larg[:, 1:], np.ones(len(larg), bool), t0).any()
     assert np.flatnonzero(_spikes(nova[:, 0], nova[:, 1:], np.ones(len(nova), bool), t0)).tolist() == [7]
+
+
+def test_spin_counts_in_the_total_energy():
+    """The total energy holds the robot's spin; it leaves out a spin this push could not have given (a slipped
+    heading) and says when the spin was not measured."""
+    from roborcv.camera import calibrate
+    from roborcv.hits import ROBOT_SIZE_M, ViewTrack, fit_hit
+    rng = np.random.default_rng(4)
+    cam = synth.standard_cameras(FLOOR, 1280, 720, rng)[0]
+    corners, edges = synth.simulated_clicks(cam, FLOOR, rng)
+    cal = calibrate(cam.name, "sim", cam.width, cam.height, FLOOR, corners, edges, height_prior_m=(1.3, 0.15))
+    t = np.arange(-0.45, 0.45, 1 / 60)
+    good = np.abs(t) > 0.02
+
+    def fit(speed, spin):
+        """Robot 0 is pushed to `speed` (m/s) and spun to `spin` (rad/s, None: no heading); robot 1 stands still."""
+        views = []
+        for x0, v, w in ((-0.3, speed, spin), (0.3, 0.0, None)):
+            xy = np.c_[x0 + np.where(t > 0, v * t, 0.0), np.zeros_like(t)]
+            uv = cal.to_image(np.c_[xy, np.full(t.size, 0.045)]) + rng.normal(0, 0.3, (t.size, 2))
+            th = None if w is None else np.where(t > 0, w * t, 0.0) + rng.normal(0, 0.02, t.size)
+            views.append([ViewTrack(cam.name, cal, t, uv, good.copy(), sync_sd_s=0.002, px_sd=1.0, theta=th)])
+        return fit_hit(views, 0.0, (-0.02, 0.02), 3, FLOOR, 0.0127, n_draws=1000, rng=rng).quantities
+
+    q = fit(-2.0, 15.0)
+    m, (L, W) = 1.36 * 0.985, ROBOT_SIZE_M[3]
+    s = q["slot0.ke_rot_delivered"].summary()
+    assert s["p5"] <= 0.5 * m * (L * L + W * W) / 12 * 15.0 ** 2 <= s["p95"]
+    np.testing.assert_allclose(q["slot0.ke_total_delivered"].samples,
+                               q["slot0.ke_trans_delivered"].samples + q["slot0.ke_rot_delivered"].samples)
+    assert "+ yaw" in q["slot0.ke_total_delivered"].notes
+    for speed, spin, why in ((-0.8, 60.0, "more spin than"), (-2.0, None, "spin not measured"), (-2.0, 0.0, "not resolved")):
+        q = fit(speed, spin)
+        np.testing.assert_array_equal(q["slot0.ke_total_delivered"].samples, q["slot0.ke_trans_delivered"].samples)
+        assert why in q["slot0.ke_total_delivered"].notes
+        if spin == 60.0:
+            assert q["slot0.ke_rot_delivered"].notes.startswith("not valid")

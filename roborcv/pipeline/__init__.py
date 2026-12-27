@@ -21,7 +21,7 @@ Files:
 """
 # Every name other code uses, so `from roborcv.pipeline import X` works wherever X lives.
 from .model import (log, ROBOT_AREA_M2, ROBOT_SIZE_M, HOUSE_AREA_M2, CameraSource, FightResult, FightRun, KNOCK_S, steady,
-                    floor_track, floor_xy, start_positions, P_NAMES, identity_risk, ANCHOR_PREFERENCE, reference_track)
+                    floor_track, floor_xy, robot_size, start_positions, P_NAMES, identity_risk, ANCHOR_PREFERENCE, reference_track)
 from .parallel import pool_size, run_parallel
 from .knocks import keyframe_samples, block_backgrounds, Stabilizer, _jumps, stabilize, check_bump
 from .tracking import track_camera, NO_PICTURE, LEARN_N

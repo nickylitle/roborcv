@@ -24,7 +24,7 @@ def test_hits_fitted_in_other_processes_match_a_direct_fit():
         uv = cal.to_image(np.c_[p, np.full(t.size, 0.04)]) + rng.normal(0, 0.3, (t.size, 2))
         views.append([ViewTrack(cam.name, cal, t, uv, np.abs(t) > 0.02, sync_sd_s=0.002, px_sd=1.0)])
     job = lambda seed: (views, 0.0, (-0.02, 0.02), 3, FLOOR, 0.0127, None, [0.08, 0.08], [np.nan, np.nan],
-                        [None, None], 400, seed, None, None)
+                        [None, None], 400, seed, None, None, None)
     there = run_parallel(_fit_job, [job((1, 0)), job((1, 1))])
     here = _fit_job(*job((1, 0)))
     q = lambda r: r[0].quantities["slot0.dv"].summary()
@@ -174,13 +174,14 @@ def test_launch_near_hit_drops_the_airborne_robot_only():
 
     def hit(t_):
         r = HitResult(t_hit=t_, gap=(t_ - 0.01, t_ + 0.01), diagnostics={"flags": [], "valid": True})
-        r.quantities = {k: Quantity(k, "m/s", np.ones(4)) for k in ("slot0.dv", "slot1.dv", "momentum_ratio")}
+        r.quantities = {k: Quantity(k, "m/s", np.ones(4)) for k in ("slot0.dv", "slot0.launch_height", "slot1.dv", "momentum_ratio")}
         return dict(t=t_, result=r)
     near, far = hit(52.7), hit(20.0)
     flag_launches(SimpleNamespace(record=rec, hits=[near, far], events=[Event("launch", 0, 52.4, 57.8, 0.6, [])]))
     d, q = near["result"].diagnostics, near["result"].quantities
     assert d["valid"] and d["dropped_slots"] == [0] and "launch of A" in d["flags"][0]
     assert q["slot0.dv"].notes.startswith(NOT_VALID_NOTE) and q["momentum_ratio"].notes.startswith(NOT_VALID_NOTE)
+    assert q["slot0.launch_height"].notes == ""             # the low cameras measured it off the floor
     assert q["slot1.dv"].notes == "" and far["result"].diagnostics["flags"] == []
     unknown = hit(52.7)
     flag_launches(SimpleNamespace(record=rec, hits=[unknown], events=[Event("launch", None, 52.4, 57.8, 0.6, [])]))

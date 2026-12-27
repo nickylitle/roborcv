@@ -7,7 +7,7 @@ import numpy as np
 from ..camera import backproject
 from ..hits import ROBOT_RADIUS_M, ViewTrack, _metres_per_px
 from .checks import label_flips
-from .model import ROBOT_SIZE_M, FightResult, floor_track
+from .model import FightResult, floor_track, robot_size
 
 
 def _contact_prep(views, wins: list[dict], swaps, out: "FightResult", wc: int, z: float):
@@ -45,14 +45,9 @@ def _contact_prep(views, wins: list[dict], swaps, out: "FightResult", wc: int, z
         before = np.flatnonzero(g & (v.t < t_first))
         j = before[-1] if before.size else int(np.flatnonzero(g)[np.argmin(np.abs(v.t[g] - t_first))])
         xy0 = backproject(v.calib.theta, v.uv[j][None], z, v.calib.cx, v.calib.cy)[0, :2]
-        L, W = ROBOT_SIZE_M[wc][:2]
-        if tr_ref is not None:
-            fp = tr_ref.footprint[:, s][~tr_ref.missing[:, s] & ~tr_ref.merged[:, s]]
-            fp = fp[np.isfinite(fp).all(1)]
-            if len(fp) >= 30:
-                L, W = np.median(fp, 0)
+        L, W = robot_size(tr_ref, s, wc)
         h = out.heights[s] if out.heights is not None and np.isfinite(out.heights[s]) else 2 * z   # no low camera calibrated or recording
-        priors.append(RobotPrior(float(L), float(W), float(h), xy0=xy0, t0=float(v.t[j])))
+        priors.append(RobotPrior(L, W, float(h), xy0=xy0, t0=float(v.t[j])))
     return vws, tuple(priors), ref, tr_ref
 
 

@@ -165,7 +165,7 @@ def refine_from_edges(calib: Calibration, img: np.ndarray, n_per_edge: int = 14,
     if (img.shape[1], img.shape[0]) != (calib.width, calib.height):
         raise ValueError("image size must match the calibration")
     L, W = calib.floor_m
-    pts_img, pts_world_a, pts_world_b = [], [], []
+    pts_img, pts_world, along = [], [], []
     rz = rodrigues(calib.theta[3:6])[2]
     for a, b in floor_edges(L - 2 * inset_m, W - 2 * inset_m):
         s = np.linspace(0.06, 0.94, n_per_edge)
@@ -186,15 +186,15 @@ def refine_from_edges(calib: Calibration, img: np.ndarray, n_per_edge: int = 14,
                                  search_px=search_px, margin=0.5)
             if len(q):
                 pts_img.append(q[0])
-                pts_world_a.append(a)
-                pts_world_b.append(b)
+                pts_world.append(X[k])
+                along.append((b - a) / np.linalg.norm(b - a) * 0.01)
     info = dict(n_points=len(pts_img))
     if len(pts_img) < 12:
         info["reason"] = "too few boundary points visible"
         return None, info
     P = np.array(pts_img)
-    A = np.array(pts_world_a)
-    B = np.array(pts_world_b)
+    A = np.array(pts_world)
+    B = A + np.array(along)
     th0 = calib.theta.copy()
     C0 = camera_center(th0)
     R0 = rodrigues(th0[3:6])
@@ -204,14 +204,12 @@ def refine_from_edges(calib: Calibration, img: np.ndarray, n_per_edge: int = 14,
         th = th0.copy()
         th[3:6] = rotation_to_rvec(R)
         th[6:9] = -R @ C0
-        # distance (px) from each snapped point to the projected world edge
-        out = []
-        for i in range(len(P)):
-            seg = project(th, np.array([A[i], B[i]]), calib.cx, calib.cy)
-            d = seg[1] - seg[0]
-            n = np.array([-d[1], d[0]]) / (np.linalg.norm(d) + 1e-12)
-            out.append((P[i] - seg[0]) @ n)
-        return np.array(out)
+        # distance (px) from each snapped point to the projected edge, across the edge's direction right there:
+        # the lens bends the edge, so a straight line between its corners would miss it
+        a = project(th, A, calib.cx, calib.cy)
+        d = project(th, B, calib.cx, calib.cy) - a
+        n = np.c_[-d[:, 1], d[:, 0]] / (np.linalg.norm(d, axis=1, keepdims=True) + 1e-12)
+        return ((P - a) * n).sum(1)
 
     def trimmed_rms(r):
         # the best-fitting 80% of points: a robot, debris or the house bot against the skirt snaps a few

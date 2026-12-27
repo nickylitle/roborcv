@@ -14,6 +14,7 @@ MIN_SPAN_S = 0.025        # a segment's frames must span more than one frame tim
 UNRESOLVED_NOTE = "unresolved: consistent with no change, read p95 as an upper limit"
 NOT_VALID_NOTE = "not valid"
 ROBOT_RADIUS_M = {3: 0.13, 12: 0.21, 30: 0.30}    # half a typical robot's length, by weight class
+ROBOT_SIZE_M = {3: (0.22, 0.18), 12: (0.38, 0.30), 30: (0.55, 0.45)}   # typical footprint (L, W)
 WALL_INSET_M = 0.15     # the kick plate and rail stand inside the floor edge: on Larg v Supernova's overhead
                         # robot centres stop 0.34 to 0.37 m from the side walls' floor edge
 G = 9.81
@@ -22,12 +23,13 @@ RISE_MIN_M = 0.25       # an arc seen only rising must reach this high (and 4 no
 RISE_MIN_S = 0.05       # ... over at least this long (3 frames at 60 fps)
 
 
-def drop_robot(res: HitResult, slot: int, why: str) -> None:
+def drop_robot(res: HitResult, slot: int, why: str, keep: tuple[str, ...] = ()) -> None:
     """One robot's numbers in a hit cannot be trusted (it flew, or its track broke), the other's can: that
     robot's quantities and the pair's are marked not valid (kept and shown, never pooled) and the other
-    robot's stand. With both robots dropped the hit is not valid."""
+    robot's stand. keep: that robot's numbers that do not depend on what went wrong. With both robots dropped
+    the hit is not valid."""
     for name, q in res.quantities.items():
-        if name.startswith(f"slot{slot}.") or not name.startswith("slot"):
+        if (name.startswith(f"slot{slot}.") and name.split(".")[1] not in keep) or not name.startswith("slot"):
             if NOT_VALID_NOTE not in q.notes:
                 q.notes = (f"{NOT_VALID_NOTE}: {why}; " + q.notes).strip("; ")
     d = res.diagnostics

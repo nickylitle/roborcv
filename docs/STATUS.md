@@ -144,6 +144,9 @@ and 3 lb Cage 2 at mar25, may25 and june25.
 
 - Fights processed before 0.2.0 keep too narrow intervals until reprocessed (`fights.roborcv_version`).
 - Spin change covers only 0.60 and 0.80 of synthetic truths (10 trials). Cause unknown.
+- **715 fights hold a camera turned by the old bump check** (fixed 26 December 2026), some of them wrongly, by up
+  to 51 mm on the floor. Only processing them again corrects their positions (7 to 15 minutes each).
+- The public data still has total energies without spin, until the next publish.
 
 ### 16. 3 lb bite depth
 

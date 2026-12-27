@@ -9,8 +9,8 @@ import numpy as np
 from ..camera import backproject
 from ..uncertainty import Quantity, fuse
 from .flight import flight_z
-from .model import (G, HitResult, MIN_SPAN_S, ROBOT_RADIUS_M, UNRESOLVED_NOTE, V_PLAUSIBLE_MPS, ViewTrack,
-                    WALL_INSET_M, YAW_RATE_SYS, _metres_per_px, drop_robot, is_resolved)
+from .model import (G, HitResult, MIN_SPAN_S, NOT_VALID_NOTE, ROBOT_RADIUS_M, ROBOT_SIZE_M, UNRESOLVED_NOTE,
+                    V_PLAUSIBLE_MPS, ViewTrack, WALL_INSET_M, YAW_RATE_SYS, _metres_per_px, drop_robot, is_resolved)
 from .segments import (ACCEL_DRIFT, _combine_views, _free_runs, _robot_samples, _segment_fit, _spikes,
                        _velocity_draws, _yaw_rate, consistent_views)
 
@@ -166,6 +166,31 @@ def _draw_spin(vs: list[ViewTrack], runs: dict, w: _Window, lim: float, rng: np.
     return rng.normal(mu0, s0, D), rng.normal(mu1, s1, D)
 
 
+def total_energy_note(thrown: bool, no_spin: str) -> str:
+    """What a hit's total energy holds. no_spin: why its spin is left out, or ""."""
+    note = "translation (launch included)" if thrown else "horizontal translation"
+    note += f"; without spin energy: {no_spin}" if no_spin else " + yaw"
+    return note if thrown else note + "; launch energy not included"
+
+
+def spin_energy(dw: np.ndarray, m: np.ndarray, k: np.ndarray, impulse: np.ndarray,
+                size: tuple[float, float]) -> tuple[np.ndarray, np.ndarray, str]:
+    """Energy (J) and angular momentum (N m s) of a change in spin dw (rad/s), one per draw, for a robot of mass m
+    (kg), size (length, width) (m) and inertia factor k. Also returns why it cannot be counted in the hit's total
+    energy, or "" when it can. The impulse (N s) turns the robot by its lever arm, at most the distance to a
+    corner: more spin than that did not come from this hit, or the heading slipped."""
+    L, W = size
+    I = k * m * (L ** 2 + W ** 2) / 12.0
+    dL = I * dw
+    if not is_resolved(dw[:, None]):
+        why = "spin change not resolved"
+    elif np.nanmedian(np.abs(dL)) > np.nanpercentile(impulse, 95) * np.hypot(L, W) / 2:
+        why = "more spin than an impulse this size can give"
+    else:
+        why = ""
+    return 0.5 * I * dw ** 2, dL, why
+
+
 def _add_quantities(res: HitResult, robot: list[dict], vel: dict, flights, launch, rng: np.random.Generator) -> None:
     """Each robot's speeds, velocity change, impulse, energies and spin change, from its drawn velocities."""
     D = len(robot[0]["m"])
@@ -200,25 +225,20 @@ def _add_quantities(res: HitResult, robot: list[dict], vel: dict, flights, launc
             for k in ("dv", "impulse", "speed_post"):
                 q[f"{tag}.{k}"].notes = note
         if np.isfinite(v["wpre"]).any():
-            fp = r.get("footprint")
-            L, W = fp if fp is not None else (np.nan, np.nan)
             q[f"{tag}.yaw_rate_post"] = Quantity(f"{tag}.yaw_rate_post", "rad/s", v["wpost"])
             q[f"{tag}.d_yaw_rate"] = Quantity(f"{tag}.d_yaw_rate", "rad/s", v["wpost"] - v["wpre"])
-            if np.isfinite(L) and np.isfinite(W):
-                I = r["k"] * m * (L ** 2 + W ** 2) / 12.0
-                ke_r = 0.5 * I * (v["wpost"] - v["wpre"]) ** 2
-                q[f"{tag}.d_ang_mom"] = Quantity(f"{tag}.d_ang_mom", "N m s", I * (v["wpost"] - v["wpre"]),
-                                                 notes="yaw angular momentum change, + counter-clockwise from above; "
-                                                       "yaw inertia from a wide prior")
-                q[f"{tag}.ke_rot_delivered"] = Quantity(f"{tag}.ke_rot_delivered", "J", ke_r,
-                                                        notes="yaw inertia from a wide prior")
-        if f"{tag}.ke_rot_delivered" in q:
-            tot = ke_t + np.nan_to_num(q[f"{tag}.ke_rot_delivered"].samples, nan=0.0)
+            ke_r, dL, no_spin = spin_energy(v["wpost"] - v["wpre"], m, r["k"], q[f"{tag}.impulse"].samples, r["size"])
+            bad = f"{NOT_VALID_NOTE}: {no_spin}; " if no_spin.startswith("more") else ""
+            q[f"{tag}.d_ang_mom"] = Quantity(f"{tag}.d_ang_mom", "N m s", dL,
+                                             notes=bad + "yaw angular momentum change, + counter-clockwise from above; "
+                                                         "yaw inertia from a wide prior")
+            q[f"{tag}.ke_rot_delivered"] = Quantity(f"{tag}.ke_rot_delivered", "J", ke_r,
+                                                    notes=bad + "yaw inertia from a wide prior")
         else:
-            tot = ke_t
-        q[f"{tag}.ke_total_delivered"] = Quantity(f"{tag}.ke_total_delivered", "J", tot,
-                                                  notes="translation (launch included) + yaw" if fl is not None
-                                                  else "horizontal translation + yaw; launch energy not included")
+            ke_r, no_spin = 0.0, "spin not measured"
+        q[f"{tag}.ke_total_delivered"] = Quantity(
+            f"{tag}.ke_total_delivered", "J", ke_t if no_spin else ke_t + np.nan_to_num(ke_r, nan=0.0),
+            notes=total_energy_note(fl is not None, no_spin))
     # a launch: the energy that went into lifting the robot, m g h at the top of its flight (the
     # vertical part of the launch; a lower bound if it left the low cameras' view)
     for slot in range(2):
@@ -255,7 +275,7 @@ def _judge(res: HitResult, robot: list[dict], vel: dict, flights, views, hi: flo
                 if key in q:
                     q[key].notes = (UNRESOLVED_NOTE + "; " + q[key].notes).strip("; ")
         if np.isfinite(v["wpre"]).any() and not is_resolved((v["wpost"] - v["wpre"])[:, None]):
-            for k in ("d_yaw_rate", "ke_rot_delivered"):
+            for k in ("d_yaw_rate", "d_ang_mom", "ke_rot_delivered"):
                 key = f"slot{slot}.{k}"
                 if key in q:
                     q[key].notes = (UNRESOLVED_NOTE + "; " + q[key].notes).strip("; ")
@@ -298,7 +318,8 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
             heights: Sequence[float] | None = None, launch: Sequence[float] | None = None,
             flights: Sequence[dict | None] | None = None,
             max_contact_s: float = 0.35, min_side_s: float = 0.1,
-            t_impact: tuple[float, float] | None = None) -> HitResult:
+            t_impact: tuple[float, float] | None = None,
+            sizes: Sequence[tuple[float, float]] | None = None) -> HitResult:
     """Fit one hit for both robots.
 
     views[slot] is the list of ViewTrack for that robot (one per camera).
@@ -315,6 +336,8 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
     segment ends when it lands, and its launch speed is the vertical part of its velocity change.
     t_impact: (mean, sd) of the impact time on the fight clock from another source (the audio click).
     The impact is then drawn from that normal, kept inside the gap, instead of evenly over the gap.
+    sizes[slot]: each robot's (length, width) on the floor (m), for its spin energy; the class's typical
+    size by default.
     """
     rng = rng or np.random.default_rng()
     D = n_draws
@@ -339,7 +362,7 @@ def fit_hit(views: Sequence[Sequence[ViewTrack]], t_hit: float, gap: tuple[float
         m, h, k = _robot_samples(weight_class, specs[slot] if specs else None, D, rng)
         if heights is not None and np.isfinite(heights[slot]):
             h = np.clip(rng.normal(heights[slot] / 2, 0.015, D), 0.01, None)   # blob centroid ~ mid-height
-        robot.append(dict(m=m, h=h, k=k))
+        robot.append(dict(m=m, h=h, k=k, size=sizes[slot] if sizes is not None else ROBOT_SIZE_M[weight_class]))
 
     # per-camera systematic draws, shared between the two robots seen by the same camera
     cams = sorted({v.camera for vs in views for v in vs})

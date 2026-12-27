@@ -117,9 +117,9 @@ q was measured by restricted likelihood on 2,900 free-motion segments of about 9
 | `dv_victim`, `dv_attacker` | m/s | horizontal vector and magnitude |
 | `impulse` | N s | `m dv`, both robots |
 | `ke_trans_delivered` | J | `0.5 m |dv|^2`: energy the hit gave the robot's motion in its own pre-hit frame (frame-independent, never negative; the ground-frame KE change is neither) |
-| `ke_rot_delivered` | J | `0.5 I (d_yaw_rate)^2`, yaw inertia from a wide prior |
+| `ke_rot_delivered` | J | `0.5 I (d_yaw_rate)^2`, `I = k m (L^2 + W^2) / 12` with the robot's measured length and width and a wide prior on `k`. Not valid when it needs more angular momentum than the impulse at a corner could give (the heading slipped) |
 | `ke_launch` | J | vertical, from airtime `T`: `m g^2 T^2 / 8` (when the robot leaves the floor) |
-| `ke_total_delivered` | J | sum of the above |
+| `ke_total_delivered` | J | `ke_trans_delivered`, plus `ke_rot_delivered` when the spin change is resolved and valid. `ke_launch` is in it only when the flight was fitted (then it is part of the translation) |
 | `momentum_ratio` | - | `m_A dv_A / m_B dv_B`, expected near 1 |
 | `weapon_rpm_before/after` | rpm | from audio, when a tone is tracked |
 | `weapon_energy_drop` | J | only if the robot's weapon MOI is given in `robots.yaml` |

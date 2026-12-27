@@ -12,7 +12,7 @@ from ..track import TrackResult
 from ..witness import bottom_heights, launches
 from .heard import _weapon_analysis, distrust_heard_shove, heard_candidates
 from .lifts import FLIGHT_SURE_M
-from .model import P_NAMES, FightRun, floor_track, floor_xy, identity_risk, reference_track, steady
+from .model import P_NAMES, FightRun, floor_track, floor_xy, identity_risk, reference_track, robot_size, steady
 from .parallel import pool_size, run_parallel
 from .through import _contact_prep, impact_window, through_contact, touch_time
 from .windows import _fine_job, sync_windows, window_jobs
@@ -187,7 +187,7 @@ def _impact_clicks(run: FightRun, ready: list[tuple]) -> list:
 
 
 def _fit_job(views, t_hit: float, gap, wc: int, floor_m, floor_sd_m: float, specs, heights, launch, bottoms,
-             n_draws: int, seed, prefer, t_impact):
+             n_draws: int, seed, prefer, t_impact, sizes):
     """One hit's physics, in its own process: the flight arcs of a robot thrown into the air (from the low
     cameras' bottom heights, started at the click when there is one), then the hit fit. A throw the lift
     detector missed counts when the arc is clear: a high one seen by two cameras."""
@@ -201,7 +201,7 @@ def _fit_job(views, t_hit: float, gap, wc: int, floor_m, floor_sd_m: float, spec
                                                                  and fl_["n_cams"] >= 2)):
                 flights[sl_] = fl_
     hr = fit_hit(views, t_hit, gap, wc, floor_m, floor_sd_m, specs=specs, heights=heights, launch=launch,
-                 flights=flights, n_draws=n_draws, rng=rng, prefer=prefer, t_impact=t_impact)
+                 flights=flights, n_draws=n_draws, rng=rng, prefer=prefer, t_impact=t_impact, sizes=sizes)
     return hr, flights
 
 
@@ -212,13 +212,14 @@ def _fit_hits(run: FightRun, ref: TrackResult, ready: list[tuple], clicks: list)
     # every hit fitted in its own process, each with its own random draws (seeded from the fight's seed
     # and the hit's number, so a rerun gives the same numbers)
     jobs = []
+    sizes = [robot_size(out.tracks.get(out.anchor), sl_, wc) for sl_ in range(2)]
     for i, ((c, views, gap, touch, contact_s, launch), click) in enumerate(zip(ready, clicks)):
         timed = click is not None and click.confident
         heights = [bottom_heights(list(out.witnesses.values()), sl_, gap[0] - 0.5, gap[1] + 1.5)
                    if out.witnesses else None for sl_ in range(2)]
         jobs.append((views, c["t"], gap, wc, floor_m, cage["floor_sd_m"], specs, out.heights, launch, heights,
                      s.n_draws, (s.seed, i), out.anchor, (click.t, click.sd) if timed else
-                     touch_time(gap, touch) if touch else None))
+                     touch_time(gap, touch) if touch else None, sizes))
     fits = run_parallel(_fit_job, jobs)
     for (c, views, gap, touch, contact_s, launch), click, fit in zip(ready, clicks, fits):
         if isinstance(fit, Exception):

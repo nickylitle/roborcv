@@ -86,7 +86,9 @@ Quantity names:
 | `impulse` | N s | momentum change |
 | `speed_pre`, `speed_post` | m/s | floor speed before and after |
 | `ke_trans_delivered` | J | translational kinetic energy change |
-| `ke_total_delivered` | J | translation plus spin energy change (spin inertia from a wide prior) |
+| `ke_rot_delivered` | J | spin energy change, 1/2 I (spin change)^2 (I from the robot's measured size and a wide prior) |
+| `d_ang_mom` | N m s | spin momentum change, + counter-clockwise from above |
+| `ke_total_delivered` | J | translation plus spin energy change. `notes` says when the spin is left out: not measured, not resolved, or more than that impulse could give |
 | `ke_launch` | J | energy that lifted a launched robot (m g h at the top) |
 | `launch_height` | m | peak height of a launch |
 | `d_yaw_rate`, `yaw_rate_post` | rad/s | spin change and spin after |

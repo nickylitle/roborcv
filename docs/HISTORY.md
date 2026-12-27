@@ -1033,6 +1033,23 @@ too narrow intervals in the database and the public data until reprocessed; `fig
 tells them apart. Spin change on synthetic fights covers only 0.60 and 0.80 of truths (10 trials, the
 same on main before the fix): an open gap, not caused by the drift term.
 
+## Spin energy, launch heights and the bump check (26 December 2026)
+
+Three bugs that the function sweep (`scripts/sweep.ps1`) found:
+
+- **The total hit energy never held any spin.** `fit_hit` never got the robots' sizes, so `ke_rot_delivered`
+  was never made and `ke_total_delivered` was translation only. The size now comes from the reference
+  track. An unresolved spin stays out of the total (its noise only adds), and so does one that needs more
+  angular momentum than the impulse at a corner could give.
+- **A launch marked its own height not valid** (`launch_height`, `ke_launch`), though the low cameras
+  measure it off the floor. More than half of the stored heights were lost to this.
+- **The bump check compared the floor's edges with straight lines**, while the lens bends them. On perfect
+  pictures 20 of 111 high cameras got a false turn, moving the floor by up to 51 mm. It now measures against
+  the edge's own direction at each point: 0 of 111.
+
+`scripts/redo_spin_energy.py` corrects the first two in a stored database without video. The third needs the
+fight processed again: 715 stored fights hold a camera that this check turned, some of them rightly.
+
 ## Gold set
 
 `gold/larg_supernova/`: 520 blind labels and a hand-checked overhead track for Larg v Supernova, with
