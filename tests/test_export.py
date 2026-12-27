@@ -26,3 +26,20 @@ def test_hit_windows_are_saved_for_later_checks(tmp_path):
     z = np.load(tmp_path / "w2.npz")
     assert np.allclose(z["contact@20.219.span"], [20.219, 20.253]) and z["contact@20.219.xy"].shape == (5, 2, 2)
     assert sorted(k for k in z.files if k.endswith(".gap")) == ["13.534.gap"]
+
+
+def test_export_takes_only_its_own_fights_figures(tmp_path):
+    """W-1 must not collect W-11's figures."""
+    from roborcv import config, store
+    from roborcv.export import export_fight
+    s = config.Settings(data_dir=tmp_path / "data")
+    s.ensure_dirs()
+    con = store.connect(s.db_path)
+    con.execute("INSERT INTO fights (fight_id, cameras_used, notes) VALUES ('t/W-1', '[]', '[]')")
+    con.commit(); con.close()
+    figs = s.data_dir / "figures"
+    figs.mkdir(exist_ok=True)
+    for n in ("t__W-1_tones.png", "t__W-1__Overhead_sheet.jpg", "t__W-11_tones.png"):
+        (figs / n).write_text("x")
+    export_fight(s, "t", "W-1", tmp_path / "out")
+    assert {f.name for f in (tmp_path / "out").glob("t__*")} == {"t__W-1_tones.png", "t__W-1__Overhead_sheet.jpg"}

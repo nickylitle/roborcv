@@ -51,3 +51,18 @@ def test_design_numbers_filter_censor_and_slot_weapon_failures(tmp_path):
 def test_database_is_in_wal_mode(tmp_path):
     con = store.connect(tmp_path / "r.sqlite")
     assert con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+
+
+def test_an_interval_end_among_the_limits_is_not_a_measured_value(tmp_path):
+    """In over 5% of the resamples most hits are limits, so the low end of the median is below them."""
+    d = design.design_numbers(_db(tmp_path / "r.sqlite"), 3, family=lambda n: ("x", "x"))
+    est, lo, hi = d["impulse_per_hit"]["p50"]
+    assert est == 5.0 and np.isnan(lo) and np.isfinite(hi)
+    assert "p50 5 [below the limits, " in design.format_numbers(d)
+
+
+def test_usable_hits_filter_by_class_and_robot(tmp_path):
+    con = _db(tmp_path / "r.sqlite")
+    con.execute("UPDATE fights SET slot0_clean='cutter', slot1_clean=CASE fight_id WHEN 't/W-1' THEN 'vertbot' ELSE 'wedgy' END")
+    assert len(design.usable_hits(con, "impulse", 3)) == 4 and len(design.usable_hits(con, "impulse", 12)) == 0
+    assert design.usable_hits(con, "impulse", robot="cutter").tolist() == [[1.5, 1.0], [5.0, 0.0]]   # a limit is its p95

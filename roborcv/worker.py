@@ -86,7 +86,8 @@ def run_job(job: dict, root: Path, repo: Path, pull_log: str, timeout_s: int, wo
     with open(logf, "w", encoding="utf-8") as fh:            # written live, so progress is visible
         fh.write("\n".join(log) + "\n$ " + " ".join(cmd) + "\n")
         fh.flush()
-        env = dict(os.environ, **({"ROBORCV_WORKERS": str(workers)} if workers else {}))
+        # UTF-8 output: robot names hold letters that Windows' own encoding cannot print
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", **({"ROBORCV_WORKERS": str(workers)} if workers else {}))
         win = os.name == "nt"
         # Below-normal priority (inherited by the camera processes): the fights use every idle core, and
         # whatever the computer's owner is doing gets a core as soon as it asks.

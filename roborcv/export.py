@@ -80,7 +80,7 @@ def export_fight(s, tournament: str, game: str, out: Path, res=None) -> None:
         np.savez_compressed(out / "samples.npz", **samples)
     for f in [*s.tracks_dir.glob(f"{tournament}__{game}__*.npz"), *s.tracks_dir.glob(f"{tournament}__{game}__*.calib.yaml")]:
         shutil.copy(f, out / f.name)
-    for f in (s.data_dir / "figures").glob(f"{tournament}__{game}*"):
+    for f in (s.data_dir / "figures").glob(f"{tournament}__{game}_*"):
         shutil.copy(f, out / f.name)
     if res is not None:
         from . import report
