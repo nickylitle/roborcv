@@ -53,9 +53,9 @@ def snap_edge_points(img: np.ndarray, p0, p1, n: int = 8, search_px: int = 14, m
     """
     import cv2
     if _GRAD[0] is not img:          # callers snap one point at a time on the same image: blur it once
-        g = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img, (0, 0), 1.2).astype(float)
+        g = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img, (0, 0), 1.2).astype(np.float32)
         _GRAD[:] = [img, g, *np.gradient(g)]
-    _, g, gy, gx = _GRAD
+    gy, gx = _GRAD[2:]
     p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
     d = (p1 - p0) / np.linalg.norm(p1 - p0)
     nrm = np.array([-d[1], d[0]])
@@ -63,10 +63,10 @@ def snap_edge_points(img: np.ndarray, p0, p1, n: int = 8, search_px: int = 14, m
     for s in np.linspace(margin, 1 - margin, n):
         c = p0 + s * (p1 - p0)
         offs = np.arange(-search_px, search_px + 1)
-        pts = c[None] + offs[:, None] * nrm[None]
-        xi = np.clip(np.round(pts[:, 0]).astype(int), 0, g.shape[1] - 1)
-        yi = np.clip(np.round(pts[:, 1]).astype(int), 0, g.shape[0] - 1)
-        mag = np.abs(gx[yi, xi] * nrm[0] + gy[yi, xi] * nrm[1])
+        x, y = (c[None] + offs[:, None] * nrm[None]).astype(np.float32).T
+        # read between the pixels: at the nearest pixel the edge found would move with the mark's fraction
+        sx, sy = (cv2.remap(q, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).ravel() for q in (gx, gy))
+        mag = np.abs(sx * nrm[0] + sy * nrm[1])
         k = int(np.argmax(mag))
         if 0 < k < len(mag) - 1:
             a, b, cc = mag[k - 1], mag[k], mag[k + 1]
@@ -245,6 +245,9 @@ def _point_line_dist(p: np.ndarray, l: dict) -> float:
     return float(abs(v[0] * d[1] - v[1] * d[0]))
 
 
+EDGE_POINTS = 10       # snapped points that make a floor edge count as found
+
+
 def resnap_fit(img: np.ndarray, cal: "Calibration", search_px: int = 10, n_per_edge: int = 28,
                focal_sd: float = 0.12, iters: int = 3,
                height_prior_m: tuple[float, float] | None = None,
@@ -252,10 +255,12 @@ def resnap_fit(img: np.ndarray, cal: "Calibration", search_px: int = 10, n_per_e
     """Refine a calibration against the image: project each floor edge (with lens distortion), snap
     points along it to the real edge, and re-fit everything (focal length, distortion, pose). Makes
     rough marks good enough: the curve of each edge comes from the model, not from the marks.
+    Of the passes, the one that found the most edges is returned (the lowest rms among equals: fewer edges
+    are easier to fit), and info["kept"] is its entry in info["iterations"].
     focal_px: centre of the focal length prior (default: the camera family's)."""
     H, W = img.shape[:2]
     best, info = cal, dict(iterations=[])
-    keep = cal
+    keep, keep_key = cal, None
     L, Wf = cal.floor_m
     for _ in range(iters):
         edge_pts = []
@@ -292,8 +297,9 @@ def resnap_fit(img: np.ndarray, cal: "Calibration", search_px: int = 10, n_per_e
             break
         moved = float(np.nanmax(np.abs(new.to_image(floor_corners(L, Wf)) - init)))
         best = new
-        if keep is cal or new.rms_px < keep.rms_px:
-            keep = new
+        key = (-sum(len(e) >= EDGE_POINTS for e in edge_pts), new.rms_px)
+        if keep_key is None or key < keep_key:
+            keep, keep_key, info["kept"] = new, key, info["iterations"][-1]
         if moved < 0.5:
             break
     return keep, info

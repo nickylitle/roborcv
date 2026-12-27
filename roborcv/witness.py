@@ -130,12 +130,16 @@ def measure(fg: np.ndarray, cal: Calibration, rays: np.ndarray, p: np.ndarray, r
     if n <= 1:
         return None
     # the robot is the piece of foreground that fills most of where its body should be (debris and
-    # people behind the cage wall are other pieces); in the air it has left that place: the largest piece
+    # people behind the cage wall are other pieces); in the air it has left that place, but for specks of
+    # noise: the largest piece
     in_core = np.bincount(lab[core.astype(bool)], minlength=n)
     cnt = np.bincount(lab.ravel(), minlength=n)
     in_core[0] = cnt[0] = 0
-    k = int(np.argmax(in_core)) if in_core.max() > 0 else int(np.argmax(cnt))
-    if cnt[k] < 0.25 * cv2.contourArea(body):
+    least = 0.25 * cv2.contourArea(body)
+    k = int(np.argmax(in_core))
+    if cnt[k] < least:
+        k = int(np.argmax(cnt))
+    if cnt[k] < least:
         return None
     ys, xs = np.nonzero(lab == k)
     xs, ys = xs + X0, ys + Y0
@@ -219,10 +223,11 @@ def scan_lag(samples: list, cal: Calibration, bgs: list, fused, robot_r: float, 
     return (lag, q) if q >= 1.25 and abs(lag) < max_lag_s - 0.15 else (float("nan"), q)
 
 
-def foregrounds(frames, cal: Calibration, bgs: list):
+def foregrounds(frames, cal: Calibration, bgs: list, seen=None):
     """(file time, robot pixels, light gain, frame) for each (file time, BGR frame) of a low camera,
     each against its nearest block background: all of a frame that watch reads, and none of it needs a
-    high camera."""
+    high camera. seen: file time -> pixels a knocked camera saw then (None: all); the black it did not see
+    is no robot."""
     H, W = bgs[0][1].shape[:2]
     floor = np.flatnonzero(cal.floor_mask(H, W, 0.0))[::7]     # a sample of floor pixels for light levels
     bi = 0
@@ -230,7 +235,8 @@ def foregrounds(frames, cal: Calibration, bgs: list):
         while bi + 1 < len(bgs) and abs(bgs[bi + 1][0] - tf) <= abs(bgs[bi][0] - tf):
             bi += 1
         fg, g = _foreground(fr, bgs[bi][1], floor)
-        yield tf, fg, g, fr
+        m = seen(tf) if seen is not None else None
+        yield tf, fg if m is None else fg & m, g, fr
 
 
 def keep_foreground(tf: float, fg: np.ndarray, g: np.ndarray, fr: np.ndarray) -> tuple:

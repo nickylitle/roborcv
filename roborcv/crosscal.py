@@ -48,27 +48,26 @@ def _project(cal: Calibration, X2: np.ndarray, z: float) -> np.ndarray:
 def _refine(cal_o: Calibration, U: np.ndarray, X2: np.ndarray, z: float, thr: float, scale: float) -> Calibration:
     """Pose-only refit of cal_o so the anchor points X2 (n, 2) land on the detections U (n, 2)."""
     X3 = np.c_[X2, np.full(len(X2), z)]
-    free = [3, 4, 5, 6, 7, 8]
-    th0 = cal_o.theta.copy()
+    lens = cal_o.theta[:3]                           # focal length and distortion, kept
+    how = dict(loss="soft_l1", f_scale=3.0 * scale, x_scale="jac")
 
-    def resid(p):
-        th = th0.copy()
-        th[free] = p
+    def resid(th):
         return (project(th, X3, cal_o.cx, cal_o.cy) - U).ravel()
 
-    sol = least_squares(resid, th0[free], loss="soft_l1", f_scale=3.0 * scale, x_scale="jac", max_nfev=200)
-    th = th0.copy()
-    th[free] = sol.x
+    sol = least_squares(lambda p: resid(np.r_[lens, p]), cal_o.theta[3:], max_nfev=200, **how)
+    th = np.r_[lens, sol.x]
     r = np.linalg.norm(sol.fun.reshape(-1, 2), axis=1)
     inl = r < thr
     sigma = float(np.sqrt(np.mean(r[inl] ** 2) / 2)) if inl.any() else float("nan")
     cov = cal_o.cov.copy()
-    J = sol.jac[np.repeat(inl, 2)]
+    J = least_squares(resid, th, max_nfev=1, **how).jac[np.repeat(inl, 2)]      # all nine parameters, at the answer
     if np.isfinite(sigma) and len(J) > 12:
-        cf = np.linalg.pinv(J.T @ J) * sigma ** 2
-        for a, ia in enumerate(free):
-            for b, ib in enumerate(free):
-                cov[ia, ib] = cf[a, b]
+        # the lens is as uncertain as before, and with another lens the pose would have come out elsewhere:
+        # G is how far it moves to keep the points in place
+        Hi = np.linalg.pinv(J[:, 3:].T @ J[:, 3:])
+        G = -Hi @ J[:, 3:].T @ J[:, :3]
+        S = cov[:3, :3]
+        cov = np.block([[S, S @ G.T], [G @ S, Hi * sigma ** 2 + G @ S @ G.T]])
     return Calibration(cal_o.camera, cal_o.cage, cal_o.width, cal_o.height, th, cov, cal_o.floor_m, sigma,
                        int(inl.sum()), cal_o.reference_frame, cal_o.created,
                        (cal_o.notes + " | refined against anchor robot tracks").strip(" |"))
@@ -222,16 +221,20 @@ def keep_mask(tr: TrackResult, status: np.ndarray, reach_s: float = 0.5) -> np.n
     return keep
 
 
-def video_lag(ref: TrackResult, other: TrackResult, max_lag_s: float = 2.5, fps: float = 60.0) -> tuple[float, float]:
+MAX_LAG_S = 4.0       # camera videos of one fight run up to 3.6 s apart (3 lb Cage 2, NE against Overhead)
+
+
+def video_lag(ref: TrackResult, other: TrackResult, max_lag_s: float = MAX_LAG_S, fps: float = 60.0) -> tuple[float, float]:
     """How many seconds later than `ref` the `other` camera's video shows the same moment, from the share
     of the floor that changes in each frame (both cameras see the robots move and the arena lights
-    switch). Camera videos of one fight can be offset by most of a second, and neither the audio nor
+    switch). Camera videos of one fight can be offset by seconds, and neither the audio nor
     the file times say by how much. Changes slower than half a second are filtered out first: the
     lights flash in a rhythm, and on their own they line up at every flash. Returns (lag, how many
-    times the best match beats the best match more than 0.1 s away); lag is nan if none stands out."""
+    times the best match beats the best match more than 0.1 s away); lag is nan if none stands out or
+    the best is at the end of the search (the real one may lie beyond it)."""
     if ref.motion is None or other.motion is None:
         return float("nan"), 0.0
-    t0, t1 = max(ref.t[0], other.t[0]) + max_lag_s, min(ref.t[-1], other.t[-1]) - max_lag_s
+    t0, t1 = max(ref.t[0], other.t[0]) + 2.5, min(ref.t[-1], other.t[-1]) - 2.5
     if t1 - t0 < 15.0:
         return float("nan"), 0.0
     grid = np.arange(t0, t1, 1.0 / fps)
@@ -248,12 +251,10 @@ def video_lag(ref: TrackResult, other: TrackResult, max_lag_s: float = 2.5, fps:
                   for k in range(-n, n + 1)])
     k = int(np.argmax(c))
     ratio = float(c[k] / max(float(c[np.abs(np.arange(-n, n + 1) - (k - n)) > 0.1 * fps].max()), 1e-9))
-    if c[k] < 4.0 / np.sqrt(len(a)) or ratio < 1.5:
+    if c[k] < 4.0 / np.sqrt(len(a)) or ratio < 1.5 or k in (0, len(c) - 1):
         return float("nan"), ratio
-    sub = 0.0
-    if 0 < k < len(c) - 1:
-        den = c[k - 1] - 2 * c[k] + c[k + 1]
-        sub = 0.5 * (c[k - 1] - c[k + 1]) / den if den < 0 else 0.0
+    den = c[k - 1] - 2 * c[k] + c[k + 1]
+    sub = 0.5 * (c[k - 1] - c[k + 1]) / den if den < 0 else 0.0
     # c at shift k-n compares a(t + (k-n)/fps) with b(t): a positive shift means `other` runs ahead
     return -(k - n + sub) / fps, ratio
 
@@ -321,12 +322,13 @@ def window_lag(t_a: np.ndarray, P_a: np.ndarray, ok_a: np.ndarray, t_b: np.ndarr
     return (lag, sd) if sd <= max_sd_s else None
 
 
-def track_lag(ref: TrackResult, other: TrackResult, z: float, max_lag_s: float = 2.5,
+def track_lag(ref: TrackResult, other: TrackResult, z: float, max_lag_s: float = MAX_LAG_S,
               fps: float = 60.0) -> tuple[float, float]:
     """The same lag as video_lag, from where the two cameras put the robots on the floor: a second off,
     they place a driving robot a metre apart. For cameras whose floor motion does not line up. Returns
     (lag, how many times worse the best lag a quarter second away fits); nan if no lag fits clearly
-    (robots that hardly moved, or too few frames with both robots in both cameras)."""
+    (robots that hardly moved, or too few frames with both robots in both cameras) or the best is at the
+    end of the search."""
     cal_r = getattr(ref, "meta", {}).get("calib")
     cal_o = getattr(other, "meta", {}).get("calib")
     if cal_r is None or cal_o is None or getattr(ref, "uv", None) is None or getattr(other, "uv", None) is None:
@@ -356,10 +358,10 @@ def track_lag(ref: TrackResult, other: TrackResult, z: float, max_lag_s: float =
     k = int(np.nanargmin(d))
     far = np.abs(lags - lags[k]) >= 0.25
     q = float(np.nanmin(d[far]) / max(d[k], 1e-6)) if np.isfinite(d[far]).any() else 0.0
-    if d[k] > 0.25 or q < 1.5:
+    if d[k] > 0.25 or q < 1.5 or k in (0, len(d) - 1):
         return float("nan"), q
     sub = 0.0
-    if 0 < k < len(d) - 1 and np.isfinite(d[k - 1:k + 2]).all():
+    if np.isfinite(d[k - 1:k + 2]).all():
         den = d[k - 1] - 2 * d[k] + d[k + 1]
         sub = 0.5 * (d[k - 1] - d[k + 1]) / den if den > 0 else 0.0
     return float(lags[k] + sub / fps), q

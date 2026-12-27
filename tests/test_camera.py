@@ -265,3 +265,41 @@ def test_bump_check_follows_the_bent_floor_edge():
     new, info = refine_from_edges(cal, picture(turned))
     assert new is not None and abs(info["rotation_deg"] - 1.0) < 0.05, info
     assert np.abs(new.to_image(c) - turned.to_image(c)).max() < 0.7
+
+
+def test_holes_are_filled_on_a_floor_that_runs_off_the_image():
+    """Only what the floor encloses is a hole, not the wall on the far side of a floor crossing the picture."""
+    from roborcv.camera import floor_region
+    img = np.full((360, 640, 3), (60, 30, 20), np.uint8)
+    img[100:280] = 150                              # the floor, from the left border to the right
+    img[180:200, 300:340] = (20, 20, 200)           # something standing on it
+    floor = floor_region(img, seed=(100, 220))[0]
+    assert floor[110:270].all() and not floor[:90].any() and not floor[290:].any()
+
+
+def test_snapped_edge_does_not_move_with_the_mark():
+    """The same edge is found wherever between two pixels the mark lies."""
+    from roborcv.camera import snap_edge_points
+    img = np.full((200, 300), 40, np.uint8)
+    img[100:] = 200                                 # the step lies at y = 99.5
+    for y in (97.6, 98.0, 98.3, 101.5):
+        pts = snap_edge_points(img, (50, y), (250, y))
+        assert len(pts) == 8 and np.abs(pts[:, 1] - 99.5).max() < 0.1, (y, pts[:, 1])
+
+
+def test_refit_keeps_the_pass_that_found_more_edges(monkeypatch):
+    """A fit to two edges has the smaller rms because less holds it: a later pass on all four is better."""
+    from roborcv.camera import Calibration, fit, resnap_fit
+    W, H = 1280, 720
+    th = np.array([0.414 * W, -0.045, 0.015, np.pi, 0, 0, 0, 0, 2.3])
+    cal = lambda f, rms: Calibration("Cage-5-Overhead-High", "5", W, H, th + np.r_[f, np.zeros(8)], np.eye(9), FLOOR, rms, 40)
+    snaps, fits = [], [cal(5.0, 0.2), cal(10.0, 0.3), cal(15.0, 0.4)]
+
+    def snap(img, p0, p1, **k):                     # 28 points an edge: the first pass misses edges 2 and 3
+        snaps.append(0)
+        return np.zeros((0, 2)) if 56 < len(snaps) <= 112 else np.array([(p0 + p1) / 2])
+
+    monkeypatch.setattr(fit, "snap_edge_points", snap)
+    monkeypatch.setattr(fit, "calibrate", lambda *a, **k: fits.pop(0))
+    new, info = resnap_fit(np.zeros((H, W, 3), np.uint8), cal(0.0, 1.0))
+    assert new.rms_px == 0.3 and info["kept"] is info["iterations"][1], info
