@@ -160,12 +160,13 @@ def _watch_low(run: FightRun, low: list, preps: list) -> None:
                     out.votes[seg].append(v)
         for _, pr in ready_low:          # the kept foregrounds (about 100 MB a camera) are done with
             pr.pop("kept", None)
-        extra = witness_confirms(out, fused, z_nom)
+    settle_labels(out)
+    if low:                              # after the labels are settled: both are kept per robot
+        extra = witness_confirms(out, fused_floor(out.tracks, ref.camera, z_nom), z_nom)
         out.heights = standing_heights(list(out.witnesses.values()))
         if np.isfinite(out.heights).any():
             out.notes.append("robot heights from the low cameras: " + ", ".join(
                 f"{rec.names[s_]} {out.heights[s_]:.2f} m" for s_ in range(2) if np.isfinite(out.heights[s_])))
-    settle_labels(out)
     # a robot in the air is off the floor plane, so the floor check below disputes and drops it in every
     # camera: find the lifts first (the cameras' rays meeting is their own agreement)
     out.lifts = high_lifts(out)

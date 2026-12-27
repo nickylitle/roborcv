@@ -113,6 +113,10 @@ def settle_labels(out: "FightResult") -> None:
         for ta, tb in swapped:
             m |= (x.t >= ta - 1e-6) & (x.t <= tb + 1e-6)
         x.swap_slots(m) if hasattr(x, "swap_slots") else x.swap(m)
+        # its own colour check said otherwise there: the names are in doubt, whatever it was sure of
+        for d in ((getattr(x, "meta", None) or {}).get("identity") or {}).get("decisions") or []:
+            if "p_wrong" in d and any(d["t0"] <= tb and d["t1"] >= ta for ta, tb in swapped):
+                d["p_wrong"] = max(d["p_wrong"], 0.5)
     out.notes.append(f"{len(swapped)} stretches relabelled in every camera because most cameras saw the robots "
                      f"the other way round")
 

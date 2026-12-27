@@ -211,14 +211,14 @@ def window_jobs(cams: list[str], times: list[float], n_proc: int) -> list[tuple[
 
 
 def _fine_job(src: "CameraSource", coarse: TrackResult, times: list[float], wc: int, window: float,
-              grab: bool = False, starts: dict | None = None, anchor: tuple | None = None) -> dict:
+              grab: bool = False, starts: dict | None = None, anchor: tuple | None = None, z: float = 0.045) -> dict:
     """All 4K hit windows of one camera, in one process (the container and background are reused)."""
     from ..media import close_kept
     out = {}
     try:
         for t in times:
             try:
-                out[t] = fine_views(src, src.recording.url_original, coarse, t, wc, window, grab=grab,
+                out[t] = fine_views(src, src.recording.url_original, coarse, t, wc, window, z=z, grab=grab,
                                     start_fallback=(starts or {}).get(t), anchor=anchor)
             except Exception as e:  # noqa: BLE001
                 out[t] = e

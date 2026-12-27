@@ -24,7 +24,7 @@ def _drift_cov(a: np.ndarray) -> np.ndarray:
     twice-integrated Wiener process, s^3 t^2 / 12 - s^4 t / 24 + s^5 / 120 for s <= t."""
     s = np.minimum(a[..., :, None], a[..., None, :])
     t = np.maximum(a[..., :, None], a[..., None, :])
-    return s ** 3 * t ** 2 / 12 - s ** 4 * t / 24 + s ** 5 / 120
+    return s * s * s * (t * t / 12 - s * t / 24 + s * s / 120)
 
 
 def _segment_fit(tau: np.ndarray, P: np.ndarray, sig: np.ndarray, max_order: int = 2,
@@ -231,12 +231,15 @@ def _yaw_rate(t: np.ndarray, theta: np.ndarray, use: np.ndarray, t_at: np.ndarra
     return d[:, 1] + 2 * d[:, 0] * (t_at - t_at.mean())
 
 
+WALL_CLOSE_M = 0.03     # a robot this much nearer the wall than it was is closing on it; less is position noise
+
+
 def _free_runs(t: np.ndarray, good: np.ndarray, P: np.ndarray, lo: float, hi: float, floor_m, reach: float,
                max_hole: float = 0.1) -> tuple[np.ndarray, np.ndarray]:
     """The frames before and after a contact in which the robot moves freely: the unbroken run of good
     frames next to the contact (a hole longer than max_hole s can hide another contact), ended where
-    the robot meets a wall (its centre within reach of a wall it is closing on): it bounces there, and
-    a fit across the bounce would mix the wall's push into the hit's."""
+    the robot meets a wall (its centre within reach of a wall and WALL_CLOSE_M nearer it than it has been):
+    it bounces there, and a fit across the bounce would mix the wall's push into the hit's."""
     half = np.asarray(floor_m, float) / 2
     runs = []
     for after in (False, True):
@@ -247,7 +250,7 @@ def _free_runs(t: np.ndarray, good: np.ndarray, P: np.ndarray, lo: float, hi: fl
             i = i[: stop[0] + 1] if stop.size else i
         if i.size > 1:
             d = (half - np.abs(P[i])).min(1)       # distance to the nearest wall
-            wall = (d < reach) & np.r_[False, np.diff(d) < 0]
+            wall = (d < reach) & (np.maximum.accumulate(d) - d > WALL_CLOSE_M)
             i = i[: int(np.argmax(wall))] if wall.any() else i
         m = np.zeros(len(t), bool)
         m[i] = True
@@ -274,7 +277,12 @@ def _spikes(t: np.ndarray, P: np.ndarray, use: np.ndarray, t0: float, floor_m: f
     grow: a frame that far off is wrong wherever it sits (the n-batch's camera pairs lost a third of their
     gain when it grew too). The leverage is the plain polynomial's, which leaves out the fit's acceleration
     prior and so overstates a long extrapolation: it is capped at 4 (the same hit's Supernova frame 71 cm
-    off after a 70 ms hole, leverage 20, still goes)."""
+    off after a 70 ms hole, leverage 20, still goes).
+
+    Two such frames in a row at the contact end hide each other: each looks fair beside the other, and the
+    fit reads a huge velocity. So when no single frame goes, those two are predicted together from the rest.
+    They go when both miss by the same limits and by about as much: a jump, where a real bend in the path
+    grows steadily towards its end."""
     i = np.flatnonzero(use)
     bad = np.zeros(len(t), bool)
     n_max = len(i) // 3
@@ -294,8 +302,19 @@ def _spikes(t: np.ndarray, P: np.ndarray, use: np.ndarray, t0: float, floor_m: f
         j = int(np.argmax(miss / grow))
         k = np.delete(i, j)
         scatter = 1.4826 * float(np.median(np.linalg.norm(P[k] - path(k, k)[0], axis=1)))
-        if miss[j] <= max(floor_m, 5 * scatter * grow[j]):
+        if miss[j] > max(floor_m, 5 * scatter * grow[j]):
+            bad[i[j]] = True
+            i = np.delete(i, j)
+            continue
+        end = np.argsort(np.abs(t[i] - t0))[:2]
+        k = np.delete(i, end)
+        if len(k) < 6 or bad.sum() + 2 > n_max:
             break
-        bad[i[j]] = True
-        i = np.delete(i, j)
+        q, lev = path(k, i[end])
+        off = np.linalg.norm(P[i[end]] - q, axis=1)
+        scatter = 1.4826 * float(np.median(np.linalg.norm(P[k] - path(k, k)[0], axis=1)))
+        if (off <= np.maximum(floor_m, 5 * scatter * np.sqrt(1 + np.minimum(lev, 4.0)))).any() or off.min() < 0.5 * off.max():
+            break
+        bad[i[end]] = True
+        i = k
     return bad

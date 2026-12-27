@@ -107,31 +107,45 @@ def through_contact(views, wins: list[dict], swaps, gap: tuple[float, float], ou
                              xy=sw(np.stack([np.asarray(R["robots"][q]["xy"], float) for q in range(2)], 1)),
                              yaw=sw(np.stack([np.asarray(R["robots"][q]["yaw"], float) for q in range(2)], 1)),
                              ok=sw(np.stack([np.asarray(R["robots"][q]["ok"], bool) for q in range(2)], 1))))
-    # the impact: the first time the two boxes touch after a time they were apart
+    # the impact: the time the two boxes touch after a time they were apart
     sizes = np.asarray(R["sizes"])
     ok = np.asarray(R["robots"][0]["ok"]) & np.asarray(R["robots"][1]["ok"])
     sep = np.array([_box_gap(R["robots"][0]["xy"][k], R["robots"][0]["yaw"][k], sizes[0],
                              R["robots"][1]["xy"][k], R["robots"][1]["yaw"][k], sizes[1]) if ok[k] else np.nan
                     for k in range(len(t))])
-    touch = np.flatnonzero(ok & (sep < 0.02))
-    if not touch.size:
+    found = pick_touch(t, sep, ok, gap)
+    if found is None:
         X = [np.asarray(R["robots"][q]["xy"]) for q in range(2)]
         stacked = np.linalg.norm(X[0] - X[1], axis=1) < 0.45 * (min(sizes[0][:2]) + min(sizes[1][:2]))
         closest = f"boxes {100 * np.nanmin(sep):.0f} cm apart at closest; " if ok.any() else ""
         return why(f"never resolved touching ({closest}both robots sure in {int(ok.sum())} of {len(t)} times; one on "
                    f"top of the other, which boxes on the floor cannot describe, in {int(np.nansum(stacked))})")
-    k = touch[0]
-    apart = np.flatnonzero(ok[:k] & (sep[:k] >= 0.02))
-    lo = float(t[apart[-1]]) if apart.size else gap[0]
-    if lo > float(t[k]) or (t[ok & (t > t[k])] <= t[k] + 0.1).all():
+    if found[0] > found[2] or (t[ok & (t > found[2])] <= found[2] + 0.1).all():
         return why("no sure positions more than 0.1 s after first touch")
     # closer than about a third of a robot length the two blobs start to run together at the resolver's
     # scale and the robots read a centimetre or two off (the striker slows down that never happened):
     # those last frames of the approach are left out of the before-contact fit
-    near = (t < t[k]) & (sep < 0.3 * float(np.mean(sizes[:, 0])))
+    near = (t < found[2]) & (sep < 0.3 * float(np.mean(sizes[:, 0])))
     for s in range(2):
         views[s][-1].good[near] = False
-    return (lo, after_contact(t, sep, ok, float(t[k]), lo, float(gap[1])), float(t[k]))
+    return found
+
+
+def pick_touch(t: np.ndarray, sep: np.ndarray, ok: np.ndarray, gap: tuple[float, float]
+               ) -> tuple[float, float, float] | None:
+    """The touch that belongs to a hit: (last apart before it, where the after-hit segment starts, first touch),
+    from the box gap sep (m) at the resolver's times t, ok where both robots are sure. None when they never
+    touch. They can touch, part and meet again inside the window: the hit's touch is the one nearest the
+    tracker's contact gap."""
+    touch = np.flatnonzero(ok & (sep < 0.02))
+    if not touch.size:
+        return None
+    apart = ok & (sep >= 0.02)
+    runs = np.split(touch, [j for j in range(1, len(touch)) if apart[touch[j - 1]:touch[j]].any()])
+    k = min(runs, key=lambda r: max(gap[0] - t[r[-1]], t[r[0]] - gap[1], 0.0))[0]
+    before = np.flatnonzero(apart[:k])
+    lo = float(t[before[-1]]) if before.size else float(gap[0])
+    return lo, after_contact(t, sep, ok, float(t[k]), lo, float(gap[1])), float(t[k])
 
 
 def after_contact(t: np.ndarray, sep: np.ndarray, ok: np.ndarray, t_touch: float, lo: float, t_end: float,

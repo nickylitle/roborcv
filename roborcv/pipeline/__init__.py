@@ -28,7 +28,7 @@ from .tracking import track_camera, NO_PICTURE, LEARN_N
 from .checks import (label_flips, off_track, follow_coarse, settle_labels, pick_anchor, gate_cameras,
                      confirm_detections, witness_confirms)
 from .windows import fine_views, sync_windows, KEEP_S, ContactGrab, window_jobs
-from .through import through_contact, after_contact, impact_window, touch_time
+from .through import through_contact, pick_touch, after_contact, impact_window, touch_time
 from .heading import FRONT_SURE, forward_heading
 from .lifts import FLIGHT_SURE_M, _rays, triangulate, high_lifts, flag_launches
 from .heard import heard_falls, heard_candidates, HEARD_SHOVE_WHY, distrust_heard_shove, heard_hits, _weapon_analysis

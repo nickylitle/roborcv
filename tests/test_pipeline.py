@@ -507,3 +507,72 @@ def test_shove_fit_of_a_hit_found_by_its_sound_is_never_pooled():
     parted = hit()
     assert not distrust_heard_shove(parted, (4.8, 5.3, 5.0)) and not distrust_heard_shove(parted, None)
     assert parted.diagnostics["valid"] and not any(q.notes for q in parted.quantities.values())
+
+
+def test_a_hit_takes_the_touch_at_its_own_contact():
+    """The robots tap at 0.05 s, part and meet again at 0.30 s, where the tracker lost them: that is this hit's
+    touch, and the after-hit part starts where they are apart again."""
+    from roborcv.pipeline import pick_touch
+    t = np.arange(0, 0.6, 0.05)
+    sep = np.array([0.2, 0.0, 0.1, 0.3, 0.2, 0.1, 0.0, -0.01, 0.0, 0.1, 0.2, 0.3])
+    ok = np.ones(12, bool)
+    np.testing.assert_allclose(pick_touch(t, sep, ok, (0.24, 0.42)), (0.25, 0.45, 0.30))
+    np.testing.assert_allclose(pick_touch(t, sep, ok, (0.0, 0.08)), (0.0, 0.10, 0.05))
+    assert pick_touch(t, sep + 1, ok, (0.24, 0.42)) is None
+
+
+def test_relabelling_a_stretch_puts_its_names_in_doubt():
+    """The anchor's colour check was 99% sure of names the other cameras then turned round."""
+    from types import SimpleNamespace
+    from roborcv.pipeline import FightResult, identity_risk, settle_labels
+    out = FightResult(None)
+    tr = SimpleNamespace(t=np.arange(10) / 60, swap_slots=lambda m: None, uv=None,
+                         meta={"identity": {"decisions": [dict(t0=0.0, t1=0.15, p_wrong=0.01), dict(t0=5.0, t1=6.0, p_wrong=0.01)]}})
+    out.tracks, out.anchor = {"A": tr}, "A"
+    out.votes = {(0.0, 0.15, -1): [2, -1, -1, -1]}
+    settle_labels(out)
+    assert identity_risk(tr, 0.05) == 0.5 and identity_risk(tr, 5.5) == 0.01
+
+
+def test_a_lift_belongs_to_the_hit_nearest_its_start():
+    from types import SimpleNamespace
+    from roborcv.pipeline import FightResult
+    from roborcv.pipeline.hitstage import _through_contacts
+    out = FightResult(None)
+    out.lifts = [(10.7, 10.9, 0, 0.4, [])]
+    run = SimpleNamespace(out=out, wc=3, contact=False, z_nom=0.045)
+    hit = lambda t: (dict(t=t), [[], []], [], (t, t + 0.05), 0.05, [])
+    first, second = _through_contacts(run, [hit(10.0), hit(10.6)])
+    assert np.isnan(first[5][0]) and second[5][0] == 0.4
+
+
+def test_redone_hits_replace_only_what_changed(tmp_path):
+    """scripts/redo_hits.py: the robot whose fit changed gets new rows, with marks set after the old fit, and the
+    other robot, the weapon speeds and the launch height stay. The old rows are in the backup."""
+    import json
+    import sys
+    from pathlib import Path
+    from roborcv import store
+    from roborcv.hits import HitResult
+    sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+    import redo_hits
+    con = store.connect(tmp_path / "r.sqlite")
+    con.execute("INSERT INTO fights (fight_id, slot0_clean, slot1_clean) VALUES ('f', 'a', 'b')")
+    con.execute("INSERT INTO hits VALUES (1, 'f', 9.0, 1, '[]', 1, 1, 1, '[]', 0.05, 0.01, '{}')")
+    mark = "not valid: launch of a at 9.0 s (p 0.90): airborne, floor-plane fit not valid; "
+    for slot, name, notes in ((0, "dv", mark), (0, "launch_height", ""), (1, "dv", ""), (None, "momentum_ratio", ""),
+                              (None, "weapon_A.speed_pre", "")):
+        con.execute("INSERT INTO quantities (fight_id, hit_id, slot, name, p50, notes) VALUES ('f', 1, ?, ?, 1.0, ?)",
+                    (slot, name, notes))
+    con.commit()
+    hr = HitResult(9.0, (9.0, 9.1), {n: Quantity(n, "-", np.full(30, 2.0)) for n in ("slot0.dv", "slot1.dv", "momentum_ratio")},
+                   diagnostics=dict(flags=[], valid=True))
+    redo_hits.write(con, *redo_hits.plan(con, [(1, [0], hr, 0.2)]), tmp_path / "bak.sqlite")
+    got = {(s, n): (p, x) for s, n, p, x in con.execute("SELECT slot, name, p50, notes FROM quantities")}
+    assert {k: v[0] for k, v in got.items()} == {(0, "dv"): 2.0, (0, "launch_height"): 1.0, (1, "dv"): 1.0,
+                                                 (None, "momentum_ratio"): 2.0, (None, "weapon_A.speed_pre"): 1.0}
+    assert got[0, "dv"][1].startswith(mark.strip("; "))
+    valid, flags, contact = con.execute("SELECT valid, flags, contact_s FROM hits").fetchone()
+    assert valid == 1 and "launch of a" in json.loads(flags)[0] and contact == 0.2
+    bak = store.connect(tmp_path / "bak.sqlite")
+    assert bak.execute("SELECT count(*) FROM quantities").fetchone()[0] == 2

@@ -74,4 +74,4 @@ def flight_fit(t: np.ndarray, z: np.ndarray, gap: tuple[float, float], n_draws: 
                 or np.percentile(v0[iv], 95) > v_max - 0.1):
             return None
     return dict(v0=np.clip(v0[iv] + rng.uniform(-0.01, 0.01, n_draws), 0.0, None), t0=t0[it], n_air=n_air,
-                z_sd=z_sd, peak=peak, n_cams=int(np.unique(cam[air]).size))
+                z_sd=z_sd, peak=peak, n_cams=int(np.unique(cam[air & (z > max(0.04, 2 * z_sd))]).size))

@@ -52,10 +52,11 @@ def high_lifts(out: "FightResult", min_rise_m: float = 0.10, max_miss_m: float =
             continue
         for s_ in range(2):
             t, X, miss = triangulate(A, B, s_)
-            if len(t) < 30:
+            meet = miss < max_miss_m
+            if meet.sum() < 30:
                 continue
-            rise = X[:, 2] - np.median(X[:, 2])
-            idx = np.nonzero((rise > min_rise_m) & (miss < max_miss_m))[0]
+            rise = X[:, 2] - np.median(X[meet, 2])
+            idx = np.nonzero((rise > min_rise_m) & meet)[0]
             for g in np.split(idx, np.nonzero(np.diff(t[idx]) > 0.1)[0] + 1) if len(idx) else []:
                 if len(g) >= 3:
                     res.append((float(t[g[0]]), float(t[g[-1]]), s_, float(rise[g].max()), [out.anchor, cam]))

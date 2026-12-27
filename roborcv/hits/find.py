@@ -154,10 +154,12 @@ def contact_gap(views: Sequence[Sequence[ViewTrack]], t_center: float, search: f
     lo = float(t[before].max()) if before.any() else float(a)
     hi = float(t[after].min()) if after.any() else float(b)
     # one robot seen alone again, at its usual size, ends the contact even while the other is still out of
-    # sight (thrown out of view, hidden): only the robot that stayed down is measured then (fit_hit)
+    # sight (thrown out of view, hidden): only the robot that stayed down is measured then (fit_hit). "Again":
+    # a robot not yet out of sight itself is still on its way in
     for q in range(2):
         v = next(v for v in views[q] if v.camera == cam)
-        alone = v.good & (t > a)
+        hidden = t[(t >= a) & (t <= b) & ~v.good]
+        alone = v.good & (t > (hidden[0] if hidden.size else b))
         if v.area is not None:
             usual = np.nanmedian(v.area[v.good]) if v.good.any() else np.nan
             alone &= ~(v.area > 1.3 * usual)

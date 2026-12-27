@@ -261,3 +261,57 @@ def test_spin_counts_in_the_total_energy():
         assert why in q["slot0.ke_total_delivered"].notes
         if spin == 60.0:
             assert q["slot0.ke_rot_delivered"].notes.startswith("not valid")
+
+
+def test_driving_along_a_wall_is_not_meeting_it():
+    """A robot a hand's width from a wall drives along it: a millimetre of position noise towards the wall used to
+    end its run there. A robot that does drive into the wall still ends its run at the bounce."""
+    from roborcv.hits.segments import _free_runs
+    t = np.arange(1, 19) / 60
+    run = lambda x: _free_runs(t, np.ones(18, bool), np.c_[x, 1.5 * t - 0.5], -0.01, 0.0, (2.4, 2.4), 0.3)[1].sum()
+    assert run(0.95 + 0.001 * (-1.0) ** np.arange(18)) == 18
+    assert run(0.8 + 2.0 * t) < 10
+
+
+def test_two_stray_frames_beside_the_contact_go_and_a_real_turn_stays():
+    """Two frames in a row on the wrong thing right after a hit look fair beside each other. A robot that swerves
+    hard keeps all its frames."""
+    from roborcv.hits import _spikes
+    t = np.arange(12) / 60
+    P = np.c_[1.0 * t, 0.2 * t] + np.random.default_rng(1).normal(0, 0.003, (12, 2))
+    stray = P.copy()
+    stray[:2, 1] += 0.4
+    assert np.flatnonzero(_spikes(t, stray, np.ones(12, bool), 0.0)).tolist() == [0, 1]
+    P[:, 1] += 0.5 * 40.0 * t ** 2             # 4 g sideways
+    assert not _spikes(t, P, np.ones(12, bool), 0.0).any()
+
+
+def test_contact_does_not_end_at_a_robot_still_on_its_way_in():
+    """Robot 1 is lost from 0.93 s, both are one blob from 0.99 to 1.11 s: robot 0, in sight until 0.99 s, is not
+    "seen alone again" at 0.95 s. The contact then ended before the impact at 1.0 s. Of 99 clear knocks of such a
+    robot in stored fights the old contact held about one in six, the new one four in five."""
+    from roborcv.hits import ViewTrack, contact_gap
+    t = np.arange(0, 2, 1 / 60)
+    xy = np.zeros((len(t), 2))
+    views = [[ViewTrack("oh", None, t, xy, ~((t > lost) & (t < 1.11)))] for lost in (0.99, 0.93)]
+    lo, hi = contact_gap(views, 1.0)
+    assert 0.9 < lo <= 0.93 and hi >= 1.1
+
+
+def test_flight_counts_only_cameras_that_saw_it_rise():
+    from roborcv.hits import flight_fit, flight_z
+    t, t1 = np.arange(-0.5, 0.8, 1 / 60), np.array([-0.3, -0.2, 0.1, 0.2, 0.3])
+    z = np.r_[flight_z(t, 2.2, 0.0), np.zeros(5)]              # the second camera only ever reads the floor
+    fl = flight_fit(np.r_[t, t1], z, (-0.02, 0.02), 200, np.random.default_rng(0),
+                    cam=np.r_[np.zeros(t.size, int), np.ones(5, int)])
+    assert fl["n_cams"] == 1
+
+
+def test_a_dropped_robot_keeps_the_weapon_speeds():
+    """Weapon speeds come from the sound: a robot in the air does not spoil them."""
+    from roborcv.hits import HitResult, drop_robot
+    from roborcv.uncertainty import Quantity
+    hr = HitResult(0.0, (0.0, 0.1), {n: Quantity(n, "-", np.ones(9)) for n in
+                                     ("slot0.dv", "slot1.dv", "momentum_ratio", "weapon_A.speed_pre")})
+    drop_robot(hr, 0, "airborne")
+    assert [n for n, q in hr.quantities.items() if q.notes.startswith("not valid")] == ["slot0.dv", "momentum_ratio"]

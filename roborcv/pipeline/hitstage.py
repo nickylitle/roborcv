@@ -80,7 +80,7 @@ def _look_in_4k(run: FightRun, ref: TrackResult, xy: np.ndarray, cands: list[dic
     anchor = floor_track(ref, cal, z_nom)       # every other camera's windows are checked against it too
     split = window_jobs(cams, [c["t"] for c in cands], pool_size(len(cams) * len(cands)))
     jobs = [(next(x for x in sources if x.recording.camera == cam), out.tracks[cam], ts, wc,
-             s.hit_window_s, contact, starts, None if out.tracks[cam] is ref else anchor) for cam, ts in split]
+             s.hit_window_s, contact, starts, None if out.tracks[cam] is ref else anchor, z_nom) for cam, ts in split]
     for (cam, ts), res in zip(split, run_parallel(_fine_job, jobs)):
         if isinstance(res, Exception):
             out.notes.append(f"{cam}: 4K windows at {', '.join(f'{t:.2f}' for t in ts)} s failed ({res}); "
@@ -98,6 +98,7 @@ def _hit_views(run: FightRun, cands: list[dict], fine_res: dict[str, dict]) -> l
     (candidate, views, contact windows, gap, contact seconds, label swaps) per hit."""
     s, out, sources, z_nom = run.s, run.out, run.sources, run.z_nom
     pending = []
+    n_proxy = 0
     for c in cands:
         views = [[], []]
         wins = []
@@ -107,6 +108,9 @@ def _hit_views(run: FightRun, cands: list[dict], fine_res: dict[str, dict]) -> l
             if isinstance(fv, Exception):
                 out.notes.append(f"{cam}: 4K window at {c['t']:.2f} s failed ({fv}); used the proxy")
                 fv = None
+            if fv is not None and not len(fv[0][0].t):       # no 4K frames there
+                fv = None
+            n_proxy += fv is None
             if fv is not None:
                 fv, win = fv
                 if win is not None:
@@ -123,6 +127,10 @@ def _hit_views(run: FightRun, cands: list[dict], fine_res: dict[str, dict]) -> l
         contact_s = float(gap[1] - gap[0])       # the robots not seen apart: the contact, or longer
         swaps = harmonize_identities(views, [gap[0], gap[1]], z=z_nom, keep=out.anchor) if len(views[0]) > 1 else []
         pending.append((c, views, wins, gap, contact_s, swaps))
+    n = len(cands) * len(out.tracks)
+    out.notes.append("hit physics from 720p proxies (constant-rate timestamps)" + ("" if run.fine else "; run with --fine for 4K windows")
+                     if n_proxy == n else "hit physics from 4K windows (true timestamps)"
+                     + (f"; {n_proxy} of {n} camera views had none and used 720p" if n_proxy else ""))
     return pending
 
 
@@ -157,7 +165,8 @@ def _through_contacts(run: FightRun, pending: list[tuple]) -> list[tuple]:
         gap = touch[:2] if touch else gap
         launch = [np.nan, np.nan]
         for a_, b_, sl_, peak_, _ in lifted:      # lift right after the hit, seen by two low cameras
-            if c["t"] - 0.3 <= a_ <= c["t"] + 0.8:
+            # of two hits that could have thrown it, the one nearest its start
+            if c["t"] - 0.3 <= a_ <= c["t"] + 0.8 and abs(c["t"] - a_) <= min(abs(p_[0]["t"] - a_) for p_ in pending):
                 launch[sl_] = np.nanmax([launch[sl_], peak_])
         ready.append((c, views, gap, touch, contact_s, launch))
     return ready
@@ -207,8 +216,7 @@ def _fit_job(views, t_hit: float, gap, wc: int, floor_m, floor_sd_m: float, spec
 
 def _fit_hits(run: FightRun, ref: TrackResult, ready: list[tuple], clicks: list) -> None:
     """Fit every hit's physics and add it, with its flags, to run.out.hits."""
-    s, rec, out, wc, cage, floor_m, specs, fine = (run.s, run.rec, run.out, run.wc, run.cage, run.floor_m, run.specs,
-                                                   run.fine)
+    s, rec, out, wc, cage, floor_m, specs = run.s, run.rec, run.out, run.wc, run.cage, run.floor_m, run.specs
     # every hit fitted in its own process, each with its own random draws (seeded from the fight's seed
     # and the hit's number, so a rerun gives the same numbers)
     jobs = []
@@ -248,5 +256,3 @@ def _fit_hits(run: FightRun, ref: TrackResult, ready: list[tuple], clicks: list)
             flags.append("robot names not checked by colour here")
         out.hits.append(dict(t=c["t"], coarse_dv=c["dv"], result=hr, contact_s=contact_s, identity_p=p_id,
                              views=views))
-    out.notes.append("hit physics from 4K windows (true timestamps)" if fine else
-                     "hit physics from 720p proxies (constant-rate timestamps); run with --fine for 4K windows")

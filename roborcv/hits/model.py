@@ -29,7 +29,8 @@ def drop_robot(res: HitResult, slot: int, why: str, keep: tuple[str, ...] = ()) 
     robot's stand. keep: that robot's numbers that do not depend on what went wrong. With both robots dropped
     the hit is not valid."""
     for name, q in res.quantities.items():
-        if (name.startswith(f"slot{slot}.") and name.split(".")[1] not in keep) or not name.startswith("slot"):
+        pair = not name.startswith("slot") and not name.startswith("weapon_")      # weapon speeds come from the sound
+        if (name.startswith(f"slot{slot}.") and name.split(".")[1] not in keep) or pair:
             if NOT_VALID_NOTE not in q.notes:
                 q.notes = (f"{NOT_VALID_NOTE}: {why}; " + q.notes).strip("; ")
     d = res.diagnostics
