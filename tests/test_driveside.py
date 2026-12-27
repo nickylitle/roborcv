@@ -108,3 +108,23 @@ def test_a_drive_side_interval_becomes_an_event_of_about_its_probability():
     ev = events.combine(driveside.evidence(res))
     assert len(ev) == 1 and ev[0].kind == "drive_down" and ev[0].slot == 0 and ev[0].t_start == 12.0
     assert 0.7 < ev[0].probability < 0.9
+
+
+def test_a_robot_missing_from_the_table_keeps_the_family_it_was_processed_with(tmp_path, monkeypatch):
+    """Without a family a meltybrain (no tank drive) would be judged. And the table has empty cells, not "nan"."""
+    import csv
+    from types import SimpleNamespace
+    from roborcv import behaviour
+    t, p = tank(60, seed=2)
+    pos = np.stack([p, p + 50.0], 1)
+    fight = dict(slot0="Spinny", slot1="Tank", weight_class=12, winner_slot=1, win_method="JD", duration_s=60.0)
+    track = SimpleNamespace(footprint=np.full((len(t), 2, 2), np.nan), merged=np.zeros((len(t), 2), bool))
+    monkeypatch.setattr(behaviour, "load_fight", lambda *a: dict(
+        fight=fight, track=track, t=t, pos=pos, vel=np.gradient(pos, t, axis=0),
+        summary=dict(robots=[dict(family="meltybrain", weapon_text="Meltybrain"), dict(family="vertical", weapon_text="Drum")])))
+    a, b = ds.fight_drive_side("", families={"Tank": "horizontal"})["robots"]
+    assert a["family"] == "meltybrain" and not a["judged"] and b["family"] == "horizontal" and b["judged"]
+    monkeypatch.setattr(behaviour, "newest_exports", lambda outbox: {"e/W-1": "job"})
+    ds.pool("", tmp_path / "side.csv", tmp_path / "none.csv")
+    cells = [v for r in csv.DictReader(open(tmp_path / "side.csv", encoding="utf-8")) for v in r.values()]
+    assert "" in cells and "nan" not in cells

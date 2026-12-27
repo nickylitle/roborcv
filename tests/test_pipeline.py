@@ -609,3 +609,57 @@ def test_a_camera_whose_clock_cannot_be_found_is_dropped(monkeypatch):
     gate_cameras(out, 0.04)
     assert list(out.tracks) == [out.anchor] and len(out.dropped) == 1
     assert "clock" in out.notes[-1]
+
+
+def test_headings_from_a_swapped_stretch_get_their_own_turn():
+    """The tracker had the robots swapped for a third of the fight. The headings of that stretch were read off
+    the other slot's template, whose zero is 2 rad away, so they need their own turn to the front."""
+    from roborcv.camera import Calibration
+    from roborcv.pipeline import forward_heading
+    from roborcv.track import TrackResult
+    cam = synth.standard_cameras(FLOOR, 640, 360, np.random.default_rng(3))[0]
+    cal = Calibration("Overhead", "sim", 640, 360, cam.theta.copy(), np.eye(9) * 1e-6, FLOOR, 1.0, 20)
+    t = np.arange(0, 30, 1 / 30)
+    F = len(t)
+    ang = 1.2 * t
+    front = ang + np.pi / 2                                   # drives round a circle, front first
+    uv = np.stack([cal.to_image(np.c_[p, np.full(F, 0.05)]) for p in (np.c_[np.cos(ang), np.sin(ang)], np.zeros((F, 2)))], 1)
+    swapped = (t >= 10) & (t < 20)
+    theta = np.stack([front + np.where(swapped, 3.0, 1.0), np.zeros(F)], 1)
+    z2, z = np.zeros((F, 2)), np.zeros(F)
+    tr = TrackResult("cam", t, uv, z2 + 400, z2 > 0, z2 > 0, theta, z2 + 1, np.zeros((F, 2, 2)), z2, z, z, z2 * 1, z, 640, 360,
+                     look=np.tile([0, -1], (F, 1)))
+    tr.source[swapped] = [1, 0]                               # as reidentify's swap_slots leaves it
+    tr.meta["calib"] = cal
+    assert forward_heading(tr, 0.05)[0]["ok"]
+    err = np.angle(np.exp(1j * (tr.theta[:, 0] - front)))
+    assert np.abs(err).max() < 0.05
+
+
+def test_a_robot_resting_against_a_lost_one_is_not_called_immobile():
+    """The tracker loses a robot that stopped, and holds its place. The robot leaning on it is in contact, held
+    still by it, just as when both are seen. Once it stands alone, it is immobile."""
+    from types import SimpleNamespace
+    from roborcv.camera import Calibration
+    from roborcv.pipeline.evidence import _track_evidence
+    from roborcv.track import TrackResult
+    cam = synth.standard_cameras(FLOOR, 640, 360, np.random.default_rng(3))[0]
+    cal = Calibration("Overhead", "sim", 640, 360, cam.theta.copy(), np.eye(9) * 1e-6, FLOOR, 1.0, 20)
+    t = np.arange(0, 20, 1 / 30)
+    F = len(t)
+    z2, z = np.zeros((F, 2)), np.zeros(F)
+
+    def still(gap):
+        uv = np.stack([cal.to_image(np.c_[np.full(F, x), np.zeros(F), np.full(F, 0.05)]) for x in (0.0, gap)], 1)
+        lost = np.stack([t > 1, t < 0], 1)
+        uv[lost] = np.nan
+        tr = TrackResult("cam", t, uv, z2 + 400, z2 > 0, lost, z2, z2 + 1, np.full((F, 2, 2), np.nan), z2, z, z,
+                         np.full((F, 2), np.nan), z, 640, 360, held=lost)
+        tr.meta["calib"] = cal
+        # hits=None: the drive-side vote (which looks robots up on the wiki) gives up and leaves a note
+        out = SimpleNamespace(tracks={"cam": tr}, anchor="cam", hits=None, notes=[])
+        run = SimpleNamespace(rec=SimpleNamespace(names=["A", "B"], winner_slot=None, win_method="JD"), out=out, wc=3,
+                              floor_m=FLOOR, dur=20.0, z_nom=0.05)
+        return {e.slot for e in _track_evidence(run) if e.kind == "immobile"}
+    assert still(0.2) == set()
+    assert still(1.0) == {0, 1}

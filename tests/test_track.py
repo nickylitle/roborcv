@@ -319,3 +319,55 @@ def test_lab_at_pixels_matches_the_whole_frame():
     allc = np.stack(np.meshgrid(*[np.arange(0, 256, 3)] * 3, indexing="ij"), -1).reshape(-1, 1, 3).astype(np.uint8)
     i = rng.permutation(len(allc))[:5001]
     assert np.array_equal(cv2.cvtColor(allc[i], cv2.COLOR_BGR2LAB), cv2.cvtColor(allc, cv2.COLOR_BGR2LAB)[i])
+
+
+def test_a_usual_sized_robot_does_not_take_the_house_bot_when_its_opponent_is_big():
+    """One robot is far bigger than usual, so the size limit is raised for the fight. The other one drops out of
+    sight, and the house bot, in its colours, drives through that spot: the lost robot's track must not take it."""
+    from roborcv.camera import backproject
+    from roborcv.track import RobotTracker
+    rng = np.random.default_rng(3)
+    cam = synth.standard_cameras(FLOOR, 960, 540, rng)[0]
+    cam.fps = 30.0
+    corners, edges = synth.simulated_clicks(cam, FLOOR, rng)
+    cal = calibrate(cam.name, "sim", cam.width, cam.height, FLOOR, corners, edges, height_prior_m=(1.3, 0.15))
+    bg = synth.render_background(cam, FLOOR)
+    looks = ((40, 40, 210), (30, 30, 120)), ((210, 160, 40), (120, 90, 30))
+    big = synth.SynthPathRobot(0.44, 0.40, 0.06, 1.33, *looks[0], np.array([[0, -0.7, -0.7, 0], [2, -0.7, 0.3, 0],
+                                                                         [4, -0.6, -0.6, 0], [6, -0.7, 0.4, 0]], float))
+    small = synth.SynthPathRobot(0.22, 0.18, 0.06, 1.33, *looks[1], np.array([[0, 0.8, 0.8, 0], [2, 0.6, -0.2, 0]], float))
+    house = synth.SynthPathRobot(0.60, 0.50, 0.06, 20.0, *looks[1], np.array([[2, 0.6, -0.2, 0], [4, 0.6, 0.6, 0],
+                                                                           [6, 0.5, -0.6, 0]], float))
+    tr = RobotTracker(cal, bg, np.array([r.state(0.0)[0][0] for r in (big, small)]), 0.04, centroid_z=0.03)
+    tr.max_area_m2 = 0.6                       # what learn_looks makes of an open-framed robot
+    seen, took = [], 0
+    for robots, t0, t1 in (([big, small], 0.0, 2.0), ([big], 2.0, 2.6), ([big, house], 2.6, 6.0)):
+        for ts, fr in synth.render_frames(cam, bg, robots, 0.0, t0, t1, rng):
+            o = tr.step(fr, 1 / cam.fps)
+            took += bool(t0 > 2.0 and not o["missing"][1])
+            xy = backproject(cal.theta, o["uv"][0][None], 0.03, cal.cx, cal.cy)[0, :2]
+            seen.append(np.linalg.norm(xy - big.state(ts - cam.clock_offset)[0][0]) < 0.2)
+    assert took == 0, took
+    assert np.mean(seen) > 0.95                # the big robot itself is followed throughout
+
+
+def test_heading_of_a_robot_that_always_looks_the_same():
+    """Every frame fits the first template equally well, so none is below the median: no second look, no crash."""
+    from roborcv.track import PATCH_N, headings
+    P = np.zeros((60, PATCH_N, PATCH_N), np.uint8)
+    cv2.rectangle(P[0], (12, 16), (36, 32), 120, -1)
+    cv2.rectangle(P[0], (30, 18), (35, 30), 230, -1)
+    P[:] = P[0]
+    th, _, look = headings(P, looks=2)
+    assert len(set(look)) == 1 and np.nanstd(th) < 1e-6
+
+
+def test_swapping_slots_remembers_which_tracker_slot_the_data_came_from(tmp_path):
+    from roborcv.track import TrackResult
+    F = 5
+    z2, z = np.zeros((F, 2)), np.zeros(F)
+    tr = TrackResult("cam", np.arange(F, dtype=float), np.zeros((F, 2, 2)), z2, z2 > 0, z2 > 0, z2, z2, np.zeros((F, 2, 2)),
+                     z2, z, z, z2, z, 640, 360)
+    tr.swap_slots(tr.t >= 3)
+    tr.save(tmp_path / "t.npz")
+    assert TrackResult.load(tmp_path / "t.npz").source.tolist() == [[0, 1]] * 3 + [[1, 0]] * 2

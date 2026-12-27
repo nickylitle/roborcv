@@ -20,8 +20,10 @@ def forward_heading(tr: TrackResult, z: float, min_speed: float = 0.8, span_s: f
     out. One turn per look template holds for the whole fight: against the labels, both robots' template
     offsets held within a few degrees through Larg's four flips (a left-right symmetric robot looks the same
     upside down) and Supernova's 40 s upside down; a robot whose underside looks different gets a second
-    template (headings(looks=2)) and that its own turn. Without a clear peak (chance would give one as high
-    in under 1% of fights) or a clear front, the heading stays relative: turns and spin rates only, no front.
+    template (headings(looks=2)) and that its own turn. So does a stretch where the robots' labels were
+    swapped: its headings were read off the other tracker slot's templates. Without a clear peak (chance would
+    give one as high in under 1% of fights) or a clear front, the heading stays relative: turns and spin rates
+    only, no front.
     Sets tr.meta["heading_front_rad"] (F, 2): the turn applied, nan where the front is unknown."""
     F = len(tr.t)
     turn_f = np.full((F, 2), np.nan)
@@ -51,10 +53,12 @@ def forward_heading(tr: TrackResult, z: float, min_speed: float = 0.8, span_s: f
         straight = np.linalg.norm(xy[i, s] - 0.5 * (xy[a, s] + xy[b, s]), axis=1) < 0.25 * chord + 0.02
         use = (clean[a, s] & clean[b, s] & clean[i, s] & np.isfinite(tr.theta[i, s]) & (t[b] - t[a] < 3 * k * dt)
                & (sp[i] > min_speed) & straight & ~slide[i])
-        # each look template (top, underside) has its own zero, so each gets its own turn to the front
+        # each look template (top, underside) of each tracker slot has its own zero, so each gets its own turn
+        # to the front: 0 and 1 are slot 0's two looks, 2 and 3 slot 1's
         lk = tr.look[:, s] if tr.look is not None else np.zeros(F, int)
+        lk = np.where(lk >= 0, lk + 2 * tr.source[:, s], -1)
         per = []
-        for look in (0, 1):
+        for look in range(4):
             r = dict(ok=False, n=0)
             per.append(r)
             idx = i[use & (lk[i] == look)]
@@ -79,12 +83,13 @@ def forward_heading(tr: TrackResult, z: float, min_speed: float = 0.8, span_s: f
             turn_f[lk == look, s] = turn
             tr.theta[lk == look, s] += turn
             r.update(ok=True, turn_deg=float(np.degrees(turn) % 360))
-        # a look left on its own zero cannot be mixed with the other: its headings are dropped, unless
-        # neither look found its front, when the look seen more stays relative
+        # a look left on its own zero cannot be mixed with the others: its headings are dropped, unless
+        # none of them found its front, when the look seen most stays relative
         keep = [r["ok"] for r in per] if any(r["ok"] for r in per) else \
-            [look == int(np.argmax(np.bincount(np.maximum(lk, 0), minlength=2))) for look in (0, 1)]
-        for look in (0, 1):
+            [look == int(np.argmax(np.bincount(lk[lk >= 0], minlength=4))) for look in range(4)]
+        for look in range(4):
             if not keep[look]:
                 tr.theta[lk == look, s] = np.nan
-        out[s] = dict(max(per, key=lambda r: (r["ok"], r["n"])), looks=sum(r["ok"] for r in per))
+        out[s] = dict(max(per, key=lambda r: (r["ok"], r["n"])),
+                      looks=sum(per[k]["ok"] or per[k + 2]["ok"] for k in (0, 1)))
     return out
