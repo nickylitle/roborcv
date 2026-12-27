@@ -53,9 +53,9 @@ def snap_edge_points(img: np.ndarray, p0, p1, n: int = 8, search_px: int = 14, m
     """
     import cv2
     if _GRAD[0] is not img:          # callers snap one point at a time on the same image: blur it once
-        g = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img, (0, 0), 1.2).astype(np.float32)
+        g = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img, (0, 0), 1.2).astype(float)
         _GRAD[:] = [img, g, *np.gradient(g)]
-    gy, gx = _GRAD[2:]
+    _, g, gy, gx = _GRAD
     p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
     d = (p1 - p0) / np.linalg.norm(p1 - p0)
     nrm = np.array([-d[1], d[0]])
@@ -63,10 +63,10 @@ def snap_edge_points(img: np.ndarray, p0, p1, n: int = 8, search_px: int = 14, m
     for s in np.linspace(margin, 1 - margin, n):
         c = p0 + s * (p1 - p0)
         offs = np.arange(-search_px, search_px + 1)
-        x, y = (c[None] + offs[:, None] * nrm[None]).astype(np.float32).T
-        # read between the pixels: at the nearest pixel the edge found would move with the mark's fraction
-        sx, sy = (cv2.remap(q, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).ravel() for q in (gx, gy))
-        mag = np.abs(sx * nrm[0] + sy * nrm[1])
+        pts = c[None] + offs[:, None] * nrm[None]
+        xi = np.clip(np.round(pts[:, 0]).astype(int), 0, g.shape[1] - 1)
+        yi = np.clip(np.round(pts[:, 1]).astype(int), 0, g.shape[0] - 1)
+        mag = np.abs(gx[yi, xi] * nrm[0] + gy[yi, xi] * nrm[1])
         k = int(np.argmax(mag))
         if 0 < k < len(mag) - 1:
             a, b, cc = mag[k - 1], mag[k], mag[k + 1]

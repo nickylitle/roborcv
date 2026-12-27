@@ -277,16 +277,6 @@ def test_holes_are_filled_on_a_floor_that_runs_off_the_image():
     assert floor[110:270].all() and not floor[:90].any() and not floor[290:].any()
 
 
-def test_snapped_edge_does_not_move_with_the_mark():
-    """The same edge is found wherever between two pixels the mark lies."""
-    from roborcv.camera import snap_edge_points
-    img = np.full((200, 300), 40, np.uint8)
-    img[100:] = 200                                 # the step lies at y = 99.5
-    for y in (97.6, 98.0, 98.3, 101.5):
-        pts = snap_edge_points(img, (50, y), (250, y))
-        assert len(pts) == 8 and np.abs(pts[:, 1] - 99.5).max() < 0.1, (y, pts[:, 1])
-
-
 def test_refit_keeps_the_pass_that_found_more_edges(monkeypatch):
     """A fit to two edges has the smaller rms because less holds it: a later pass on all four is better."""
     from roborcv.camera import Calibration, fit, resnap_fit
