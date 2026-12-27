@@ -245,6 +245,9 @@ def _point_line_dist(p: np.ndarray, l: dict) -> float:
     return float(abs(v[0] * d[1] - v[1] * d[0]))
 
 
+EDGE_POINTS = 10       # snapped points that make a floor edge count as found
+
+
 def resnap_fit(img: np.ndarray, cal: "Calibration", search_px: int = 10, n_per_edge: int = 28,
                focal_sd: float = 0.12, iters: int = 3,
                height_prior_m: tuple[float, float] | None = None,
@@ -252,10 +255,12 @@ def resnap_fit(img: np.ndarray, cal: "Calibration", search_px: int = 10, n_per_e
     """Refine a calibration against the image: project each floor edge (with lens distortion), snap
     points along it to the real edge, and re-fit everything (focal length, distortion, pose). Makes
     rough marks good enough: the curve of each edge comes from the model, not from the marks.
+    Of the passes, the one that found the most edges is returned (the lowest rms among equals: fewer edges
+    are easier to fit), and info["kept"] is its entry in info["iterations"].
     focal_px: centre of the focal length prior (default: the camera family's)."""
     H, W = img.shape[:2]
     best, info = cal, dict(iterations=[])
-    keep = cal
+    keep, keep_key = cal, None
     L, Wf = cal.floor_m
     for _ in range(iters):
         edge_pts = []
@@ -292,8 +297,9 @@ def resnap_fit(img: np.ndarray, cal: "Calibration", search_px: int = 10, n_per_e
             break
         moved = float(np.nanmax(np.abs(new.to_image(floor_corners(L, Wf)) - init)))
         best = new
-        if keep is cal or new.rms_px < keep.rms_px:
-            keep = new
+        key = (-sum(len(e) >= EDGE_POINTS for e in edge_pts), new.rms_px)
+        if keep_key is None or key < keep_key:
+            keep, keep_key, info["kept"] = new, key, info["iterations"][-1]
         if moved < 0.5:
             break
     return keep, info

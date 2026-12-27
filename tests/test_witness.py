@@ -29,6 +29,8 @@ def test_low_camera_height_gauge():
         uv = cal.to_image(X)
         cv2.fillConvexPoly(img, cv2.convexHull(np.round(uv).astype(np.int32)), (40, 60, 200))
         fg = np.abs(img.astype(np.int16) - bg.astype(np.int16)).max(2) > 30
+        u, v = cal.to_image(np.array([[*p, 0.02]]))[0].astype(int)
+        fg[v, u] = True                 # a speck where the robot stood must not hide it in the air
         z_top, z_bot, xs, ys = measure(fg, cal, rays, p, 0.21, 0.14)
         assert abs(z_top - (z0 + Hb)) < 0.05 and abs(z_bot - z0) < 0.05, (z0, z_top, z_bot)
 
@@ -106,3 +108,21 @@ def test_low_camera_witness_from_kept_foregrounds():
     assert a.seen.mean() > 0.5 and (a.sig.sum(2) > 0.5).any()
     for k in ("t", "seen", "z_top", "z_bot", "sig", "wall_m"):
         assert np.array_equal(getattr(a, k), getattr(b, k), equal_nan=True), k
+
+
+def test_what_a_knocked_camera_did_not_see_is_no_robot():
+    """A knocked camera's frames are turned back into its old view, black where it saw nothing."""
+    from roborcv.synth import look_at_camera
+    from roborcv.camera import Calibration
+    from roborcv.witness import foregrounds
+    W, H = 640, 360
+    sc = look_at_camera("low", [-2.5, -2.4, 0.55], [0.0, 0.0, 0.1], 420.0, -0.05, 0.0, W, H)
+    cal = Calibration("low", "test", W, H, sc.theta, np.eye(9) * 1e-8, (4.8768, 4.8768), 0.5, 20)
+    bg = np.full((H, W, 3), 120, np.uint8)
+    seen = np.ones((H, W), bool)
+    seen[:, :80] = False
+    img = np.where(seen[..., None], bg, 0).astype(np.uint8)
+    img[200:220, 300:330] = 250
+    (_, fg, _, _), (_, whole, _, _) = foregrounds([(0.0, img), (1.0, img)], cal, [(0.0, bg)],
+                                                  seen=lambda t: seen if t < 0.5 else None)
+    assert fg.sum() == 600 and whole.sum() == 600 + 80 * H

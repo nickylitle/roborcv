@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 
-from .fit import _point_line_dist, calibrate, plausible_camera, resnap_fit, snap_edge_points
+from .fit import EDGE_POINTS, _point_line_dist, calibrate, plausible_camera, resnap_fit, snap_edge_points
 from .model import Calibration, FOCAL_FAMILY, LENS_IPHONE_15_PRO_ULTRAWIDE, height_prior
 from .moved import search_rotation
 
@@ -56,10 +56,11 @@ def floor_region(img: np.ndarray, seed: tuple[int, int] | None = None, tol: floa
     if k == 0:
         k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
     comp = (lab_ == k).astype(np.uint8)
-    ff = comp.copy()
-    mask = np.zeros((H + 2, W + 2), np.uint8)
-    cv2.floodFill(ff, mask, (0, 0), 1)
-    comp[ff == 0] = 1
+    # fill the holes: what a flood from outside does not reach. One pixel added all round lets it past a floor
+    # that runs off the image
+    ff = np.pad(comp, 1)
+    cv2.floodFill(ff, np.zeros((H + 4, W + 4), np.uint8), (0, 0), 1)
+    comp[ff[1:-1, 1:-1] == 0] = 1
     return comp.astype(bool), pink & comp.astype(bool), cyan & comp.astype(bool)
 
 
@@ -449,15 +450,14 @@ def calibrate_from_mount(img: np.ndarray, camera: str, starts: list, max_rms_px:
         turned, _ = search_rotation(c, img)
         new, r = resnap_fit(img, turned if turned is not None else c,
                             height_prior_m=height_prior(camera, c.floor_m), focal_px=c.theta[0], focal_sd=0.05)
-        its = r["iterations"]
-        if new is c or new is turned or not its:
+        if "kept" not in r:
             continue
-        edges = sum(n >= 10 for n in its[-1]["points"])
-        if edges < min_edges or new.rms_px > max_rms_px or not plausible_camera(new, new.floor_m):
+        points = r["kept"]["points"]
+        if sum(n >= EDGE_POINTS for n in points) < min_edges or new.rms_px > max_rms_px or not plausible_camera(new, new.floor_m):
             continue
         if best is None or new.rms_px < best.rms_px:
             best = new
-            info.update(rms_px=new.rms_px, edge_points=its[-1]["points"], center=new.center.round(3).tolist(),
+            info.update(rms_px=new.rms_px, edge_points=points, center=new.center.round(3).tolist(),
                         start=name)
     if best is None:
         return None, dict(info, reason="no start from the usual mount fits this view's floor edges")
