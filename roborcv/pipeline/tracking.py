@@ -118,7 +118,7 @@ def _witness_prep(src: "CameraSource", wc: int, t0: float, t1: float, scale: flo
     tm, mo, prev, kept = [], [], None, []
     # the one decode of this camera: the witness pass later reads the kept foregrounds, not the video
     for tf, fg, gain, fr in foregrounds(((tf, warp(tf, fr)) for tf, fr in iter_frames(src.path, f0, f1, scale=scale)),
-                                        cal, bgs):
+                                        cal, bgs, seen=(lambda t: stab.seen(t, h, w)) if stab is not None else None):
         g = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY)
         mo.append(float((cv2.absdiff(g, prev)[floor] > 12).mean()) if prev is not None else np.nan)
         tm.append(tf - src.offset_s)
@@ -153,11 +153,13 @@ def _witness_job(src: "CameraSource", prep: dict, wc: int, scale: float, anchor_
         if stab is not None:
             samples, _ = stab.turn(samples)
         lag, _ = scan_lag(samples, cal, bgs, fused, ROBOT_RADIUS_M[wc], robot_h, src.offset_s)
+        if not np.isfinite(lag):         # its lifts would land on the wrong hits
+            raise RuntimeError("its clock against the high cameras could not be found")
         note = (f"video runs {lag:+.2f} s against the anchor (from where the robots are found; the floor "
-                f"motion does not line up)") if np.isfinite(lag) else             "video sync with the high cameras not measurable, clocks taken as given"
+                f"motion does not line up)")
     wit = watch(kept_foregrounds(prep["kept"]), cal, bgs, fused,
                 ROBOT_RADIUS_M[wc], robot_h, cam,
-                lag if np.isfinite(lag) else 0.0, src.offset_s)
+                lag, src.offset_s)
     wit.notes += [f"{cam}: {n}" for n in prep["stab_notes"]]
     wit.notes.append(f"{cam}: low camera, witness only; {note}; each robot measured in "
                      f"{wit.seen[:, 0].mean():.0%} / {wit.seen[:, 1].mean():.0%} of frames")

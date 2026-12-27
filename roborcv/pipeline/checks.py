@@ -153,7 +153,7 @@ def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inli
     anchor = pick_anchor(cams, {c: out.tracks[c].meta["calib"] for c in cams}, out.tracks)
     out.anchor = anchor
     A = out.tracks[anchor]
-    # camera videos of one fight are offset by up to a second (neither audio nor file times show it):
+    # camera videos of one fight are offset by up to 4 s (neither audio nor file times show it):
     # put every camera on the anchor's clock first, from the floor motion both cameras see
     lags, sync_notes = sync_offsets(out.tracks, anchor, z=z)
     out.notes += sync_notes
@@ -167,11 +167,13 @@ def gate_cameras(out: "FightResult", z: float, max_px_640: float = 6.0, min_inli
             if abs(lag) > 0.02:
                 out.notes.append(f"{c}: video runs {lag:+.2f} s against {anchor}; moved onto its clock")
         else:
-            out.notes.append(f"{c}: video sync with {anchor} not measurable from floor motion; clocks taken as given")
+            # two views of different moments would be taken for one: one camera is better
+            out.notes.append(f"{c}: DROPPED, its clock against {anchor} could not be found")
+            out.dropped[c] = out.tracks.pop(c)
     cal_a = A.meta["calib"]
     checks = {}
     for c in cams:
-        if c == anchor:
+        if c == anchor or c not in out.tracks:
             continue
         B = out.tracks[c]
 

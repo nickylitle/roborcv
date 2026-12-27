@@ -586,3 +586,26 @@ def test_hit_found_by_its_sound_stays_near_the_fall(monkeypatch):
     monkeypatch.setattr(heard, "heard_falls", lambda *a: falls)
     out = heard.heard_candidates(None, None, 3, 0.045, window=0.6)
     assert [round(c["t"], 3) for c in out] == [10.35]
+
+
+def test_a_camera_whose_clock_cannot_be_found_is_dropped(monkeypatch):
+    """Its frames would be compared with other moments of the fight. It was kept as if its clock were right."""
+    from types import SimpleNamespace
+    from roborcv import crosscal
+    from roborcv.pipeline import FightResult, gate_cameras
+    from roborcv.track import TrackResult
+    monkeypatch.setattr(crosscal, "sync_offsets", lambda tracks, a, z: ({c: 0.0 if c == a else np.nan for c in tracks}, []))
+    rng = np.random.default_rng(4)
+    out, t = FightResult(None), np.arange(60) / 60
+    for cam in synth.standard_cameras(FLOOR, 640, 360, rng)[:2]:
+        corners, edges = synth.simulated_clicks(cam, FLOOR, rng)
+        cal = calibrate(cam.name, "sim", 640, 360, FLOOR, corners, edges)
+        xy = np.stack([np.c_[t - 0.5, np.full(60, y), np.full(60, 0.04)] for y in (-0.5, 0.5)], 1)
+        uv = np.stack([cal.to_image(xy[:, s]) for s in range(2)], 1)
+        no = np.zeros((60, 2), bool)
+        z = np.zeros((60, 2))
+        out.tracks[cam.name] = TrackResult(cam.name, t, uv, z + 1, no, no.copy(), z, z + 1, np.zeros((60, 2, 2)), z, z[:, 0],
+                                           z[:, 0], z * np.nan, z[:, 0], 640, 360, meta=dict(calib=cal))
+    gate_cameras(out, 0.04)
+    assert list(out.tracks) == [out.anchor] and len(out.dropped) == 1
+    assert "clock" in out.notes[-1]
