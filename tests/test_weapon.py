@@ -212,15 +212,13 @@ def test_pipeline_hook_and_storage(one, tmp_path):
     assert label == "A" and plateau == pytest.approx(210.0, rel=0.01) and len(store.samples_from_blob(f)) == len(one.timelines[0].t)
     taus = [r[0] for r in con.execute("SELECT tau_p50 FROM spinups ORDER BY t_start")]
     assert len(taus) == 3 and taus[0] == pytest.approx(0.7, rel=0.15)
-    # scripts/redo_weapon_drops.py rebuilds the per-hit weapon numbers from the stored timelines alone
+    # scripts/redo_weapon_drops.py measures the same numbers from the stored timelines alone
     import importlib.util
     from pathlib import Path
     spec = importlib.util.spec_from_file_location("redo", Path(__file__).parents[1] / "scripts" / "redo_weapon_drops.py")
     redo = importlib.util.module_from_spec(spec); spec.loader.exec_module(redo)
-    before = dict(con.execute("SELECT hit_id || name, p50 FROM quantities WHERE name LIKE 'weapon_A.%'").fetchall())
-    assert redo.redo(con) == dict(fights=1, before=4, after=4, ratio_moved=0)
-    after = dict(con.execute("SELECT hit_id || name, p50 FROM quantities WHERE name LIKE 'weapon_A.%'").fetchall())
-    assert after.keys() == before.keys() and all(after[k] == pytest.approx(before[k], rel=0.01, abs=0.01) for k in before)   # timelines stored as float32
+    *changes, count = redo.plan(con)
+    assert count["readings before"] == count["readings after"] == 4 and not any(changes)
     con.close()
 
 
@@ -273,3 +271,99 @@ def test_weapon_loudness_follows_the_robot_that_owns_it():
     w = r["abs"]["w"]
     assert 0.8 < w[0] < 1.2 and abs(w[1]) < 0.2 and r["abs"]["p_slot0"] > 0.95
     assert r["frames"] > 1500 and r["seconds"] >= 35
+
+
+FRAMES = np.arange(0, 30, 0.02)
+
+
+def drawn(label="A", falls=(), silent=()):
+    """A timeline drawn by hand: 200 Hz, at 200 r Hz for 2 s after each (t, r), not heard in the (t0, t1) spans."""
+    f = np.full(FRAMES.size, 200.0)
+    for t, r in falls:
+        f[(FRAMES > t - 0.01) & (FRAMES < t + 2.0)] = 200.0 * r
+    for a, b in silent:
+        f[(FRAMES > a - 0.01) & (FRAMES < b - 0.01)] = np.nan
+    return weapon.WeaponTimeline(label, FRAMES, f, np.full(f.size, 0.5), np.where(np.isfinite(f), 1.0, 0.0), 200.0)
+
+
+@pytest.mark.parametrize("silence", [0.0, 0.8])
+def test_climb_back_to_a_standstill_gives_an_upper_limit(silence):
+    """A climb so steep that it starts from a standstill at the hit says only how fast the weapon can have been."""
+    tl = drawn()
+    t = FRAMES - 10.0 - silence
+    tl.f[FRAMES > 9.99] = np.nan
+    climb = (t > -0.01) & (t < (0.23 if silence else 3.0))        # 12 frames: too few for the climb law
+    tl.f[climb] = 150.0 + 250.0 * t[climb] if silence else 200.0 - 195.0 * np.exp(-(t[climb] + 0.02) / 0.1)
+    d = weapon.hit_drop(tl, 10.0)
+    assert d["status"].startswith("unresolved") and "unresolved" in d["ke_lost"].notes
+    assert d["speed_post"].pct(5) > 0
+
+
+def test_spin_up_with_a_short_silence_is_listed_once():
+    tl = drawn()
+    tl.f[:] = np.where(FRAMES > 1.1, 200.0 - 200.0 * np.exp(-(FRAMES - 1.0) / 0.7), np.nan)
+    tl.f[(FRAMES > 1.3) & (FRAMES < 1.7)] = np.nan
+    assert len(weapon.spin_ups(tl)) == 1
+
+
+def test_two_weapons_heard_together_are_not_merged():
+    """A slower weapon that starts 1 s before the faster one stops is its own weapon. One that overlaps by
+    under a window is the same weapon, at a fall."""
+    def weapons(start):
+        paths = []
+        for a, b, hz in ((0, 500, 400.0), (start, 1000, 210.0)):
+            f = np.full(1000, np.nan)
+            f[a:b] = hz
+            on = np.isfinite(f)
+            paths.append(dict(f=f, sd=np.where(on, 1.0, np.nan), s=30.0 * on, lev=np.zeros((12, 1000), np.float32)))
+        return [w for w in weapon._weapons(paths, 0.02) if np.isfinite(w["f"]).any()]
+    assert len(weapons(450)) == 2
+    assert len(weapons(496)) == 1
+
+
+def test_shared_drop_is_noted_when_it_is_no_clear_fall():
+    """Two hits that share a drop count it once, also where it is a wobble of the track, not listed as a fall."""
+    tl = drawn()
+    tl.f[(FRAMES > 9.99) & (FRAMES < 10.05)] = 190.0
+    an = weapon.analyse(None, 0, 0.0, [9.9, 10.2], tls=[tl])
+    first, second = (h["weapons"][0] for h in an.hits)
+    assert not an.impacts and first["t_drop"] == second["t_drop"]
+    assert second["same_drop_as"] == 9.9 and "same drop as" in second["ke_lost"].notes
+    assert "same drop as" not in first["ke_lost"].notes
+
+
+def test_redo_corrects_stored_weapon_numbers(tmp_path):
+    """scripts/redo_weapon_drops.py on a database with each fault it corrects; a second run changes nothing."""
+    import importlib.util
+    from pathlib import Path
+    from roborcv import store
+    from roborcv.uncertainty import Quantity
+    spec = importlib.util.spec_from_file_location("redo", Path(__file__).parents[1] / "scripts" / "redo_weapon_drops.py")
+    redo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(redo)
+    con = store.connect(tmp_path / "r.sqlite")
+    for tl in (drawn("A", [(10.0, 0.6), (20.0, 0.7)]), drawn("B")):
+        con.execute("INSERT INTO weapons VALUES (?,?,?,?,?,?,?,?,?)", ("f", tl.label, None, 200.0, 30.0, *(
+            store._blob(x) for x in (tl.t, tl.f, tl.f_sd, tl.conf))))
+    flags = {5.0: "[]", 9.98: '["heard, not seen: weapon A fell with the robots together"]',
+             20.4: '["found by its sound: weapon A fell at 19.98 s with the robots together"]'}
+    for t, fl in flags.items():                  # every hit has both weapons, none losing speed, and one bad note
+        hid = con.execute("INSERT INTO hits (fight_id, t, valid, flags) VALUES ('f',?,1,?)", (t, fl)).lastrowid
+        for name in redo.NAMES:
+            q = Quantity(name, "-", np.zeros(4), notes="not valid: launch of x: airborne, floor-plane fit not valid; weapon")
+            con.execute("INSERT INTO quantities (fight_id, hit_id, name, p5, p50, p95, samples, notes) VALUES (?,?,?,?,?,?,?,?)",
+                        ("f", hid, name, 0.0, 0.0, 0.0, store._blob(q.samples), q.notes))
+    for t0, t1 in ((1.0, 4.0), (1.7, 4.0), (6.0, 8.0)):
+        con.execute("INSERT INTO spinups (fight_id, label, t_start, t_end) VALUES ('f','A',?,?)", (t0, t1))
+    con.commit()
+    delete, insert, renote, twice, _ = redo.plan(con)
+    assert redo.backup(con, tmp_path / "bak.sqlite", delete + [q for _, q in renote], twice) == 24 + 1
+    redo.apply(con, delete, insert, renote, twice)
+    ke = {(t, n[7]): (p50, notes) for t, n, p50, notes in con.execute(
+        "SELECT h.t, q.name, q.p50, q.notes FROM quantities q JOIN hits h USING (hit_id) WHERE q.name LIKE '%ke_lost_fraction'")}
+    assert set(ke) == {(5.0, "A"), (5.0, "B"), (9.98, "A"), (20.4, "A"), (20.4, "B")}      # B did not fall at 9.98 s
+    assert ke[9.98, "A"][0] == pytest.approx(0.64, abs=0.02) and ke[20.4, "A"][0] == pytest.approx(0.51, abs=0.02)
+    assert not any("not valid" in notes for _, notes in ke.values())
+    assert [r[0] for r in con.execute("SELECT t_start FROM spinups ORDER BY t_start")] == [1.0, 6.0]
+    assert not any(redo.plan(con)[:4])
+    con.close()

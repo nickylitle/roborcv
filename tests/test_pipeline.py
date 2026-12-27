@@ -576,3 +576,13 @@ def test_redone_hits_replace_only_what_changed(tmp_path):
     assert valid == 1 and "launch of a" in json.loads(flags)[0] and contact == 0.2
     bak = store.connect(tmp_path / "bak.sqlite")
     assert bak.execute("SELECT count(*) FROM quantities").fetchone()[0] == 2
+
+
+def test_hit_found_by_its_sound_stays_near_the_fall(monkeypatch):
+    """hit_drop looks for the fall 0.3 s either side of the hit, so a candidate sits within 0.25 s of its fall
+    while its window still holds both sides of the contact; where it cannot, the fall stays heard only."""
+    from roborcv.pipeline import heard
+    falls = [(dict(weapon="A"), 10.1, (10.0, 10.8)), (dict(weapon="A"), 20.02, (20.0, 20.98))]
+    monkeypatch.setattr(heard, "heard_falls", lambda *a: falls)
+    out = heard.heard_candidates(None, None, 3, 0.045, window=0.6)
+    assert [round(c["t"], 3) for c in out] == [10.35]

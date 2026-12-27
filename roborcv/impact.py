@@ -91,7 +91,7 @@ def audio_offset(clicks: list[list[tuple[float, float]]], gaps: list[tuple[float
         score += ok
     best = int(score.max())
     sel = offs[score == best]
-    widest = max((hi - lo for lo, hi in gaps), default=0.0) + 2 * EDGE_S
+    widest = max((hi - lo for cl, (lo, hi) in zip(clicks, gaps) if cl), default=0.0) + 2 * EDGE_S
     elsewhere = score[(offs < sel[0] - widest) | (offs > sel[-1] + widest)]
     rival = int(elsewhere.max()) if elsewhere.size else 0
     if best < min_hits or best < rival + 2 or sel[-1] - sel[0] > widest:

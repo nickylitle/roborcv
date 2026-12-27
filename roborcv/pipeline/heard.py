@@ -47,14 +47,15 @@ def heard_candidates(an, ref: TrackResult, weight_class: int, z: float, window: 
     """Hit candidates from weapon falls inside contacts (heard_falls), so they get 4K windows, the contact
     resolver and the hit fit like the video's own candidates. Only where the robots are seen apart again
     on both sides inside one hit window (0.1 s spare each side): over a longer contact no window holds a
-    before and an after to fit. The candidate sits mid-contact (its window then holds both sides); a fall
+    before and an after to fit. The candidate sits mid-contact (its window then holds both sides), or as near
+    to it as within 0.25 s of the fall: hit_drop looks for the fall 0.3 s either side of the hit. A fall
     within min_sep of one already taken adds nothing. In the n-batch 38% of such falls qualify; the rest
     stay heard only (median contact 1.6 s). The fall's audio time is kept as t_fall."""
     out = []
     for d, t_f, (lo, hi) in sorted(heard_falls(an, ref, weight_class, z), key=lambda x: x[1]):
-        if hi - lo > 2 * (window - 0.1):
+        t = float(np.clip(0.5 * (lo + hi), t_f - 0.25, t_f + 0.25))
+        if max(t - lo, hi - t) > window - 0.1:
             continue
-        t = 0.5 * (lo + hi)
         if any(abs(t - c["t"]) < min_sep for c in out):
             continue
         out.append(dict(t=t, dv=float("nan"), heard=d["weapon"], t_fall=t_f))
