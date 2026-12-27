@@ -507,3 +507,13 @@ def test_shove_fit_of_a_hit_found_by_its_sound_is_never_pooled():
     parted = hit()
     assert not distrust_heard_shove(parted, (4.8, 5.3, 5.0)) and not distrust_heard_shove(parted, None)
     assert parted.diagnostics["valid"] and not any(q.notes for q in parted.quantities.values())
+
+
+def test_hit_found_by_its_sound_stays_near_the_fall(monkeypatch):
+    """hit_drop looks for the fall 0.3 s either side of the hit, so a candidate sits within 0.25 s of its fall
+    while its window still holds both sides of the contact; where it cannot, the fall stays heard only."""
+    from roborcv.pipeline import heard
+    falls = [(dict(weapon="A"), 10.1, (10.0, 10.8)), (dict(weapon="A"), 20.02, (20.0, 20.98))]
+    monkeypatch.setattr(heard, "heard_falls", lambda *a: falls)
+    out = heard.heard_candidates(None, None, 3, 0.045, window=0.6)
+    assert [round(c["t"], 3) for c in out] == [10.35]

@@ -121,3 +121,11 @@ def test_impact_time_prior_narrows_the_velocity_change(monkeypatch):
     assert qt["p5"] <= truth <= qt["p95"] and abs(qt["p50"] - truth) < 0.3, (qt, truth)
     assert abs(qf["p50"] - truth) > 2 * abs(qt["p50"] - truth)             # anywhere in the gap: read low
     assert qt["p95"] - qt["p5"] < 0.9 * (qf["p95"] - qf["p5"]), (qt, qf)
+
+
+def test_a_contact_too_long_to_fit_does_not_hide_a_rival_offset():
+    """Four hits agree on one offset and three on another: undecided, also with a long contact (no clicks)."""
+    gaps = [(3.0 * i, 3.0 * i + 0.1) for i in range(7)]
+    clicks = [[(lo + 0.05 + (-0.2 if i < 4 else 0.15), 20.0)] for i, (lo, _) in enumerate(gaps)]
+    assert np.isnan(impact.audio_offset(clicks, gaps)[0])
+    assert np.isnan(impact.audio_offset(clicks + [[]], gaps + [(40.0, 41.0)])[0])

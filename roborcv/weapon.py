@@ -294,7 +294,8 @@ def _weapons(paths: list[dict], dt: float, n_max: int = 2, tol: float = 0.13, jo
        or starts within join_s of it, if the weapon could have moved from one to the other: any
        fall, but a rise only at a motor's rate. Longer pieces choose first.
     3. A weapon that starts right after another's piece ends, lower, and after which the other is
-       never heard again, is the same weapon running slower (damaged or throttled): merged.
+       never heard again, is the same weapon running slower (damaged or throttled): merged. One heard
+       beside the other for longer than the window that mixes both speeds of a fall is a second weapon.
     4. A weapon heard again after 10 s of silence, slower and only briefly, is a third family there.
     5. The n_max weapons heard longest are kept."""
     pcs = _pieces(paths, dt)
@@ -353,7 +354,8 @@ def _weapons(paths: list[dict], dt: float, n_max: int = 2, tol: float = 0.13, jo
                 continue
             first = min(other, key=lambda q: q["a"])
             last = max(mine, key=lambda q: q["a"])
-            if last["a"] < first["a"] and first["a"] - last["b"] <= join_s / dt and can_follow(last, first):
+            if (last["a"] < first["a"] and -NFFT / HOP <= first["a"] - max(q["b"] for q in mine) <= join_s / dt
+                    and can_follow(last, first)):
                 for q in other:
                     q["weapon"] = k
     for k in ids:                                                 # a jump up inside one weapon: the shorter piece is wrong
@@ -480,16 +482,19 @@ def _measure(tl: WeaponTimeline, a: int, b: int, t_hit: float | None = None, max
     if out["conf"] < min_conf:
         return dict(out, status="tone too weak around the hit")
     pre, _ = _speed_at(tl, before, td, t_lo, t_lo, rng, n)
-    post, climbs = _speed_at(tl, after, td, t_lo, t_hi, rng, n)
+    post, _ = _speed_at(tl, after, td, t_lo, t_hi, rng, n)
     silent = t_hi - t_lo
+    stood = post is not None and np.percentile(post, 5) <= 0       # the climb reaches back to a standstill
     if pre is None or post is None and silent <= 0.15:
         return dict(out, status=f"not heard {'before' if pre is None else 'after'} the hit")
     out["climbing"] = bool(tl.f[before[-1]] > 1.03 * tl.f[before[max(-25, -len(before))]])   # still spinning up when hit
-    if silent > 0.15:
+    if silent > 0.15 or stood:
         first = rng.normal(tl.f[b], tl.f_sd[b], n)
-        if post is None or silent > max_silence_s or (climbs and np.percentile(post, 5) <= 0):
+        if post is None or silent > max_silence_s or stood:
             pre, post = _speed_at(tl, before, np.full(n, t_lo), t_lo, t_lo, rng, n)[0], first
-            out["status"] = f"unresolved: silent {silent:.1f} s after the hit, upper limit from the first speed heard again"
+            why = (f"silent {silent:.1f} s after the hit" if silent > 0.15 else
+                   "the climb after the hit reaches back to a standstill")
+            out["status"] = f"unresolved: {why}, upper limit from the first speed heard again"
         else:                                                      # between the two bounds, a free climb more likely
             post = post + rng.uniform(0, 1, n) ** 2 * (first - post)
     if np.percentile(pre, 95) - np.percentile(pre, 5) > 0.1 * np.median(pre):
@@ -531,8 +536,8 @@ def hit_drop(tl: WeaponTimeline, t_hit: float, search_s: float = 0.3, **kw) -> d
     through the silence (the climb law fitted to what follows: the lowest the speed can have been) or been held until
     it is heard again (the first speed heard: the highest). The after value is drawn between the two
     with weight u squared, u uniform: half the draws lie in the quarter next to the free climb. A
-    silence longer than max_silence_s, or a free climb that reaches back to a standstill, leaves only
-    the upper limit (status and notes start with "unresolved", as for the other hit numbers).
+    silence longer than max_silence_s, or a climb that reaches back to a standstill (after any silence or
+    none), leaves only the upper limit (status and notes start with "unresolved", as for the other hit numbers).
     Returns status "ok" with Quantity samples, or the reason the weapon could not be measured."""
     near = [(a, b) for a, b in _drops(tl) if t_hit - search_s <= tl.t[a] <= t_hit + search_s]
     if near:
@@ -566,6 +571,8 @@ def spin_ups(tl: WeaponTimeline, min_gain: float = 1.25, max_s: float = 8.0, n: 
         if len(idx) < 15:
             continue
         idx = idx[int(np.argmin(tl.f[idx][:max(1, int(np.argmax(tl.f[idx])))])):]   # from the lowest speed before the top
+        if out and tl.t[idx[0]] < out[-1]["t_end"]:                # the same climb, met again after a short silence
+            continue
         t, f = tl.t[idx] - tl.t[idx[0]], tl.f[idx]
         if t[-1] < 1.0 or np.percentile(f, 90) < min_gain * f[0]:
             continue
@@ -595,24 +602,36 @@ class WeaponAnalysis:
     loudness: list[dict] = field(default_factory=list)  # per weapon: loudness_evidence(), whose it may be
 
 
+def shared_drops(hits: list[dict]) -> dict:
+    """Two hits close together can share one drop: the numbers of the second one in the list get a note, so
+    that the drop counts once. hits: as in WeaponAnalysis. -> {(weapon, t_drop): time of the hit that has it}"""
+    taken: dict = {}
+    for h in hits:
+        for d in h["weapons"]:
+            if not d["sudden"]:
+                continue
+            drop = d["weapon"], d["t_drop"]
+            t = taken.get(drop)
+            if t is None:
+                taken[drop] = h["t"]
+            elif "speed_ratio" in d:
+                d["same_drop_as"] = t
+                for q in ("speed_pre", "speed_post", "speed_ratio", "ke_lost"):
+                    d[q].notes += f"; same drop as the hit at {t:.2f} s"
+    return taken
+
+
 def analyse(x: np.ndarray, rate: int, t0: float, hit_times=(), t_from: float | None = -1.0,
             t_to: float | None = None, tls: list[WeaponTimeline] | None = None) -> WeaponAnalysis:
     """Timelines, per-hit speed drops, all sudden drops and spin-ups for one fight. t0 = fight-clock
     time of sample 0. tls: the timelines when already worked out (the hit times changed since)."""
     tls = timelines(x, rate, t0, t_from=t_from, t_to=t_to) if tls is None else tls
     hits = [dict(t=float(th), weapons=[hit_drop(tl, float(th)) for tl in tls]) for th in hit_times]
-    falls = [dict(d, hit_t=None) for tl in tls for d in impacts(tl)       # a wobble of the track is not a fall
+    falls = [d for tl in tls for d in impacts(tl)                  # a wobble of the track is not a fall
              if "speed_ratio" not in d or d["speed_ratio"].pct(95) < 1.0]
-    seen = {(d["weapon"], d["t_drop"]): d for d in falls}
-    for h in hits:                                                 # two hits close together can share one drop
-        for d in h["weapons"]:
-            fall = seen.get((d["weapon"], d.get("t_drop"))) if d["sudden"] else None
-            if fall and fall["hit_t"] is None:
-                fall["hit_t"] = h["t"]
-            elif fall and "speed_ratio" in d:
-                d["same_drop_as"] = fall["hit_t"]
-                for q in ("speed_pre", "speed_post", "speed_ratio", "ke_lost"):
-                    d[q].notes += f"; same drop as the hit at {fall['hit_t']:.2f} s"
+    taken = shared_drops(hits)
+    for d in falls:
+        d["hit_t"] = taken.get((d["weapon"], d["t_drop"]))
     return WeaponAnalysis(tls, hits, [s for tl in tls for s in spin_ups(tl)], falls)
 
 
