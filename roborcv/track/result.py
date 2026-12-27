@@ -36,7 +36,13 @@ class TrackResult:
     held: np.ndarray | None = None        # (F, 2) lost, but nothing has moved where it vanished: still there
     look: np.ndarray | None = None        # (F, 2) which of a robot's two heading templates fitted (0, 1; -1 no view):
                                           # each has its own zero, so each gets its own turn to the front
+    source: np.ndarray | None = None      # (F, 2) which of the tracker's two slots this data came from: its heading
+                                          # templates are per tracker slot, and swap_slots moves data between slots
     meta: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        if self.source is None:
+            self.source = np.tile([0, 1], (len(self.t), 1))
 
     def save(self, path) -> None:
         """Write the track as a compressed .npz (the fields above, by name)."""
@@ -50,6 +56,7 @@ class TrackResult:
                             theta_conf=(self.theta_conf if self.theta_conf is not None else np.zeros((len(self.t), 2))).astype(np.float32),
                             held=(self.held if self.held is not None else np.zeros((len(self.t), 2), bool)),
                             look=(self.look if self.look is not None else np.zeros((len(self.t), 2))).astype(np.int8),
+                            source=self.source.astype(np.int8),
                             # t is on the anchor camera's clock: how far this camera's own video runs behind it
                             video_lag_s=float(self.meta.get("video_lag_s", np.nan)),
                             # the turn that put each robot's heading on its front, per frame (nan: relative only)
@@ -68,7 +75,8 @@ class TrackResult:
                  z["house_uv"] if "house_uv" in z else None,
                  z["motion"].astype(float) if "motion" in z else None,
                  z["theta_conf"].astype(float) if "theta_conf" in z else None,
-                 z["held"] if "held" in z else None, z["look"].astype(int) if "look" in z else None)
+                 z["held"] if "held" in z else None, z["look"].astype(int) if "look" in z else None,
+                 z["source"].astype(int) if "source" in z else None)
         if "video_lag_s" in z and np.isfinite(float(z["video_lag_s"])):
             tr.meta["video_lag_s"] = float(z["video_lag_s"])
         tr.meta["heading_front_rad"] = (np.broadcast_to(z["heading_front"].astype(float), (len(tr.t), 2)).copy()
@@ -79,7 +87,7 @@ class TrackResult:
     def swap_slots(self, mask: np.ndarray) -> None:
         """Exchange slot 0 and slot 1 data on the frames in mask (identity correction)."""
         for name in ("uv", "area", "merged", "missing", "theta", "theta_conf", "elong", "footprint", "activity", "app",
-                     "held", "look"):
+                     "held", "look", "source"):
             a = getattr(self, name)
             if a is None:
                 continue

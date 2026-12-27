@@ -115,7 +115,7 @@ def headings(patch: np.ndarray, n_ang: int = 72, max_shift: int = 5, min_conf: f
         # a robot that drives upside down shows its underside, which the top's template does not fit: a
         # second template from the half of the frames the first fits worst, each frame taking the better
         s1 = match(sub, T)[2]
-        T2 = learn(sub[s1 < np.median(s1)])
+        T2 = learn(sub[np.sort(np.argsort(s1, kind="stable")[: len(sub) // 2])])     # by rank: scores can tie
         # kept only when it is a different look: if it fits the first template better than a typical frame
         # does, it is the same top seen blurred or lit differently, and on Larg v Supernova's labels using it
         # anyway added more wrong headings than right ones

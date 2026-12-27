@@ -37,7 +37,18 @@ def _track_evidence(run: FightRun) -> list[events.Evidence]:
     cal = ref.meta["calib"]
     xy = floor_xy(ref, cal, z_nom)
     good = ~ref.missing & np.isfinite(xy).all(2)
-    sep = np.linalg.norm(xy[:, 0] - xy[:, 1], axis=1)
+    # a robot held where it vanished (nothing has moved there since: a dead robot sunk into the
+    # background) is still there and still: it counts as seen, at its last place, for contact and immobility
+    xy_e, good_e = xy.copy(), good.copy()
+    if ref.held is not None:
+        for s_ in range(2):
+            hold = ref.held[:, s_] & ~good[:, s_]
+            if hold.any() and good[:, s_].any():
+                last = np.maximum.accumulate(np.where(good[:, s_], np.arange(len(ref.t)), -1))
+                use = hold & (last >= 0)
+                xy_e[use, s_] = xy[last[use], s_]
+                good_e[use, s_] = True
+    sep = np.linalg.norm(xy_e[:, 0] - xy_e[:, 1], axis=1)
     contact = (sep < 2 * ROBOT_RADIUS_M[wc] + 0.15) | ref.merged.any(1)
     fire_slot = np.full(len(ref.t), -1)
     okf = np.isfinite(ref.fire_xy).all(1)
@@ -64,17 +75,6 @@ def _track_evidence(run: FightRun) -> list[events.Evidence]:
     hev, house_active = events.house_bot_evidence(ref.t[inside], hxy[inside])
     contact = contact.copy()
     contact[inside] |= house_active                # while the house bot moves, robot motion may be pushed
-    # a robot held where it vanished (nothing has moved there since: a dead robot sunk into the
-    # background) is still there and still: it counts as seen, at its last place, for immobility
-    xy_e, good_e = xy.copy(), good.copy()
-    if ref.held is not None:
-        for s_ in range(2):
-            hold = ref.held[:, s_] & ~good[:, s_]
-            if hold.any() and good[:, s_].any():
-                last = np.maximum.accumulate(np.where(good[:, s_], np.arange(len(ref.t)), -1))
-                use = hold & (last >= 0)
-                xy_e[use, s_] = xy[last[use], s_]
-                good_e[use, s_] = True
     ev += events.vision_evidence(ref.t[inside], xy_e[inside], good_e[inside], ref.fire_px[inside],
                                  fire_slot[inside], contact[inside], floor_half_m=(floor_m[0] / 2, floor_m[1] / 2),
                                  wall_band_m=ROBOT_RADIUS_M[wc] + 0.15)

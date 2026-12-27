@@ -252,7 +252,8 @@ def fill_from_contacts(t, xy, clean, windows, max_step_s: float = 0.1) -> int:
     Returns the number of robot-frames filled."""
     t = np.asarray(t, float)
     n = 0
-    for k in {f.rsplit(".", 1)[0] for f in windows.files if f.startswith("contact@")}:
+    # in a fixed order: where two contacts overlap, the first one fills the frame
+    for k in sorted({f.rsplit(".", 1)[0] for f in windows.files if f.startswith("contact@")}):
         tc, xc, ok = windows[f"{k}.t"], windows[f"{k}.xy"], windows[f"{k}.ok"]
         for s in range(2):
             j = np.flatnonzero(ok[:, s] & np.isfinite(xc[:, s]).all(1))
@@ -393,22 +394,32 @@ def fight_behaviour(export_dir, calib_root=None, window=(0.0, np.inf)) -> dict |
     dur = float(f.get("duration_s") or np.inf)
     # a fight won by knockout, TKO or tap-out is measured only up to the loser's last drive: after that
     # one robot is dead, and both robots' numbers would describe that, not their driving
-    t_end = dur
+    t_end = t_hits = dur
     if f.get("winner_slot") is not None and str(f.get("win_method", "")).upper() in ("KO", "TKO", "TO"):
         t_dead = last_driven(tr.t, vel, 1 - int(f["winner_slot"]), dur)
-        t_end = min(dur, t_dead) if np.isfinite(t_dead) else dur
-    t_start, t_end = float(window[0]), min(t_end, float(window[1]))
+        if np.isfinite(t_dead):                     # the hit that ended it comes just after that last drive
+            t_end, t_hits = min(dur, t_dead), min(dur, t_dead + 2.0)
+    t_start, t_end, t_hits = float(window[0]), min(t_end, float(window[1])), min(t_hits, float(window[1]))
     robots = drive_metrics(tr.t, pos, vel, cal.floor_m, tr.merged.any(1), heading, t_start, t_end)
-    valid = [h for h in S.get("hits", []) if h.get("valid") and max(0.0, t_start) <= h["t"] <= min(dur, t_end)]
+    valid = [h for h in S.get("hits", []) if h.get("valid") and max(0.0, t_start) <= h["t"] <= t_hits]
     hits = hit_metrics(tr.t, pos, vel, cal.floor_m, [h["t"] for h in valid], heading)
-    num = lambda q, k: (np.nan if (q.get(k) or {}).get("p50") is None else float(q[k]["p50"]))
+    def dv(h, s):
+        """Robot s's median velocity change in hit h (NaN when not measured or not valid), and 1 when it is not
+        resolved: then the change was too small to tell from none."""
+        q = h["quantities"].get(f"slot{s}.dv") or {}
+        note = q.get("notes") or ""
+        if q.get("p50") is None or "not valid" in note:
+            return np.nan, None
+        return float(q["p50"]), int("unresolved" in note)
+
     arch = {i: a for i, a in enumerate(S.get("robots") or [])}
     in_fight = (tr.t >= 0) & (tr.t <= dur)
     for r in hits:
         h, s = valid[[x["t"] for x in valid].index(r["t"])], r["slot"]
+        (mine, mine_un), (theirs, theirs_un) = dv(h, s), dv(h, 1 - s)
         r.update(hit_id=h.get("hit_id"), robot=f[f"slot{s}"], opponent=f[f"slot{1 - s}"],
-                 dv_p50=num(h["quantities"], f"slot{s}.dv"), opp_dv_p50=num(h["quantities"], f"slot{1 - s}.dv"),
-                 identity_p=h.get("identity_p"))
+                 dv_p50=mine, opp_dv_p50=theirs, identity_p=h.get("identity_p"),
+                 dv_unresolved=mine_un, opp_dv_unresolved=theirs_un)
     fi = tr.meta.get("heading_front_info") or []      # how each front was decided (older exports: none)
     for s, r in enumerate(robots):
         a = arch.get(s) or {}
@@ -466,7 +477,7 @@ def pool(outbox, out_dir=None, robots_csv=None, calib_root=None, window=(0.0, np
         head = dict(fight_id=fid, job=os.path.basename(d), weight=f["weight_class"], camera=b["camera"],
                     win_method=f.get("win_method"), duration_s=round(float(f.get("duration_s") or np.nan), 1))
         for r in b["robots"]:
-            if not r["family"] and r["robot"] in arch:
+            if r["family"] in ("", "unknown") and r["robot"] in arch:
                 r["family"], r["kind"] = arch[r["robot"]]
             rows.append({**head, **r})
         for h in b["hits"]:
@@ -480,7 +491,8 @@ def pool(outbox, out_dir=None, robots_csv=None, calib_root=None, window=(0.0, np
                     wr = csv.DictWriter(fh, list(table[0]))
                     wr.writeheader()
                     for r in table:
-                        wr.writerow({k: (f"{v:.4g}" if isinstance(v, float) else v) for k, v in r.items()})
+                        wr.writerow({k: (("" if np.isnan(v) else f"{v:.4g}") if isinstance(v, float) else v)
+                                     for k, v in r.items()})
     return rows, hit_rows
 
 
@@ -522,8 +534,9 @@ def summary_text(rows, hit_rows) -> str:
         L.append(f"{label:<8} initiated {i.mean() if len(i) else np.nan:.2f} (n={len(i)})   driving in, opponent off the front, "
                  f"median {np.median(o) if len(o) else np.nan:.0f} deg (n={len(o)})   pinned at a wall "
                  f"{p.mean() if len(p) else np.nan:.2f} (n={len(p)})")
-    both = np.c_[H("initiator"), H("dv_p50"), H("opp_dv_p50")]
-    both = both[np.isfinite(both).all(1) & (both[:, 0] == 1)]
-    L.append(f"the robot driving in took the smaller velocity change in {int((both[:, 1] < both[:, 2]).sum())} "
+    measured = lambda h: h.get("initiator") == 1 and not h.get("dv_unresolved") and not h.get("opp_dv_unresolved")
+    both = np.c_[H("dv_p50", measured), H("opp_dv_p50", measured)]
+    both = both[np.isfinite(both).all(1)]
+    L.append(f"the robot driving in took the smaller velocity change in {int((both[:, 0] < both[:, 1]).sum())} "
              f"of {len(both)} hits where both changes were measured")
     return "\n".join(L)

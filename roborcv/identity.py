@@ -174,6 +174,9 @@ def reidentify(tr: TrackResult, ref_window: tuple[float, float] = (0.3, 3.0), p_
         refs = [[np.asarray(h, float)] for h in tr.meta["look_sigs"]]
     else:
         win = (tr.t >= ref_window[0]) & (tr.t <= ref_window[1]) & valid.all(1)
+        # only up to the first contact, after which the labels may be swapped (if that leaves enough frames)
+        before = win & ~np.logical_or.accumulate(tr.merged.any(1))
+        win = before if before.sum() >= 15 else win
         if win.sum() < 3:
             return dict(ok=False, reason="no clean frames in the reference window")
         refs = [[_mean_sig(tr.app[win, s])] for s in range(2)]

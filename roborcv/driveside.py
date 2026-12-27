@@ -242,8 +242,12 @@ def _families(robots_csv) -> dict:
     if not Path(robots_csv).exists():
         return {}
     with open(robots_csv, newline="", encoding="utf-8") as fh:
-        return {r["robot"]: "multibot" if "multi" in (r.get("weapon_text") or "").lower() else r["family"]
-                for r in csv.DictReader(fh)}
+        return {r["robot"]: _family(r) for r in csv.DictReader(fh)}
+
+
+def _family(r: dict) -> str:
+    """Weapon family of one archetype row ("multibot" when its weapon row says so), "" when there is none."""
+    return "multibot" if "multi" in (r.get("weapon_text") or "").lower() else r.get("family") or ""
 
 
 def fight_drive_side(export_dir, calib_root=None, families: dict | None = None) -> dict | None:
@@ -255,7 +259,8 @@ def fight_drive_side(export_dir, calib_root=None, families: dict | None = None) 
         return None
     f, tr = L["fight"], L["track"]
     names = [f["slot0"], f["slot1"]]
-    fam = [(families or {}).get(n, "") for n in names]
+    own = L["summary"].get("robots") or [{}, {}]            # the families the fight was processed with
+    fam = [(families or {}).get(n) or _family(own[s]) for s, n in enumerate(names)]
     width = [float(np.nanmedian(tr.footprint[:, s, 1])) if np.isfinite(tr.footprint[:, s, 1]).any() else np.nan
              for s in range(2)]
     hits = [h["t"] for h in L["summary"].get("hits", []) if h.get("valid")]
@@ -309,5 +314,6 @@ def pool(outbox, out_csv=None, robots_csv=None, calib_root=None) -> list[dict]:
             w = csv.DictWriter(fh, list(rows[0]))
             w.writeheader()
             for r in rows:
-                w.writerow({k: (f"{v:.4g}" if isinstance(v, float) else v) for k, v in r.items()})
+                w.writerow({k: (("" if np.isnan(v) else f"{v:.4g}") if isinstance(v, float) else v)
+                            for k, v in r.items()})
     return rows

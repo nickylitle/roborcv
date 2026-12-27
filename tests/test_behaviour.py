@@ -218,3 +218,56 @@ def test_contact_box_yaw_fills_the_heading_through_a_merge(tmp_path):
     before = heading[:, 1].copy()
     heading_from_contacts(t, heading, np.load(tmp_path / "w.npz"))
     assert np.array_equal(np.isnan(heading[:, 1]), np.isnan(before))
+
+
+def test_overlapping_contacts_fill_the_same_way_every_time():
+    from roborcv.behaviour import fill_from_contacts
+    t = np.arange(0, 1, 0.02)
+    keys = [f"contact@0.{k}00" for k in range(8)]             # eight contacts that disagree on the same frames
+    got = set()
+    for order in (keys, keys[::-1]):
+        w = {}
+        for k in order:
+            w.update({f"{k}.t": t, f"{k}.xy": np.full((len(t), 2, 2), float(k[-3])), f"{k}.ok": np.ones((len(t), 2), bool)})
+        class Z(dict):
+            files = property(lambda self: list(self))
+        xy = np.full((len(t), 2, 2), np.nan)
+        fill_from_contacts(t, xy, np.zeros((len(t), 2), bool), Z(w))
+        got.add(float(xy[5, 0, 0]))
+    assert got == {0.0}
+
+
+def test_hit_rows_keep_the_last_hit_and_leave_out_numbers_that_are_not_valid(tmp_path, monkeypatch):
+    """A knockout blow lands just after the loser's last drive: it belongs to the hits. A velocity change marked
+    not valid is left empty, an unresolved one is marked, and the tables have empty cells, not "nan"."""
+    import csv
+    from roborcv import behaviour
+    t = np.arange(0, 30, 1 / 30)
+    F = len(t)
+    pos = np.zeros((F, 2, 2))
+    pos[:, 0, 0], pos[:, 1, 0] = np.sin(t), np.minimum(t, 20.0) * 0.1 - 1.0     # robot 1 stops at 20 s
+    vel = np.gradient(pos, t, axis=0) * [[[1.0], [5.0]]]                            # it drives at 0.5 m/s until then
+    q = lambda v, note="": dict(p50=v, notes=note)
+    hits = [dict(hit_id=1, t=10.0, valid=True, identity_p=0.0, quantities={
+                "slot0.dv": q(1.0), "slot1.dv": q(9.0, "not valid: launch of B at 10.0 s")}),
+            dict(hit_id=2, t=21.0, valid=True, identity_p=0.0, quantities={
+                "slot0.dv": q(0.2, "unresolved: consistent with no change"), "slot1.dv": q(3.0)}),
+            dict(hit_id=3, t=25.0, valid=True, identity_p=0.0, quantities={})]
+    fight = dict(fight_id="e/W-1", weight_class=12, slot0="A", slot1="B", winner_slot=0, win_method="KO", duration_s=30.0)
+    none = np.zeros((F, 2), bool)
+    track = type("T", (), dict(t=t, merged=none, held=none, camera="cam", meta={}))()
+    robots = [dict(family="unknown", kind="unknown"), dict(family="vertical", kind="drum")]
+    monkeypatch.setattr(behaviour, "load_fight", lambda *a: dict(
+        summary=dict(hits=hits, robots=robots), fight=fight, track=track, cal=type("C", (), dict(floor_m=FLOOR))(), t=t,
+        pos=pos, vel=vel, heading=np.full((F, 2), np.nan), clean=~none, contact_filled=0, heading_filled=0))
+    monkeypatch.setattr(behaviour, "newest_exports", lambda outbox: {"e/W-1": "job"})
+    (tmp_path / "robots.csv").write_text("robot,family,kind\nA,lifter,lifter\nB,flipper,flipper\n")
+    rows, hit_rows = behaviour.pool("", tmp_path, tmp_path / "robots.csv")
+    assert rows[0]["measured_to_s"] < 20.2 and rows[0]["n_hits"] == 2          # the 21 s hit in, the 25 s one out
+    assert [r["family"] for r in rows] == ["lifter", "vertical"]
+    a = {(h["hit_id"], h["slot"]): h for h in hit_rows}
+    assert a[1, 0]["dv_p50"] == 1.0 and np.isnan(a[1, 0]["opp_dv_p50"]) and np.isnan(a[1, 1]["dv_p50"])
+    assert a[2, 0]["dv_unresolved"] == 1 and a[2, 0]["opp_dv_unresolved"] == 0 and a[2, 1]["opp_dv_unresolved"] == 1
+    for name in ("driving.csv", "driving_hits.csv"):
+        cells = [v for r in csv.DictReader(open(tmp_path / name, encoding="utf-8")) for v in r.values()]
+        assert "" in cells and "nan" not in cells

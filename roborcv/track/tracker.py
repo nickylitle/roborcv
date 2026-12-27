@@ -121,6 +121,7 @@ class RobotTracker:
         # ghost (the background still shows something that has left, such as the parked house bot)
         self.floor_bins = self._floor_bins(bg)
         self.area_ref: list[float | None] = [None, None]   # each robot's floor area (m2) when seen alone
+        self.first_areas: list[list[float]] = [[], []]     # the same in its first frames, before any contact
         self.since_merge = 999
         self.parked: np.ndarray | None = None        # where something stood still this block (set by the caller)
         # object permanence: a robot that vanishes stays where it was last seen until something moves
@@ -403,7 +404,7 @@ class RobotTracker:
         ok[[self.pin[s_] is not None for s_ in range(2)]] = True
         # a blob far bigger than a robot is not one robot (house bot, robot + house bot, debris pile)
         barea = np.array([b.area for b in bl]) * self._m2_per_px2(np.array([[b.cx, b.cy] for b in bl]))
-        ok &= (barea <= self.max_area_m2)[None, :]
+        ok &= barea[None, :] <= np.array([[self._size_limit(s_)] for s_ in range(2)])
         # robots do not teleport. A track is in one of three states: seen last frame (alone or
         # in contact), so within a frame's travel of where it was seen; vanished with nothing moving
         # at that spot since, so still there (a stopped robot that sank into the background), give
@@ -497,6 +498,8 @@ class RobotTracker:
                 if bmatch:
                     am = bmatch[0].area * float(self._m2_per_px2(meas[s][None])[0])
                     self.area_ref[s] = am if self.area_ref[s] is None else 0.95 * self.area_ref[s] + 0.05 * am
+                    if away and sure and len(self.first_areas[s]) < 60:
+                        self.first_areas[s].append(am)
 
     def _note_contact(self, contact: bool) -> None:
         """Keep count of the frames since the robots last shared a blob."""
@@ -929,6 +932,14 @@ class RobotTracker:
                 self.house_area_m2 = self.house_area_m2 and max(self.house_area_m2, big)
             return int(ok.sum())
         return 0
+
+    def _size_limit(self, s: int) -> float:
+        """The largest blob that can be robot s. A limit raised for a far bigger robot (learn_looks) is not for
+        its usual-sized opponent, whose track would then take the bigger robot or the house bot: each robot's
+        own size in its first frames bounds it."""
+        first = self.first_areas[s]
+        own = max(2.5 * self.robot_area_m2, 2.5 * float(np.median(first))) if len(first) >= 15 else np.inf
+        return min(self.max_area_m2, own)
 
     def _one_size(self, b: Blob, of_larger: float | None = None) -> bool:
         """Is a blob's floor area well under the two robots' areas together (or, given of_larger, no more

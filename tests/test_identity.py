@@ -125,3 +125,26 @@ def test_names_are_uncertain_after_a_long_contact_colour_cannot_check():
     got = sorted(float(x[0]) for x in store.pooled_samples(con, "dv", robot="larg"))
     assert got == [1.0, 3.0]                       # the hit whose names may be swapped is left out
     assert len(store.pooled_samples(con, "dv")) == 3
+
+
+def test_reference_looks_end_at_the_first_contact():
+    """The robots meet at 1.2 s and the tracker comes out of it with them swapped. The looks to compare with
+    must come from before that, not from the whole first three seconds, most of them swapped."""
+    from roborcv.identity import reidentify
+    from roborcv.track import SIG_BINS, TrackResult
+    t = np.arange(0, 8, 1 / 30)
+    F = len(t)
+    looks = np.zeros((2, SIG_BINS))
+    looks[0, :10], looks[1, 40:50] = 0.1, 0.1
+    on = (t >= 1.5).astype(int)
+    app = np.stack([looks[on], looks[1 - on]], 1) + np.random.default_rng(1).uniform(0, 0.01, (F, 2, SIG_BINS))
+    app /= app.sum(-1, keepdims=True)
+    merged = np.repeat(((t >= 1.2) & (t < 1.5))[:, None], 2, 1)
+    app[merged] = 0
+    uv = np.stack([np.c_[100 + 10 * t, 100 + 0 * t], np.c_[300 + 0 * t, 200 + 5 * t]], 1)
+    z2, z = np.zeros((F, 2)), np.zeros(F)
+    tr = TrackResult("cam", t, uv, z2 + 400, merged, merged & False, z2, z2 + 1, np.zeros((F, 2, 2)), z2, z, z,
+                     np.zeros((F, 2)), z, 640, 360, app=app)
+    reidentify(tr)
+    for s in range(2):
+        assert (tr.app[~merged[:, 0], s] @ looks[s] > tr.app[~merged[:, 0], s] @ looks[1 - s]).all()
