@@ -1050,6 +1050,35 @@ Three bugs that the function sweep (`scripts/sweep.ps1`) found:
 `scripts/redo_spin_energy.py` corrects the first two in a stored database without video. The third needs the
 fight processed again: 715 stored fights hold a camera that this check turned, some of them rightly.
 
+## Which frames and which contact a hit is measured from (26 December 2026)
+
+Four more bugs from the sweep, all in what the hit fit is given:
+
+- **Near a wall, a millimetre of position noise cut the segment.** The rule was "closer to the wall than one frame
+  ago". It is now 3 cm nearer than the robot has been (`segments.WALL_CLOSE_M`).
+- **Two stray frames in a row beside the contact hid each other**: each looked fair beside the other, and the
+  fit read a huge velocity. `_spikes` now also tests those two together.
+- **The contact ended too early**: at a robot "seen alone again" that had not gone out of sight yet. Checked on
+  99 clear knocks of a robot in sight all through such a contact (the break in its path, 5 of 14 fights): the
+  old contact held about 17% of them, the new one about 80%. Many contacts then prove longer than 0.35 s, and
+  those hits are no longer measured: their numbers mixed motion from before and after the impact.
+- **An earlier touch in the window was used** instead of the one at the hit's own contact (`pick_touch`).
+
+`scripts/redo_hits.py` refits stored hits from `windows.npz`. A robot is replaced only where the frames its
+fit uses changed (each camera's frame counts are stored). With the old rules put back, the script changes 2%
+of robots, with the new ones 28%. Synthetic fights give the same numbers before and after: they have
+no walls in reach, stray frames or double contacts, so they only show that nothing else moved.
+
+Of 13,975 hits with stored positions 4,938 changed (7,862 robot-hits): 757 became usable, 582 no longer are.
+Where both robots are measured before and after (183 hits), their impulses oppose as well as before (median
+0.93). Total energy, resolved robot-hits, median, 1 in 10 and 1 in 100 (J):
+
+| | before | after |
+|---|---|---|
+| 3 lb | 5.3, 24, 131 | 5.4, 23, 110 |
+| 12 lb | 20, 114, 530 | 22, 110, 449 |
+| 30 lb | 39, 303, 1570 | 40, 310, 1590 |
+
 ## Gold set
 
 `gold/larg_supernova/`: 520 blind labels and a hand-checked overhead track for Larg v Supernova, with

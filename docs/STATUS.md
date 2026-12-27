@@ -46,7 +46,8 @@ The cameras agree and the intervals hold. Two thirds of fitted robot-hits read "
 - **Repeated 30 fps frames in some overhead 4K windows** (1,755 of 33,454): drop frames whose centroid
   repeats the last to 0.3 px.
 - **Contacts not measured through** hold most gold misses. The resolver's touch and parting should not hang
-  on which frames pair up, and two hits must not take the same first touch.
+  on which frames pair up, and two hits must not take the same touch.
+- **Hits over 7 m/s mostly rest on one camera**, so nothing checks them. Read the far tail with care.
 - **Two cameras that disagree with no third:** `hits.consistent_views` keeps the more informative one. That
   is overconfident.
 - **A robot in the air over the other** has its blob counted as the other's (Larg v Supernova, 53.34 s).
@@ -146,7 +147,9 @@ and 3 lb Cage 2 at mar25, may25 and june25.
 - Spin change covers only 0.60 and 0.80 of synthetic truths (10 trials). Cause unknown.
 - **715 fights hold a camera turned by the old bump check** (fixed 26 December 2026), some of them wrongly, by up
   to 51 mm on the floor. Only processing them again corrects their positions (7 to 15 minutes each).
-- The public data still has total energies without spin, until the next publish.
+- **Hits with a throw measured in 3-D (139) and those of 223 hits without a stored calibration** keep their old
+  frames and contact (HISTORY, "Which frames and which contact"). Processing the fight again corrects them.
+- The public data still has total energies without spin and the hits before that fix, until the next publish.
 
 ### 16. 3 lb bite depth
 
@@ -159,13 +162,11 @@ reports and fixes nothing. Its reports still need checking before anything is ch
 
 Seen while reorganizing (26 Dec) and left alone, so the move changes no number:
 
-1. `scripts/redo_weapon_drops.py:63` calls `config.data_dir()`, which does not exist: it crashes when no
-   path is given.
-2. `camera/moved.py`, `reregister`: `best_R` is assigned and never used. Leftover, or a rotation that should
+1. `camera/moved.py`, `reregister`: `best_R` is assigned and never used. Leftover, or a rotation that should
    have been applied?
-3. `camera.backproject` gives a point behind the camera, not NaN, for a pixel above the horizon. Do all
+2. `camera.backproject` gives a point behind the camera, not NaN, for a pixel above the horizon. Do all
    callers guard against it?
-4. `events.py:249`: `dt` is assigned and never used.
-5. `BrettZone.moments` and `.transcript` return None on any error, so a network failure looks like "no
+3. `events.py:249`: `dt` is assigned and never used.
+4. `BrettZone.moments` and `.transcript` return None on any error, so a network failure looks like "no
    transcript".
-6. Unused imports: `ask.py`, `identity.py`, `store.py`, `synth.py`, `camera/auto.py`.
+5. Unused imports: `identity.py`, `store.py`, `synth.py`, `camera/auto.py`.

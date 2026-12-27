@@ -92,7 +92,8 @@ A Claude chat can also run roborcv on your computer through a job runner: see
 
 ## Accuracy (December 2026)
 
-- **Synthetic 12 lb hits:** velocity change median error about 3%, 90% intervals about ±7%.
+- **Synthetic 12 lb hits:** velocity change median error about 3%, 90% intervals about ±25%
+  (they held the truth in 24 of 24 robot-hits, so they may be wider than needed).
 - **Real fights, no impact:** a moment with no hit reads 0.16 m/s median and 0.7 m/s at p90, so a real
   change smaller than about 0.7 m/s cannot be told from no hit.
 - **Spin change:** about 0.2 rad/s error.
